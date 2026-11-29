@@ -82,9 +82,24 @@ def test_tauri2_desktop_scaffold_icons_and_windows_safety_invariants():
     assert "WindowEvent::CloseRequested" in main_src
 
 
-def test_desktop_resource_staging_zero_private_data():
+def test_desktop_resource_staging_zero_private_data(tmp_path):
+    res_dir = tmp_path / "staged_resources"
+    web_dist = ROOT_DIR / "web" / "dist"
+    if not (web_dist / "index.html").is_file():
+        web_dist = tmp_path / "ci_web_dist"
+        web_dist.mkdir(parents=True, exist_ok=True)
+        (web_dist / "index.html").write_text("<!doctype html><title>AGY2</title>", encoding="utf-8")
+
     proc = subprocess.run(
-        [sys.executable, str(ROOT_DIR / "scripts" / "build_desktop_sidecar.py"), "--skip-pyinstaller"],
+        [
+            sys.executable,
+            str(ROOT_DIR / "scripts" / "build_desktop_sidecar.py"),
+            "--skip-pyinstaller",
+            "--resources-dir",
+            str(res_dir),
+            "--web-dist-dir",
+            str(web_dist),
+        ],
         capture_output=True,
         text=True,
         cwd=str(ROOT_DIR),
@@ -92,7 +107,6 @@ def test_desktop_resource_staging_zero_private_data():
     )
     assert proc.returncode == 0, f"Staging failed:\n{proc.stdout}\n{proc.stderr}"
 
-    res_dir = ROOT_DIR / "desktop" / "src-tauri" / "resources"
     assert (res_dir / "web_dist" / "index.html").is_file()
     seed_dir = res_dir / "seed_data"
     assert (seed_dir / "master" / "fund_catalog.parquet").is_file()

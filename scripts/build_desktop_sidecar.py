@@ -26,8 +26,7 @@ sys.path.insert(0, str(AGY2_DIR))
 from runtime_paths import PUBLIC_SEED_FILES
 
 
-def _copy_web_dist(dst_web: Path) -> None:
-    src_web = ROOT_DIR / "web" / "dist"
+def _copy_web_dist(src_web: Path, dst_web: Path) -> None:
     if not (src_web / "index.html").is_file():
         raise FileNotFoundError(f"Missing built frontend: {src_web / 'index.html'}. Run `cd web && npm run build` first.")
     if dst_web.exists():
@@ -145,13 +144,17 @@ def _build_pyinstaller_sidecar(dst_sidecar: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Stage AGY2 desktop sidecar & public resources for Tauri 2.")
     parser.add_argument("--skip-pyinstaller", action="store_true", help="Only stage web_dist and public seed_data")
+    parser.add_argument("--resources-dir", default=str(RESOURCES_DIR), help="Target resources staging directory")
+    parser.add_argument("--web-dist-dir", default=str(ROOT_DIR / "web" / "dist"), help="Built web/dist directory")
     args = parser.parse_args()
 
-    RESOURCES_DIR.mkdir(parents=True, exist_ok=True)
-    _copy_web_dist(RESOURCES_DIR / "web_dist")
-    _copy_public_seeds(RESOURCES_DIR / "seed_data")
+    res_dir = Path(args.resources_dir).resolve()
+    src_web = Path(args.web_dist_dir).resolve()
+    res_dir.mkdir(parents=True, exist_ok=True)
+    _copy_web_dist(src_web, res_dir / "web_dist")
+    _copy_public_seeds(res_dir / "seed_data")
     if not args.skip_pyinstaller:
-        _build_pyinstaller_sidecar(RESOURCES_DIR / "sidecar")
+        _build_pyinstaller_sidecar(res_dir / "sidecar")
     return 0
 
 
