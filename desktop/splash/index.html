@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AGY2 智投工作台 · 正在启动</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --canvas: #f4f7fb;
+        --ink: #0f172a;
+        --muted: #475569;
+        --navy: #0a1628;
+        --gold: #d4af37;
+        --danger: #b91c1c;
+        --border: #e2e8f0;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: radial-gradient(circle at 20% 15%, #ffffff 0%, var(--canvas) 65%, #e8eff8 100%);
+        color: var(--ink);
+        font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+        user-select: none;
+      }
+      .card {
+        width: min(460px, 90vw);
+        background: #ffffff;
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 32px 30px 26px;
+        box-shadow: 0 18px 42px -18px rgba(10, 22, 40, 0.16);
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        margin-bottom: 22px;
+      }
+      .logo {
+        width: 44px;
+        height: 44px;
+        border-radius: 11px;
+        background: var(--navy);
+        border: 1.5px solid var(--gold);
+        display: grid;
+        place-items: center;
+        color: var(--gold);
+        font-weight: 800;
+        font-size: 16px;
+        letter-spacing: 0.04em;
+        flex-shrink: 0;
+      }
+      .title {
+        font-size: 18px;
+        font-weight: 700;
+        color: var(--navy);
+        line-height: 1.25;
+      }
+      .sub {
+        font-size: 12px;
+        color: var(--muted);
+        margin-top: 3px;
+      }
+      .progress-track {
+        height: 6px;
+        border-radius: 999px;
+        background: #e2e8f0;
+        overflow: hidden;
+        margin: 14px 0 12px;
+      }
+      .progress-bar {
+        height: 100%;
+        width: 18%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #0a1628 0%, #1d4ed8 65%, #d4af37 100%);
+        transition: width 0.35s ease;
+      }
+      .status-line {
+        font-size: 13px;
+        color: #1e293b;
+        font-weight: 600;
+        line-height: 1.5;
+      }
+      .hint {
+        margin-top: 8px;
+        font-size: 11.5px;
+        color: var(--muted);
+        line-height: 1.6;
+      }
+      .err-box {
+        display: none;
+        margin-top: 14px;
+        padding: 12px 14px;
+        border-radius: 10px;
+        background: #fef2f2;
+        border: 1px solid #fecaca;
+        color: var(--danger);
+        font-size: 12px;
+        line-height: 1.55;
+        white-space: pre-wrap;
+        word-break: break-word;
+        user-select: text;
+      }
+      .actions {
+        display: none;
+        margin-top: 14px;
+        gap: 10px;
+      }
+      .btn {
+        border: 0;
+        border-radius: 8px;
+        padding: 8px 14px;
+        font-size: 12.5px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .btn-primary {
+        background: var(--navy);
+        color: #ffffff;
+      }
+      .btn-primary:hover {
+        background: #172a45;
+      }
+      .btn-ghost {
+        background: #f1f5f9;
+        color: #334155;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="brand">
+        <div class="logo">A2</div>
+        <div>
+          <div class="title">AGY2 智投工作台</div>
+          <div class="sub">中国场外公募基金量化投研与止盈调仓终端 · v2.4.0</div>
+        </div>
+      </div>
+
+      <div class="progress-track">
+        <div id="bar" class="progress-bar"></div>
+      </div>
+      <div id="status" class="status-line">正在静默拉起本地量化引擎...</div>
+      <div class="hint">全部持仓账本与资金流水 100% 仅保存在本机，无黑框常驻系统托盘。</div>
+
+      <div id="errBox" class="err-box"></div>
+      <div id="actions" class="actions">
+        <button id="retryBtn" class="btn btn-primary" type="button">重试启动引擎</button>
+        <button id="openDataBtn" class="btn btn-ghost" type="button">打开数据目录</button>
+      </div>
+    </main>
+
+    <script>
+      window.__AGY2_SET_STATUS__ = function (msg, pct, errorDetail) {
+        const statusEl = document.getElementById('status');
+        const barEl = document.getElementById('bar');
+        const errEl = document.getElementById('errBox');
+        const actEl = document.getElementById('actions');
+        if (statusEl && msg) statusEl.textContent = msg;
+        if (barEl && typeof pct === 'number') {
+          barEl.style.width = Math.max(8, Math.min(100, pct)) + '%';
+        }
+        if (errorDetail) {
+          if (errEl) {
+            errEl.style.display = 'block';
+            errEl.textContent = errorDetail;
+          }
+          if (actEl) actEl.style.display = 'flex';
+        } else {
+          if (errEl) errEl.style.display = 'none';
+          if (actEl) actEl.style.display = 'none';
+        }
+      };
+
+      document.getElementById('retryBtn')?.addEventListener('click', () => {
+        window.__AGY2_SET_STATUS__('正在重新启动本地量化引擎...', 22, '');
+        const invoke = window.__TAURI__?.core?.invoke;
+        if (typeof invoke === 'function') {
+          invoke('retry_sidecar').catch((e) => {
+            window.__AGY2_SET_STATUS__('重启失败', 100, String(e));
+          });
+        }
+      });
+
+      document.getElementById('openDataBtn')?.addEventListener('click', () => {
+        const invoke = window.__TAURI__?.core?.invoke;
+        if (typeof invoke === 'function') {
+          invoke('open_data_dir').catch(() => {});
+        }
+      });
+    </script>
+  </body>
+</html>

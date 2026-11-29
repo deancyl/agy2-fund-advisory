@@ -238,7 +238,7 @@ except Exception:
     pass
 
 
-app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.3.0", lifespan=_lifespan)
+app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.4.0", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_ALLOWED_CORS_ORIGINS,
@@ -473,7 +473,19 @@ class RebalanceExecuteRequest(BaseModel):
 @app.get("/api/health", deprecated=True)
 def api_health() -> Dict[str, Any]:
     health = data_resilience_guard.DataSourceHealthRegistry.get_health_summary()
-    return {"status": "ok", "version": "5.13-G33", "data_sources": health}
+    return {"status": "ok", "version": "2.4.0", "data_sources": health}
+
+
+@app.get("/api/v1/health")
+async def api_v1_health() -> Dict[str, Any]:
+    """轻量级本地探针（供 Tauri 2 桌面客户端 Sidecar 启动检测，< 2ms 响应）。"""
+    return {
+        "status": "ok",
+        "version": "2.4.0",
+        "pid": os.getpid(),
+        "data_dir": str(runtime_paths.get_data_dir()),
+        "web_dist_ready": bool((_WEB_DIST_DIR / "index.html").exists()),
+    }
 
 
 @app.get("/api/overview", deprecated=True)
@@ -3369,9 +3381,25 @@ def api_v1_ledger_cashflows_delete(record_id: str, ledger_id: Optional[str] = No
 
 
 # =====================================================================
-# 单端口静态前端托管（当 web/dist 构建产物存在时自动挂载）
+# 单端口静态前端托管（当 web/dist 构建产物存在时自动挂载；支持 Tauri Sidecar 环境变量）
 # =====================================================================
-_WEB_DIST_DIR = ROOT_DIR / "web" / "dist"
+def _resolve_web_dist_dir() -> Path:
+    env_dist = os.environ.get("AGY2_WEB_DIST_DIR", "").strip()
+    if env_dist:
+        cand = Path(env_dist).expanduser().resolve()
+        if (cand / "index.html").exists():
+            return cand
+    for cand in (
+        runtime_paths.get_bundle_root() / "web_dist",
+        ROOT_DIR / "web" / "dist",
+        runtime_paths.get_workspace_root() / "web" / "dist",
+    ):
+        if (cand / "index.html").exists():
+            return cand.resolve()
+    return ROOT_DIR / "web" / "dist"
+
+
+_WEB_DIST_DIR = _resolve_web_dist_dir()
 if (_WEB_DIST_DIR / "index.html").exists():
     from fastapi.responses import FileResponse
     from fastapi.staticfiles import StaticFiles
@@ -3438,19 +3466,27 @@ def export_openapi_contract(output_path: Optional[Path] = None) -> Path:
 
 def main() -> None:
     import argparse
+    import multiprocessing
     import uvicorn
+
+    multiprocessing.freeze_support()
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
     parser = argparse.ArgumentParser(description="AGY2 Local Advisory REST API Server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--export-openapi", action="store_true")
+    parser.add_argument("--log-level", default="info")
     args = parser.parse_args()
 
     if args.export_openapi:
         out_p = export_openapi_contract()
         print(f"Exported OpenAPI contract to: {out_p}")
     else:
-        uvicorn.run(app, host=args.host, port=args.port, reload=False)
+        uvicorn.run(app, host=args.host, port=args.port, reload=False, log_level=args.log_level)
 
 
 if __name__ == "__main__":

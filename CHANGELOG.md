@@ -1,5 +1,20 @@
 # Changelog
 
+## [v2.4.0] - 2026-11-29
+
+### Phase 3：Tauri 2 Windows 原生桌面客户端、静默 Sidecar 托管与云端数据管道闭环修复
+- **Tauri 2 Windows 原生桌面客户端（`desktop/src-tauri/` + `desktop/splash/`）**：
+  - 全新 Rust + Tauri 2 原生桌面壳，支持双模 Sidecar 启动（优先内置 PyInstaller 冻结版 `agy2-engine.exe`，开发/源码态自动回退托管本机 Python 运行时）；
+  - 严格执行 Windows 无黑框规范（`windows_subsystem = "windows"` + `CREATE_NO_WINDOW`）、Win32 Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）防孤儿进程残留、动态空闲端口探测（`18280` 优先 + 系统回退）与 `/api/v1/health` 极速探针；
+  - 内置 `tauri-plugin-single-instance` 单实例唤醒、简体中文系统托盘菜单（打开工作台 / 重启量化引擎 / 打开本地数据目录 / 退出 AGY2）、关窗隐入托盘与私人银行风格离线即时启动页。
+- **一键打包脚本与 GitHub Actions Windows NSIS 自动发行流**：
+  - 新增 `scripts/generate_desktop_icons.py`、`scripts/build_desktop_sidecar.py` 与 `scripts/build_windows_desktop.ps1`，支持一键产出完整免 Python 环境的 Windows NSIS 安装包；
+  - 新增 `.github/workflows/release-desktop-windows.yml`，在 `windows-latest` 自动构建、沙盒冒烟实测冻结 `agy2-engine.exe`、打包 NSIS 安装包并挂载至对应 GitHub Release；新增 `tests/test_phase3_desktop_tauri.py` 纳入 CI 门禁。
+- **GitHub Actions 每日数据管道与本地同步闭环修复（`537f546`）**：
+  - `daily-market-data.yml` 升级为有状态滚动续跑（同步前先拉取上次 `data-latest` 原子解压，彻底杜绝跨天丢失交易日）；
+  - `akshare_compat.py` 补齐 `fund_purchase_em()`，`build_daily_public_bundle.py` 同步刷新 28,350 条全市场申购限购规则与 `aligned_matrix_total_return.parquet` 指数全收益矩阵；
+  - `api_server.py` 与前端 `client.ts` / `WorkbenchContext.tsx` 默认开启 `prefer_bundle: true`，优先秒级拉取 `data-latest` 并在网络受限时自动无缝回退至本机直连东财。
+
 ## [v2.3.0] - 2026-11-28
 
 ### Phase 2：中国场外公募「赚钱 + 保收益」实操闭环与私人银行级 WebUI 美化

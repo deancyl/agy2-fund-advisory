@@ -1,11 +1,12 @@
-# AGY2-FundAdvisory v2.3.0 · 中国场外公募基金量化投研与止盈调仓工作台
+# AGY2-FundAdvisory v2.4.0 · 中国场外公募基金量化投研与止盈调仓工作台
 
 <p align="center">
   <strong>[ 简体中文 ]</strong> &nbsp;|&nbsp; <a href="README_EN.md"><strong>[ English ]</strong></a>
 </p>
 
-[![Release](https://img.shields.io/badge/Release-v2.3.0-brightgreen.svg)](https://github.com/deancyl/agy2-fund-advisory/releases/tag/v2.3.0)
+[![Release](https://img.shields.io/badge/Release-v2.4.0-brightgreen.svg)](https://github.com/deancyl/agy2-fund-advisory/releases/tag/v2.4.0)
 [![CI Gate](https://github.com/deancyl/agy2-fund-advisory/actions/workflows/ci-quality-gate.yml/badge.svg)](https://github.com/deancyl/agy2-fund-advisory/actions/workflows/ci-quality-gate.yml)
+[![Windows Desktop](https://img.shields.io/badge/Desktop-Tauri%202%20Windows%20NSIS-0A1628.svg)](.github/workflows/release-desktop-windows.yml)
 [![Daily Data](https://img.shields.io/badge/Data_Bundle-data--latest-0284C7.svg)](https://github.com/deancyl/agy2-fund-advisory/releases/tag/data-latest)
 [![Frontend](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TypeScript%20%2B%20Tailwind%20v4%20%2B%20ECharts-0A192F.svg)](web/)
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20Python%203.10%2B-059669.svg)](AGY2_FundAdvisory/api_server.py)
@@ -19,19 +20,23 @@
 
 > **核心定位声明**：本系统**纯粹提供量化模型、宏观信号、持仓体检、止盈风控与调仓执行参考，不连接任何银行/券商/第三方交易接口，不执行任何实盘下单**；所有个人持仓账本与资金流水 100% 仅保存在用户本机。
 
-### 🚀 v2.2.0 → v2.3.0 核心升级亮点（赚钱能力 × 保收益闭环 × 制度化视觉）
+### 🚀 v2.2.0 → v2.4.0 核心升级亮点（赚钱能力 × 保收益闭环 × 原生桌面端）
 
-1. **中国场外公募真净值底座与样本外防作弊加固（Phase 1 · `v2.2.0`）**：
+1. **Tauri 2 Windows 原生桌面客户端与免 Python 安装包（Phase 3 · `v2.4.0`）**：
+   - **零黑框静默托管 + Win32 Job Object 防残留**：`agy2-desktop.exe` 以 `CREATE_NO_WINDOW` 静默拉起内置冻结 `agy2-engine.exe`（或本机 Python），动态分配本地空闲端口，关闭/异常退出时操作系统自动回收子进程，0 残留；
+   - **系统托盘常驻 + 单实例唤醒 + 离线即时启动页**：内置中文托盘菜单（打开工作台 / 重启量化引擎 / 打开本地数据目录 / 退出 AGY2）、关窗隐入托盘、重复双击秒级唤起主窗；
+   - **云端自动打包发行 & 真闭环每日数据包**：内置 `release-desktop-windows.yml` 云端构建 Windows NSIS 安装包；`daily-market-data.yml` 滚动续跑 `data-latest`（防丢交易日）并实时刷新 28,000+ 条申购限购规则与指数全收益矩阵，前端一键同步默认直连 `data-latest` 并支持国内免代理无感回退东财。
+2. **中国场外公募真净值底座与样本外防作弊加固（Phase 1 · `v2.2.0`）**：
    - **100% 场外可买清单**：建立 `fund_catalog.parquet` 与 `fund_trading_rules.parquet` 权威主数据，13 大类精细分类（新增独立 `short_bond` 短债盾），自动剔除锁定期/持有期封闭基、仅场内 ETF、挂羊头卖狗肉伪海外/伪黄金基金，全链路绝不向场外买家推荐场内 ETF 代码；
    - **严格 70/30 样本外 + 真 Walk-Forward 滚动盲测**：杜绝未来函数与过拟合，核心量化引擎与宏观择时内核完全对齐，新增熊市左尾降仓阻尼与 A/C 类份额真实申赎费率映射；
    - **GitHub Actions 云端每日公开数据包**：每日盘后自动跑数、过量化防泄漏门禁并发布 `data-latest` Release（含桌面全量包与移动端紧凑二进制包），内置国内免代理加速拉取与 SHA256 校验。
-2. **「能赚钱 + 守住胜利果实」场外实操闭环（Phase 2 · `v2.3.0`）**：
+3. **「能赚钱 + 守住胜利果实」场外实操闭环（Phase 2 · `v2.3.0`）**：
    - **智能分批建仓向导（`POST /api/v1/plan/staged_entry`）**：输入计划投入金额与市场体感，自动结合当前宏观温度与估值位置生成 3~6 期分批建仓节奏、每期触发条件与单只基金分配金额，支持原生日历/清单化参考；
    - **14:30 截单速览条（`GET /api/v1/trading/cutoff_brief`）**：贴合中国公募基金 T 日 15:00 申赎截单规则，在 14:30 黄金窗口一目了然呈现当日市场定调、待执行买/卖动作、7 天免罚赎回红线与 T+1/T+2 确认日历；
    - **持仓级三阶移动止盈雷达**：在实盘与风控页为每只持仓自动追踪「浮盈达标 → 高点回撤预警 → 分批落袋建议」三阶状态，专治基金“坐过山车”回吐利润；
    - **精确 XIRR 资金加权年化收益与私有流水账本**：支持按账本独立维护申购/赎回/分红现金流（`data/cashflows_*.json` 本地私有、严禁入库），通过牛顿法精确计算个人真实 XIRR；
    - **样本外前瞻审计面板**：实时记录并核验历史推荐方案在真实样本外走势中的表现，拒绝事后美化。
-3. **私人银行级制度化 WebUI 视觉打磨（`v2.3.0`）**：
+4. **私人银行级制度化 WebUI 视觉打磨（`v2.3.0`）**：
    - 统一温润宣纸蓝灰画布（`#F4F7FB`）、无单位行高、`rem` 自适应流式 KPI 字号、`color-mix(in oklab, ...)` 语义高亮与原生 `<dialog>` 弹窗规范；
    - 量化实验室矩阵表 `1440px` 零横向滚动条，移动端 `390px` 零页面级溢出，ECharts 拥挤度四象限与双轴图零标签重叠。
 
@@ -93,7 +98,8 @@ cd ..
 ```
 
 ### 2. 一键启动（推荐）
-- **Windows 无黑框桌面应用模式**：直接双击根目录 [start-agy2-web.vbs](start-agy2-web.vbs)，自动静默拉起 `127.0.0.1:8000` 并以 Edge 独立应用窗口打开。
+- **Windows 原生桌面客户端（Tauri 2 · Phase 3）**：运行 `powershell -ExecutionPolicy Bypass -File scripts/build_windows_desktop.ps1` 一键编译 `desktop/src-tauri/target/release/agy2-desktop.exe`（加 `-Standalone` 可打包带独立 Python Sidecar 的完整 Windows NSIS 安装包，亦可直接在 GitHub Actions 触发 `Build Windows Desktop Installer (Tauri 2)` 云端产出）；内置零黑框静默 Sidecar 托管、Win32 Job Object 防残留、单实例唤醒与系统托盘常驻。
+- **Windows 轻量无黑框 Web 模式**：直接双击根目录 [start-agy2-web.vbs](start-agy2-web.vbs)，自动静默拉起 `127.0.0.1:8000` 并以 Edge 独立应用窗口打开。
 - **命令行启动**：
   ```powershell
   py -3 -m uvicorn api_server:app --app-dir AGY2_FundAdvisory --host 127.0.0.1 --port 8000

@@ -1,21 +1,26 @@
-# AGY2-FundAdvisory v2.3.0 · Institutional China OTC Mutual Fund Quant & Take-Profit Workbench
+# AGY2-FundAdvisory v2.4.0 · Institutional China OTC Mutual Fund Quant & Take-Profit Workbench
 
 <p align="center">
   <a href="README.md"><strong>[ 简体中文 ]</strong></a> &nbsp;|&nbsp; <strong>[ English ]</strong>
 </p>
 
-[![Release](https://img.shields.io/badge/Release-v2.3.0-brightgreen.svg)](https://github.com/deancyl/agy2-fund-advisory/releases/tag/v2.3.0)
+[![Release](https://img.shields.io/badge/Release-v2.4.0-brightgreen.svg)](https://github.com/deancyl/agy2-fund-advisory/releases/tag/v2.4.0)
 [![CI Gate](https://img.shields.io/badge/CI-Quality%20Gate-059669.svg)](https://github.com/deancyl/agy2-fund-advisory/actions/workflows/ci-quality-gate.yml)
+[![Windows Desktop](https://img.shields.io/badge/Desktop-Tauri%202%20Windows%20NSIS-0A1628.svg)](.github/workflows/release-desktop-windows.yml)
 [![Daily Data](https://img.shields.io/badge/Data_Bundle-data--latest-0284C7.svg)](https://github.com/deancyl/agy2-fund-advisory/releases/tag/data-latest)
 [![Frontend](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TypeScript%20%2B%20Tailwind%20v4%20%2B%20ECharts-0A192F.svg)](web/)
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20Python%203.10%2B-059669.svg)](AGY2_FundAdvisory/api_server.py)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**AGY2-FundAdvisory** is a local-first, open-source institutional quantitative mutual fund research, staged-entry, and trailing take-profit workbench tailored for **China OTC open-end mutual fund investors** (bank / Alipay / Tiantian buyers), built with **React 19 + TypeScript + Tailwind CSS v4 + ECharts** on top of a decoupled **FastAPI** quantitative engine.
+**AGY2-FundAdvisory** is a local-first, open-source institutional quantitative mutual fund research, staged-entry, and trailing take-profit workbench tailored for **China OTC open-end mutual fund investors** (bank / Alipay / Tiantian buyers), built with **React 19 + TypeScript + Tailwind CSS v4 + ECharts** on top of a decoupled **FastAPI** quantitative engine and packaged as a native **Tauri 2 Windows desktop app**.
 
 > **Pure Advisory Positioning**: This software provides quantitative signals, portfolio health diagnostics, take-profit risk alerts, and rebalancing reference plans only. It does **not** connect to any bank or broker or execute any trades. All personal ledgers and cashflows stay 100% local on your machine.
 
-## Key Highlights in v2.2.0 – v2.3.0
+## Key Highlights in v2.2.0 – v2.4.0
+- **Native Tauri 2 Windows Desktop Client & Standalone NSIS Installer (`v2.4.0`)**:
+  - Zero-console-window sidecar manager (`CREATE_NO_WINDOW`) with Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) orphan-process immunity, dynamic loopback port allocation, single-instance focus, Chinese system tray menu, and instant offline splash screen.
+  - Automated GitHub Actions Windows NSIS installer pipeline (`release-desktop-windows.yml`) bundling a frozen PyInstaller `agy2-engine.exe`, React static assets, and 9 pure-public market seeds (0 personal data).
+  - Stateful rolling `data-latest` daily pipeline (seeds from prior `data-latest` before refreshing 28k+ trading rules, index total-return matrix, and 269-fund NAV lakehouse) with default UI `prefer_bundle=true` + automatic EastMoney fallback.
 - **China OTC Mutual Fund Hygiene & True Walk-Forward OOS (`v2.2.0`)**:
   - 13-bucket OTC taxonomy (including a dedicated `short_bond` duration shield) backed by `fund_catalog.parquet` & `fund_trading_rules.parquet`; strictly excludes lockup/holding-period funds, exchange-only ETFs, and mislabeled overseas/gold funds so buy recommendations are 100% actionable OTC open-end funds.
   - Strict 70/30 out-of-sample split + rolling Walk-Forward blind verification, aligned macro kernel with bear-market left-tail damping, and real A/C share-class fee mapping.
