@@ -63,7 +63,7 @@ jobs:
 
       - name: Run mandatory quantitative integrity & anti-leakage gate BEFORE publishing
         run: |
-          python -m pytest tests/test_phase1_quant_integrity.py tests/test_akshare_compat_and_seed_bootstrap.py -v
+          python -m pytest tests/test_phase1_quant_integrity.py tests/test_v27_three_pillars_institutional.py tests/test_akshare_compat_and_seed_bootstrap.py -v
 
       - name: Publish verified public bundles to rolling Release data-latest
         env:

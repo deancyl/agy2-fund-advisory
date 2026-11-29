@@ -1,5 +1,20 @@
 # Changelog
 
+## [v2.7.0] - 2026-11-29
+
+### 机构级纯客观结构化三大支柱全面落地（Web × Windows 桌面端 × Android Rust 核三端同步）
+- **支柱 1 · 盘中估值误差回检、四类客观归因与动态自修复（`valuation_calibration.py` + `valuation_engine.py` + Rust `ledger_store.rs`）**：
+  - 建立长达 60 个交易日的私有「盘中估值 vs 盘后官方净值」配对误差台账（`data/valuation_error_ledger.json`，已纳入 `.gitignore` 绝不出机），自动实算 MAE / RMSE / 系统偏置 / OLS 有效仓位斜率与相关性；
+  - 自动输出四类客观归因（高可信 / 仓位漂移 / 风格漂移重仓失效 / QDII 时差汇率错配 / 系统偏置）与 1–5★ 可信度徽标；
+  - 严格遵守“盘后官方净值绝对主权不可覆盖”铁律，同时对满足统计显著性的穿透标的自动启用温和 OLS 动态仓位自修复；新增 `GET /api/v1/valuation/calibration`。
+- **支柱 2 · 宏观信用/外汇储备周期 × 底层基本面质量 × 前十大重仓 Jaccard 去重叠（`structured_macro_fundamental.py` + `goal_driven_selector.py`）**：
+  - 100% 纯客观结构化数据驱动（零外部 LLM API Key，零高频新闻噪声过拟合），自动融合股债性价比 ERP、央行 M1-M2 信用剪刀差、国家统计局官方制造业 PMI、外管局外汇储备（`$3.41万亿`）与中美 10Y 利差，产出客观宏观信用景气分与战术偏移参考；
+  - 选基初筛融合规模清盘安全垫（严惩 `<0.5亿` 迷你基）、费率效率、估值分位与基金经理任期（`<90天` 预警），并直接拦截两只主动权益基金前十大重仓股 Jaccard 重叠度 `>= 50%` 的“假分散抱团”；
+  - 组合结构化事件排雷哨兵（`GET /api/v1/diagnose/macro_fundamental`）实时扫描清盘红线、严限购/暂停申购、新换经理与高重叠抱团。
+- **支柱 3 · 公开云端纸面实盘验真榜（C1~C5）+ 实盘收益三归因恒等式（`paper_trading_verifier.py` + `daily-market-data.yml`）**：
+  - 每日随 `data-latest` 公开维护 `public_paper_trading_nav.json`（只增不改、严格 T-1 锁定权重 × T 日官方收盘净值零未来函数、实扣 0.12% 申购 / 0.50% 赎回真实摩擦），透明公开 C1~C5 五档模型相对沪深300全收益与股债50/50 的样本外真实收益、超额与回撤（`GET /api/v1/audit/paper_trading`）；
+  - 实盘收益三归因引擎（集成于 `GET /api/v1/audit/trackers` 与「持仓管理 → 压测与审计」页）严格满足会计恒等式 **`市场 Beta + 选基 Alpha + 择时与交易纪律 == 组合总收益率`**，清晰量化“赚的是市场的钱、选对基的钱，还是管住手的钱”。
+
 ## [v2.6.0] - 2026-11-29
 
 ### 三端能力深度对齐（Web × Windows 桌面端 100% × Android 纯 Rust 量化全功能核）

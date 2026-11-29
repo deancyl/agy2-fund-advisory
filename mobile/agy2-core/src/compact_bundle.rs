@@ -77,6 +77,10 @@ pub struct BundleMeta {
     pub indices: HashMap<String, IndexSnapshot>,
     #[serde(default)]
     pub macro_snapshot: Option<MacroSnapshot>,
+    #[serde(default)]
+    pub macro_credit: Option<serde_json::Value>,
+    #[serde(default)]
+    pub paper_trading: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone)]

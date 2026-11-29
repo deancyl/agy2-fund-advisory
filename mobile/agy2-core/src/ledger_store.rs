@@ -1310,3 +1310,549 @@ pub fn compute_dynamic_stress_test(holding_items: &[Value], available_cash: f64,
         ]
     })
 }
+
+// =========================================================================
+// Direction 1: 60-Day Intraday vs Official NAV Calibration & Attribution (Rust)
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ValDayPair {
+    #[serde(default)]
+    pub est_chg_pct: Option<f64>,
+    #[serde(default)]
+    pub official_chg_pct: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ValFundLedger {
+    #[serde(default)]
+    pub fund_name: String,
+    #[serde(default)]
+    pub days: HashMap<String, ValDayPair>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ValErrorBook {
+    #[serde(default = "default_one_u32")]
+    pub version: u32,
+    #[serde(default)]
+    pub funds: HashMap<String, ValFundLedger>,
+}
+
+fn default_one_u32() -> u32 {
+    1
+}
+
+impl LocalLedgerStore {
+    fn valuation_error_path(&self) -> PathBuf {
+        self.data_dir.join("valuation_error_ledger.json")
+    }
+
+    pub fn load_valuation_error_book(&self) -> ValErrorBook {
+        let raw = fs::read_to_string(self.valuation_error_path()).unwrap_or_default();
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub fn save_valuation_error_book(&self, book: &ValErrorBook) {
+        if let Ok(body) = serde_json::to_string_pretty(book) {
+            let tmp = self.valuation_error_path().with_extension("json.tmp");
+            if fs::write(&tmp, body).is_ok() {
+                let _ = fs::rename(&tmp, self.valuation_error_path());
+            }
+        }
+    }
+
+    pub fn ingest_valuation_quotes(&self, quotes: &HashMap<String, LiveFundQuote>) {
+        if quotes.is_empty() {
+            return;
+        }
+        let mut book = self.load_valuation_error_book();
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let mut touched = false;
+        for (code, q) in quotes {
+            let dt = if q.nav_date.len() >= 10 {
+                q.nav_date[..10].to_string()
+            } else {
+                today.clone()
+            };
+            let entry = book.funds.entry(code.clone()).or_insert_with(|| ValFundLedger {
+                fund_name: q.name.clone(),
+                days: HashMap::new(),
+            });
+            if !q.name.is_empty() {
+                entry.fund_name = q.name.clone();
+            }
+            let day = entry.days.entry(dt).or_default();
+            if q.is_official_nav {
+                day.official_chg_pct = Some(round4(q.chg_pct));
+                touched = true;
+            } else {
+                day.est_chg_pct = Some(round4(q.chg_pct));
+                touched = true;
+            }
+            if entry.days.len() > 60 {
+                let mut ks: Vec<String> = entry.days.keys().cloned().collect();
+                ks.sort();
+                let drop_n = ks.len().saturating_sub(60);
+                for k in ks.into_iter().take(drop_n) {
+                    entry.days.remove(&k);
+                }
+            }
+        }
+        if touched {
+            self.save_valuation_error_book(&book);
+        }
+    }
+
+    pub fn evaluate_fund_val_health(
+        book: &ValErrorBook,
+        code: &str,
+        fund_name: &str,
+        cur_est: Option<f64>,
+        is_official_nav: bool,
+    ) -> Value {
+        let mut paired: Vec<(String, f64, f64)> = Vec::new();
+        if let Some(fe) = book.funds.get(code) {
+            let mut ks: Vec<&String> = fe.days.keys().collect();
+            ks.sort();
+            for k in ks {
+                if let Some(d) = fe.days.get(k) {
+                    if let (Some(e), Some(o)) = (d.est_chg_pct, d.official_chg_pct) {
+                        paired.push((k.clone(), e, o));
+                    }
+                }
+            }
+        }
+        let start = paired.len().saturating_sub(20);
+        let recent = &paired[start..];
+        let n = recent.len();
+        if n < 3 {
+            return json!({
+                "fund_code": code,
+                "fund_name": fund_name,
+                "sample_days": n,
+                "mae_pct": Value::Null,
+                "rmse_pct": Value::Null,
+                "mean_bias_pct": 0.0,
+                "scale_factor": 1.0,
+                "corr": Value::Null,
+                "stars": 4,
+                "trust_level": "collecting",
+                "attribution_code": "COLLECTING",
+                "attribution_label": format!("误差采样中 ({n}/5日)"),
+                "self_repair_applied": false,
+                "calibrated_chg_pct": cur_est.map(round2),
+                "action_advice": "系统正在自动累计盘中估值与盘后官方净值配对样本，满 5 个交易日后开启归因与动态自校准。",
+                "recent_pairs": recent.iter().rev().take(5).rev().map(|(d, e, o)| json!({
+                    "date": d, "est_chg_pct": round4(*e), "official_chg_pct": round4(*o),
+                    "err_pct": round4(*o - *e), "abs_err_pct": round4((*o - *e).abs())
+                })).collect::<Vec<_>>()
+            });
+        }
+
+        let nf = n as f64;
+        let mean_e = recent.iter().map(|x| x.1).sum::<f64>() / nf;
+        let mean_o = recent.iter().map(|x| x.2).sum::<f64>() / nf;
+        let mae = recent.iter().map(|x| (x.2 - x.1).abs()).sum::<f64>() / nf;
+        let rmse = (recent.iter().map(|x| (x.2 - x.1).powi(2)).sum::<f64>() / nf).sqrt();
+        let mean_bias = mean_o - mean_e;
+
+        let var_e = recent.iter().map(|x| (x.1 - mean_e).powi(2)).sum::<f64>() / nf;
+        let var_o = recent.iter().map(|x| (x.2 - mean_o).powi(2)).sum::<f64>() / nf;
+        let (scale_factor, corr) = if var_e > 1e-6 {
+            let cov = recent
+                .iter()
+                .map(|x| (x.1 - mean_e) * (x.2 - mean_o))
+                .sum::<f64>()
+                / nf;
+            let c = if var_o > 1e-6 {
+                (cov / (var_e * var_o).sqrt()).clamp(-1.0, 1.0)
+            } else {
+                1.0
+            };
+            (cov / var_e, c)
+        } else {
+            (1.0, 1.0)
+        };
+        let scale_clamped = scale_factor.clamp(0.65, 1.25);
+        let bias_clamped = mean_bias.clamp(-0.35, 0.35);
+
+        let fn_up = fund_name.to_uppercase();
+        let is_qdii = ["QDII", "纳斯达克", "纳指", "标普", "美股", "全球", "恒生", "港股"]
+            .iter()
+            .any(|k| fn_up.contains(k));
+
+        let (attr_code, attr_label, stars, trust, advice) = if mae <= 0.20 {
+            ("HIGH_ACCURACY", format!("高可信 · 均差±{mae:.2}%"), 5, "high", "历史盘中估值与盘后官方净值高度一致，14:30 申赎决策可直接信赖。")
+        } else if is_qdii && mae > 0.40 {
+            let st = if mae <= 0.80 { 3 } else { 2 };
+            let tr = if mae <= 0.80 { "medium" } else { "low" };
+            ("QDII_FX_LAG", format!("海外时差/汇率错配 · ±{mae:.2}%"), st, tr, "海外 QDII 受隔夜外盘与离岸汇率折算影响较大，建议分批定投为主。")
+        } else if corr >= 0.82 && (scale_factor - 1.0).abs() >= 0.12 {
+            let st = if mae <= 0.40 { 4 } else { 3 };
+            ("POSITION_DRIFT", format!("仓位/Beta漂移 · 系数{scale_factor:.2}"), st, "medium", "基金实际仓位与估算基准存在比例差异，系统已自动应用动态仓位系数纠偏。")
+        } else if corr < 0.72 && mae > 0.35 {
+            ("STYLE_DRIFT", format!("风格漂移/重仓失效 · ±{mae:.2}%"), 2, "low", "近 20 日估值与官方净值相关性偏低，疑似大幅调仓，14:30 操作慎用盘中估值。")
+        } else if mean_bias.abs() >= 0.15 {
+            ("SYSTEMATIC_BIAS", format!("系统偏置 {mean_bias:+.2}%"), 4, "medium", "估值存在稳定单向偏置，系统已启用去偏置校准。")
+        } else {
+            let st = if mae <= 0.35 { 4 } else { 3 };
+            ("NORMAL_NOISE", format!("常规波动 · 均差±{mae:.2}%"), st, "medium", "盘中估值误差处于正常波动范围，可作为 14:30 仓位管理参考。")
+        };
+
+        let can_repair = !is_official_nav
+            && n >= 5
+            && corr >= 0.72
+            && (attr_code == "POSITION_DRIFT" || attr_code == "SYSTEMATIC_BIAS" || mae > 0.20);
+        let calibrated = cur_est.map(|e| {
+            if can_repair {
+                round2(e * scale_clamped + bias_clamped)
+            } else {
+                round2(e)
+            }
+        });
+
+        json!({
+            "fund_code": code,
+            "fund_name": fund_name,
+            "sample_days": n,
+            "mae_pct": (mae * 1000.0).round() / 1000.0,
+            "rmse_pct": (rmse * 1000.0).round() / 1000.0,
+            "mean_bias_pct": (mean_bias * 1000.0).round() / 1000.0,
+            "scale_factor": (scale_clamped * 1000.0).round() / 1000.0,
+            "corr": (corr * 1000.0).round() / 1000.0,
+            "stars": stars,
+            "trust_level": trust,
+            "attribution_code": attr_code,
+            "attribution_label": attr_label,
+            "self_repair_applied": can_repair,
+            "calibrated_chg_pct": calibrated,
+            "action_advice": advice,
+            "recent_pairs": recent.iter().rev().take(5).rev().map(|(d, e, o)| json!({
+                "date": d, "est_chg_pct": round4(*e), "official_chg_pct": round4(*o),
+                "err_pct": round4(*o - *e), "abs_err_pct": round4((*o - *e).abs())
+            })).collect::<Vec<_>>()
+        })
+    }
+
+    pub fn summarize_valuation_calibration(
+        &self,
+        ledger: &LedgerRecord,
+        quotes: &HashMap<String, LiveFundQuote>,
+    ) -> Value {
+        let book = self.load_valuation_error_book();
+        let mut items: Vec<Value> = Vec::new();
+        let mut maes: Vec<f64> = Vec::new();
+        let mut repaired = 0usize;
+        let mut drift_alerts: Vec<Value> = Vec::new();
+
+        for (code, h) in &ledger.holdings {
+            let q = quotes.get(code);
+            let cur_est = q.map(|x| x.chg_pct);
+            let is_off = q.map(|x| x.is_official_nav).unwrap_or(false);
+            let diag = Self::evaluate_fund_val_health(&book, code, &h.fund_name, cur_est, is_off);
+            if let Some(m) = diag["mae_pct"].as_f64() {
+                maes.push(m);
+            }
+            if diag["self_repair_applied"].as_bool().unwrap_or(false) {
+                repaired += 1;
+            }
+            let ac = diag["attribution_code"].as_str().unwrap_or("");
+            if matches!(ac, "STYLE_DRIFT" | "POSITION_DRIFT" | "QDII_FX_LAG") {
+                drift_alerts.push(json!({
+                    "fund_code": code,
+                    "fund_name": h.fund_name,
+                    "attribution_code": ac,
+                    "attribution_label": diag["attribution_label"],
+                    "mae_pct": diag["mae_pct"],
+                    "advice": diag["action_advice"]
+                }));
+            }
+            items.push(diag);
+        }
+        let avg_mae = if maes.is_empty() {
+            Value::Null
+        } else {
+            json!(((maes.iter().sum::<f64>() / maes.len() as f64) * 1000.0).round() / 1000.0)
+        };
+        json!({
+            "ledger_id": ledger.id,
+            "total_funds": items.len(),
+            "calibrated_funds": maes.len(),
+            "self_repaired_count": repaired,
+            "portfolio_avg_mae_pct": avg_mae,
+            "drift_alert_count": drift_alerts.len(),
+            "drift_alerts": drift_alerts,
+            "items": items
+        })
+    }
+}
+
+// =========================================================================
+// Direction 2: Local Structured Event Risk Sentry (Rust)
+// =========================================================================
+
+pub fn evaluate_structured_events_local(lh: &CompactLakehouse, ledger: &LedgerRecord) -> Value {
+    let mut alerts: Vec<Value> = Vec::new();
+    let mut holdings_quality: Vec<Value> = Vec::new();
+
+    for (code, h) in &ledger.holdings {
+        let nav = if h.current_nav > 0.0 { h.current_nav } else { 1.0 };
+        let mv = round2(h.shares * nav);
+        if mv < 200.0 {
+            continue;
+        }
+        let fm = lh.code_to_idx.get(code).and_then(|&i| lh.meta.funds.get(i));
+        let scale = fm.and_then(|m| m.real_scale_yi);
+        let fee = fm.map(|m| m.est_total_operating_fee);
+        let dlim = fm.map(|m| m.daily_limit_amount);
+        let pstat = fm.map(|m| m.purchase_status.as_str()).unwrap_or("");
+        let mut badges: Vec<&str> = Vec::new();
+
+        if let Some(sc) = scale {
+            if sc > 0.0 && sc < 0.5 {
+                alerts.push(json!({
+                    "fund_code": code,
+                    "fund_name": h.fund_name,
+                    "event_type": "MINI_FUND_LIQUIDATION_RISK",
+                    "severity": "high",
+                    "title": format!("清盘预警 · 规模仅 {sc:.2} 亿"),
+                    "detail": "基金规模低于 0.5 亿元清盘红线，存在清盘或转型风险，建议切换至百亿宽基或主流标的。"
+                }));
+                badges.push("清盘红线");
+            } else if sc > 0.0 && sc < 1.0 {
+                alerts.push(json!({
+                    "fund_code": code,
+                    "fund_name": h.fund_name,
+                    "event_type": "SMALL_SCALE_CAUTION",
+                    "severity": "medium",
+                    "title": format!("迷你基关注 · 规模 {sc:.2} 亿"),
+                    "detail": "规模偏小（<1亿元），大额申赎易造成净值波动，建议控制单基仓位。"
+                }));
+                badges.push("迷你基");
+            }
+        }
+        if pstat.contains("暂停") || pstat.contains("封闭") {
+            alerts.push(json!({
+                "fund_code": code,
+                "fund_name": h.fund_name,
+                "event_type": "PURCHASE_SUSPENDED",
+                "severity": "medium",
+                "title": format!("申购受限 · {pstat}"),
+                "detail": "当前暂停申购或处于封闭期，定投补仓需提前准备替代标的。"
+            }));
+            badges.push("暂停申购");
+        } else if let Some(dl) = dlim {
+            if dl <= 1000.0 {
+                alerts.push(json!({
+                    "fund_code": code,
+                    "fund_name": h.fund_name,
+                    "event_type": "DAILY_QUOTA_SHOCK",
+                    "severity": "medium",
+                    "title": format!("严格限购 · 单日上限 ¥{dl:.0}"),
+                    "detail": "单日申购限额极低，大额调仓需拆单多日或启用同指数平替标的。"
+                }));
+                badges.push("严限购");
+            }
+        }
+        if let Some(f) = fee {
+            if f >= 1.70 {
+                alerts.push(json!({
+                    "fund_code": code,
+                    "fund_name": h.fund_name,
+                    "event_type": "HIGH_FEE_DRAG",
+                    "severity": "low",
+                    "title": format!("高费率提示 · 综合运作费 {f:.2}%/年"),
+                    "detail": "长期复利损耗明显，若无稳定超额建议考虑低费指数替代。"
+                }));
+                badges.push("高费率");
+            }
+        }
+        holdings_quality.push(json!({
+            "fund_code": code,
+            "fund_name": h.fund_name,
+            "market_value": mv,
+            "scale_yi": scale,
+            "est_total_operating_fee": fee,
+            "risk_badges": badges
+        }));
+    }
+
+    let high_cnt = alerts
+        .iter()
+        .filter(|a| a["severity"].as_str() == Some("high"))
+        .count();
+    json!({
+        "inspected_holdings": holdings_quality.len(),
+        "alert_count": alerts.len(),
+        "high_risk_count": high_cnt,
+        "overlap_pairs": [],
+        "alerts": alerts,
+        "holdings_quality": holdings_quality
+    })
+}
+
+// =========================================================================
+// Direction 3: Exact 3-Way Return Attribution (β + α + Timing == Total)
+// =========================================================================
+
+pub fn compute_three_way_attribution_local(
+    lh: &CompactLakehouse,
+    ledger: &LedgerRecord,
+    live_q: &HashMap<String, LiveFundQuote>,
+) -> Value {
+    if ledger.holdings.is_empty() {
+        return json!({
+            "has_holdings": false,
+            "total_cost": 0.0,
+            "total_market_value": 0.0,
+            "total_return_pct": 0.0,
+            "market_beta_pct": 0.0,
+            "selection_alpha_pct": 0.0,
+            "timing_discipline_pct": 0.0,
+            "identity_residual_pct": 0.0,
+            "verdict": "当前账本暂无持仓，导入实盘持仓后即可自动拆解收益来源。",
+            "fund_breakdown": []
+        });
+    }
+
+    // Helper: compute trailing window return from lakehouse fund column
+    let fund_window_ret = |code: &str, days: i64| -> Option<f64> {
+        let &col = lh.code_to_idx.get(code)?;
+        let n_dates = lh.meta.n_dates;
+        let n_funds = lh.meta.n_funds;
+        if n_dates < 2 {
+            return None;
+        }
+        let mut last_idx: Option<usize> = None;
+        for t in (0..n_dates).rev() {
+            let v = lh.nav_f32[t * n_funds + col];
+            if v.is_finite() && v > 0.0 {
+                last_idx = Some(t);
+                break;
+            }
+        }
+        let t1 = last_idx?;
+        let lb = ((days.clamp(1, 750) as f64) * 0.68).round().max(1.0) as usize;
+        let mut t0 = t1.saturating_sub(lb);
+        while t0 < t1 {
+            let v0 = lh.nav_f32[t0 * n_funds + col];
+            if v0.is_finite() && v0 > 0.0 {
+                let v1 = lh.nav_f32[t1 * n_funds + col];
+                return Some(((v1 as f64) / (v0 as f64) - 1.0) * 100.0);
+            }
+            t0 += 1;
+        }
+        None
+    };
+
+    // Representative lakehouse proxy codes per asset class for beta estimation
+    let find_proxy = |bucket: &str| -> Option<String> {
+        lh.meta
+            .funds
+            .iter()
+            .find(|f| f.bucket_10 == bucket)
+            .map(|f| f.code.clone())
+    };
+    let p_broad = find_proxy("broad_index");
+    let p_div = find_proxy("dividend_value");
+    let p_gold = find_proxy("commodity_gold");
+    let p_qdii = find_proxy("overseas_qdii");
+    let p_bond = find_proxy("pure_bond").or_else(|| find_proxy("short_bond"));
+
+    let mut total_cost = 0.0_f64;
+    let mut total_mv = 0.0_f64;
+    let mut w_beta = 0.0_f64;
+    let mut w_alpha = 0.0_f64;
+    let mut breakdown: Vec<Value> = Vec::new();
+
+    for (code, h) in &ledger.holdings {
+        let nav = live_q
+            .get(code)
+            .map(|q| q.nav)
+            .filter(|v| *v > 0.0)
+            .unwrap_or(h.current_nav.max(0.0001));
+        let mv = h.shares * nav;
+        let cb = h.shares * h.cost_price;
+        if cb <= 0.0 {
+            continue;
+        }
+        total_cost += cb;
+        total_mv += mv;
+        let actual_ret = (mv / cb - 1.0) * 100.0;
+
+        let proxy_code = if h.fund_name.contains("黄金") {
+            p_gold.as_deref()
+        } else if h.fund_name.contains("纳斯达克") || h.fund_name.contains("纳指") || h.fund_name.contains("标普") || h.fund_name.contains("QDII") {
+            p_qdii.as_deref()
+        } else if h.fund_name.contains("债") {
+            p_bond.as_deref()
+        } else if h.fund_name.contains("红利") || h.fund_name.contains("低波") {
+            p_div.as_deref()
+        } else {
+            p_broad.as_deref()
+        };
+        let beta_pct = proxy_code
+            .and_then(|pc| fund_window_ret(pc, h.holding_days))
+            .unwrap_or_else(|| {
+                if h.fund_name.contains("债") {
+                    3.2 * (h.holding_days.clamp(1, 750) as f64 / 252.0)
+                } else {
+                    0.0
+                }
+            });
+        let (alpha_pct, timing_pct) = if let Some(bh) = fund_window_ret(code, h.holding_days) {
+            (bh - beta_pct, actual_ret - bh)
+        } else {
+            (actual_ret - beta_pct, 0.0)
+        };
+        w_beta += cb * beta_pct;
+        w_alpha += cb * alpha_pct;
+        breakdown.push(json!({
+            "fund_code": code,
+            "fund_name": h.fund_name,
+            "holding_days": h.holding_days,
+            "cost_basis": round2(cb),
+            "market_value": round2(mv),
+            "total_return_pct": round2(actual_ret),
+            "market_beta_pct": round2(beta_pct),
+            "selection_alpha_pct": round2(alpha_pct),
+            "timing_discipline_pct": round2(timing_pct)
+        }));
+    }
+
+    let (tot_ret, p_beta, p_alpha) = if total_cost > 0.0 {
+        (
+            round2((total_mv / total_cost - 1.0) * 100.0),
+            round2(w_beta / total_cost),
+            round2(w_alpha / total_cost),
+        )
+    } else {
+        (0.0, 0.0, 0.0)
+    };
+    let p_timing = round2(tot_ret - p_beta - p_alpha);
+    let residual = round4((p_beta + p_alpha + p_timing) - tot_ret);
+
+    let verdict = if p_alpha > 0.5 && p_timing >= -0.3 {
+        format!("选基超额 (+{p_alpha:.2}%) 与交易纪律 ({p_timing:+.2}%) 均为正贡献，超越对应市场基准。")
+    } else if p_timing < -1.0 {
+        format!("择时/加减仓损耗 ({p_timing:+.2}%) 拖累了总收益，建议减少情绪化追涨杀跌，严守分批调仓纪律。")
+    } else if p_alpha < -1.0 {
+        format!("所选基金整体跑输对应资产基准 ({p_alpha:+.2}%)，建议对照量化实验室替换低性价比标的。")
+    } else {
+        format!("组合收益主要由市场 Beta ({p_beta:+.2}%) 驱动，选基 Alpha ({p_alpha:+.2}%) 与纪律 ({p_timing:+.2}%) 保持平稳。")
+    };
+
+    json!({
+        "has_holdings": true,
+        "total_cost": round2(total_cost),
+        "total_market_value": round2(total_mv),
+        "total_return_pct": tot_ret,
+        "market_beta_pct": p_beta,
+        "selection_alpha_pct": p_alpha,
+        "timing_discipline_pct": p_timing,
+        "identity_residual_pct": residual,
+        "verdict": verdict,
+        "fund_breakdown": breakdown
+    })
+}

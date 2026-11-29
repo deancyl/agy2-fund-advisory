@@ -1,6 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Plus, Trash2, Radio, Activity, Eye } from 'lucide-react';
-import { api, type CrowdingPoint, type EtfPremiumItem } from '../api/client';
+import { Plus, Trash2, Radio, Activity, Eye, ShieldCheck, Trophy } from 'lucide-react';
+import {
+  api,
+  type CrowdingPoint,
+  type EtfPremiumItem,
+  type MacroFundamentalResponse,
+  type PaperTradingResponse,
+} from '../api/client';
 import { useWorkbench } from '../context/WorkbenchContext';
 import { CrowdingQuadrantChart } from '../components/charts/CrowdingQuadrantChart';
 import { HumanisticQuote } from '../components/HumanisticQuote';
@@ -41,6 +47,8 @@ export function MarketSignalPage() {
   const [crowdingScope, setCrowdingScope] = useState<'recommended' | 'holdings'>('recommended');
   const [crowding, setCrowding] = useState<CrowdingPoint[]>([]);
   const [crowdingLoading, setCrowdingLoading] = useState(true);
+  const [macroFundamental, setMacroFundamental] = useState<MacroFundamentalResponse | null>(null);
+  const [paperTrading, setPaperTrading] = useState<PaperTradingResponse | null>(null);
 
   useEffect(() => {
     if (!activeLedgerId) return;
@@ -50,7 +58,9 @@ export function MarketSignalPage() {
       api.getTenDimVotes(activeLedgerId),
       api.getWatchlist(),
       api.getEtfPremiums(),
-    ]).then(([v, w, ep]) => {
+      api.getMacroFundamental(activeLedgerId),
+      api.getPaperTrading(),
+    ]).then(([v, w, ep, mf, pt]) => {
       if (!alive) return;
       if (v.status === 'fulfilled') setVotes(v.value.votes || []);
       if (w.status === 'fulfilled') setWatchlist(w.value.items || []);
@@ -62,6 +72,8 @@ export function MarketSignalPage() {
           sourceLabel: String(ep.value.source_label || ''),
         });
       }
+      if (mf.status === 'fulfilled') setMacroFundamental(mf.value);
+      if (pt.status === 'fulfilled') setPaperTrading(pt.value);
       setLoading(false);
     });
     return () => {
@@ -409,6 +421,130 @@ export function MarketSignalPage() {
               </div>
             )}
           </div>
+        </div>
+      </section>
+
+      {/* 2.5 机构级三支柱看板：宏观信用/外储/事件排雷 + 公开云端纸面实盘验真榜 (C1~C5) */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        {/* 左 6 列：宏观信用 · 外汇储备 · 组合结构化排雷 */}
+        <div className="lg:col-span-6 inst-panel rounded-lg overflow-hidden" data-testid="macro-fundamental-card">
+          <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+              <h2 className="text-xs font-bold text-slate-900">宏观信用 · 外储周期 · 结构化事件排雷</h2>
+            </div>
+            {macroFundamental?.macro_credit && (
+              <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[11px] font-bold tabular-nums">
+                景气分 {macroFundamental.macro_credit.macro_credit_score.toFixed(1)} · {macroFundamental.macro_credit.regime_label}
+              </span>
+            )}
+          </div>
+          <div className="p-3.5 space-y-2.5">
+            {(macroFundamental?.macro_credit?.dimensions || []).length > 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {macroFundamental!.macro_credit.dimensions.map((d) => (
+                  <div key={d.key} className="p-2.5 rounded-md border border-slate-200/80 bg-slate-50/40 space-y-1">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-[11px] font-semibold text-slate-700 truncate">{d.name}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-bold text-slate-700 shrink-0">
+                        {d.signal}
+                      </span>
+                    </div>
+                    <div className="text-xs font-mono font-bold text-slate-900">{d.value_str}</div>
+                    <div className="text-[10px] text-slate-500 leading-snug">{d.note}</div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="text-xs text-slate-400 py-4 text-center">正在加载结构化宏观信用与外储指标...</div>
+            )}
+
+            {macroFundamental?.portfolio_events && macroFundamental.portfolio_events.alert_count > 0 ? (
+              <div className="space-y-1.5 pt-1 border-t border-slate-100">
+                <div className="text-[11px] font-bold text-amber-800">
+                  持仓结构化风险排雷（检出 {macroFundamental.portfolio_events.alert_count} 项）
+                </div>
+                {macroFundamental.portfolio_events.alerts.slice(0, 4).map((al, idx) => (
+                  <div
+                    key={`${al.fund_code}-${idx}`}
+                    className={`px-2.5 py-1.5 rounded text-[11px] border ${
+                      al.severity === 'high'
+                        ? 'bg-red-50/70 border-red-200 text-red-800'
+                        : 'bg-amber-50/70 border-amber-200 text-amber-900'
+                    }`}
+                  >
+                    <span className="font-bold">{al.fund_name} ({al.fund_code})</span>：{al.title}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="px-3 py-2 rounded-md bg-emerald-50/60 border border-emerald-200/80 text-[11px] text-emerald-800">
+                当前持仓结构化事件排雷通过：无清盘红线（&lt;0.5亿）、严限购或高重叠抱团预警。
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* 右 6 列：公开云端纸面实盘验真榜 (C1~C5) */}
+        <div className="lg:col-span-6 inst-panel rounded-lg overflow-hidden" data-testid="paper-trading-card">
+          <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Trophy className="w-4 h-4 text-amber-600 shrink-0" />
+              <h2 className="text-xs font-bold text-slate-900">公开纸面实盘验真榜（C1~C5 · 零未来函数 · 实扣申赎费）</h2>
+            </div>
+            {paperTrading?.inception_date && (
+              <span className="text-[10px] font-mono text-slate-500 tabular-nums">
+                起点 {paperTrading.inception_date}
+              </span>
+            )}
+          </div>
+          {paperTrading && paperTrading.tiers && paperTrading.tiers.length > 0 ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left tabular-nums">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-white text-slate-500 text-[11px]">
+                    <th className="py-2 px-3 font-semibold whitespace-nowrap">模型档位</th>
+                    <th className="py-2 px-2 font-semibold text-right whitespace-nowrap">累计收益</th>
+                    <th className="py-2 px-2 font-semibold text-right whitespace-nowrap">超额沪深300</th>
+                    <th className="py-2 px-2 font-semibold text-right whitespace-nowrap">最大回撤</th>
+                    <th className="py-2 px-3 font-semibold text-right whitespace-nowrap">扣费/调仓</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {paperTrading.tiers.map((t) => (
+                    <tr key={t.tier} className="hover:bg-slate-50/70">
+                      <td className="py-2 px-3 whitespace-nowrap">
+                        <div className="font-bold text-slate-900">{t.label}</div>
+                        <div className="text-[10px] font-mono text-slate-400">
+                          净值 {t.latest_nav.toFixed(4)} · {t.total_days}日
+                        </div>
+                      </td>
+                      <td className={`py-2 px-2 text-right font-mono font-bold ${t.total_return_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                        {t.total_return_pct >= 0 ? '+' : ''}
+                        {t.total_return_pct.toFixed(2)}%
+                      </td>
+                      <td className={`py-2 px-2 text-right font-mono font-bold ${t.excess_vs_hs300_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                        {t.excess_vs_hs300_pct >= 0 ? '+' : ''}
+                        {t.excess_vs_hs300_pct.toFixed(2)}%
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono text-slate-700">
+                        {t.max_drawdown_pct.toFixed(2)}%
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono text-[11px] text-slate-500">
+                        -{t.cumulative_fee_pct.toFixed(2)}% / {t.rebalance_count}次
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <div className="px-3.5 py-2 bg-slate-50/70 border-t border-slate-100 text-[10px] text-slate-500">
+                同期沪深300全收益：{paperTrading.tiers[0].bench_hs300_return_pct >= 0 ? '+' : ''}
+                {paperTrading.tiers[0].bench_hs300_return_pct.toFixed(2)}% · 严格采用 T-1 锁定权重 × T 日官方收盘净值逐日验真（含 0.12% 申购 / 0.50% 赎回真实摩擦）。
+              </div>
+            </div>
+          ) : (
+            <div className="p-4 text-xs text-slate-400 text-center">公开纸面实盘验真账本加载中...</div>
+          )}
         </div>
       </section>
 

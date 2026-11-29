@@ -23,6 +23,8 @@ import {
   type HoldingRow,
   type RiskCheckResponse,
   type TakeProfitSummary,
+  type ThreeWayAttribution,
+  type ValuationCalibrationSummary,
 } from '../api/client';
 import { useWorkbench } from '../context/WorkbenchContext';
 import { ExposureCharts } from '../components/charts/ExposureCharts';
@@ -64,6 +66,8 @@ export function HoldingsPage() {
   const [stress, setStress] = useState<Record<string, unknown>>({});
   const [shadowComp, setShadowComp] = useState<Record<string, unknown>>({});
   const [forwardAudit, setForwardAudit] = useState<Record<string, unknown>>({});
+  const [threeWayAttr, setThreeWayAttr] = useState<ThreeWayAttribution | null>(null);
+  const [valCalSummary, setValCalSummary] = useState<ValuationCalibrationSummary | null>(null);
   const [recentAuditLogs, setRecentAuditLogs] = useState<Array<Record<string, unknown>>>([]);
   const [freezing, setFreezing] = useState(false);
 
@@ -90,6 +94,7 @@ export function HoldingsPage() {
         if (alive) {
           setHoldings(res.items || []);
           setTpSummary(res.take_profit_summary || null);
+          setValCalSummary(res.valuation_calibration_summary || null);
         }
       })
       .catch(() => {})
@@ -135,6 +140,7 @@ export function HoldingsPage() {
         if (alive) {
           setShadowComp((res?.shadow_tracker || {}) as Record<string, unknown>);
           setForwardAudit((res?.forward_audit || {}) as Record<string, unknown>);
+          setThreeWayAttr(res?.three_way_attribution || null);
           setRecentAuditLogs(Array.isArray(res?.recent_logs) ? res.recent_logs : []);
         }
       })
@@ -858,8 +864,28 @@ export function HoldingsPage() {
                               )}
                             </td>
                             <td className={`py-2.5 px-3 text-right font-bold whitespace-nowrap ${dayChg >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
-                              {dayChg >= 0 ? '+' : ''}
-                              {dayChg.toFixed(2)}%
+                              <div>
+                                {dayChg >= 0 ? '+' : ''}
+                                {dayChg.toFixed(2)}%
+                              </div>
+                              {h.valuation_health && (
+                                <div
+                                  title={h.valuation_health.action_advice}
+                                  className={`text-[10px] font-medium mt-0.5 ${
+                                    h.valuation_health.attribution_code === 'STYLE_DRIFT'
+                                      ? 'text-red-600'
+                                      : h.valuation_health.self_repair_applied
+                                      ? 'text-blue-700'
+                                      : 'text-slate-400'
+                                  }`}
+                                >
+                                  {h.valuation_health.self_repair_applied && h.valuation_health.calibrated_chg_pct !== null
+                                    ? `自校准参考 ${h.valuation_health.calibrated_chg_pct >= 0 ? '+' : ''}${h.valuation_health.calibrated_chg_pct.toFixed(2)}%`
+                                    : h.valuation_health.mae_pct !== null
+                                    ? `★${h.valuation_health.stars} · 均差±${h.valuation_health.mae_pct.toFixed(2)}%`
+                                    : h.valuation_health.attribution_label}
+                                </div>
+                              )}
                             </td>
                             <td className={`py-2.5 px-3 text-right font-bold whitespace-nowrap ${cumPct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
                               {cumPct >= 0 ? '+' : ''}
@@ -1061,9 +1087,109 @@ export function HoldingsPage() {
         </div>
       )}
 
-      {/* ==================== 子视图 3：极端行情压力测试 + 调仓影子追踪 + 前瞻实盘审计 ==================== */}
+      {/* ==================== 子视图 3：极端行情压力测试 + 收益三归因 + 估值自检 + 调仓影子追踪 ==================== */}
       {subTab === 'stress' && (
         <div className="space-y-4 fade-in">
+          {/* 收益三归因恒等式 + 盘中估值误差自检双卡 */}
+          <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="inst-panel rounded-xl p-4 sm:p-5 space-y-3" data-testid="three-way-attribution-card">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Scale className="w-4 h-4 text-blue-700" />
+                  <h3 className="text-xs font-bold text-slate-900">实盘收益三归因（市场β + 选基α + 交易纪律 = 总收益）</h3>
+                </div>
+                <span className="text-[10px] font-mono text-slate-400">恒等式验真</span>
+              </div>
+              {threeWayAttr && threeWayAttr.has_holdings ? (
+                <>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 border border-slate-200 rounded-md divide-y sm:divide-y-0 sm:divide-x divide-slate-200 text-xs tabular-nums">
+                    <div className="p-2.5">
+                      <div className="text-[10px] text-slate-500">市场 Beta</div>
+                      <div className={`text-sm font-bold mt-0.5 ${threeWayAttr.market_beta_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                        {threeWayAttr.market_beta_pct >= 0 ? '+' : ''}
+                        {threeWayAttr.market_beta_pct.toFixed(2)}%
+                      </div>
+                    </div>
+                    <div className="p-2.5">
+                      <div className="text-[10px] text-slate-500">选基 Alpha</div>
+                      <div className={`text-sm font-bold mt-0.5 ${threeWayAttr.selection_alpha_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                        {threeWayAttr.selection_alpha_pct >= 0 ? '+' : ''}
+                        {threeWayAttr.selection_alpha_pct.toFixed(2)}%
+                      </div>
+                    </div>
+                    <div className="p-2.5">
+                      <div className="text-[10px] text-slate-500">择时与纪律</div>
+                      <div className={`text-sm font-bold mt-0.5 ${threeWayAttr.timing_discipline_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                        {threeWayAttr.timing_discipline_pct >= 0 ? '+' : ''}
+                        {threeWayAttr.timing_discipline_pct.toFixed(2)}%
+                      </div>
+                    </div>
+                    <div className="p-2.5 bg-slate-50/80">
+                      <div className="text-[10px] text-slate-600 font-semibold">组合总收益率</div>
+                      <div className={`text-sm font-extrabold mt-0.5 ${threeWayAttr.total_return_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                        {threeWayAttr.total_return_pct >= 0 ? '+' : ''}
+                        {threeWayAttr.total_return_pct.toFixed(2)}%
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">{threeWayAttr.verdict}</p>
+                </>
+              ) : (
+                <div className="p-3 rounded-md bg-slate-50 border border-dashed border-slate-300 text-xs text-slate-500">
+                  导入真实持仓后，系统将自动按持有天数拆解「大盘市场 Beta / 所选基金 Alpha / 个人择时与调仓纪律」三项贡献。
+                </div>
+              )}
+            </div>
+
+            <div className="inst-panel rounded-xl p-4 sm:p-5 space-y-3" data-testid="valuation-calibration-card">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <FileCheck2 className="w-4 h-4 text-emerald-700" />
+                  <h3 className="text-xs font-bold text-slate-900">盘中估值误差自检与动态纠偏（近 60 交易日）</h3>
+                </div>
+                <span className="text-[10px] font-mono text-slate-500 tabular-nums">
+                  {valCalSummary?.calibrated_funds ?? 0}/{valCalSummary?.total_funds ?? holdings.length} 只已采样
+                </span>
+              </div>
+              <div className="grid grid-cols-3 border border-slate-200 rounded-md divide-x divide-slate-200 text-xs tabular-nums">
+                <div className="p-2.5">
+                  <div className="text-[10px] text-slate-500">组合均差 MAE</div>
+                  <div className="text-sm font-bold text-slate-900 mt-0.5">
+                    {valCalSummary?.portfolio_avg_mae_pct !== null && valCalSummary?.portfolio_avg_mae_pct !== undefined
+                      ? `±${valCalSummary.portfolio_avg_mae_pct.toFixed(2)}%`
+                      : '累计中'}
+                  </div>
+                </div>
+                <div className="p-2.5">
+                  <div className="text-[10px] text-slate-500">已开启自校准</div>
+                  <div className="text-sm font-bold text-blue-700 mt-0.5">
+                    {valCalSummary?.self_repaired_count ?? 0} 只
+                  </div>
+                </div>
+                <div className="p-2.5">
+                  <div className="text-[10px] text-slate-500">漂移/错配预警</div>
+                  <div className={`text-sm font-bold mt-0.5 ${(valCalSummary?.drift_alert_count ?? 0) > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                    {valCalSummary?.drift_alert_count ?? 0} 只
+                  </div>
+                </div>
+              </div>
+              {valCalSummary && valCalSummary.drift_alerts && valCalSummary.drift_alerts.length > 0 ? (
+                <div className="space-y-1.5">
+                  {valCalSummary.drift_alerts.slice(0, 3).map((da) => (
+                    <div key={da.fund_code} className="px-2.5 py-1.5 rounded bg-amber-50/70 border border-amber-200/80 text-[11px] text-amber-900 flex items-center justify-between gap-2">
+                      <span className="font-semibold truncate">{da.fund_name} ({da.fund_code})</span>
+                      <span className="shrink-0 font-mono text-[10px] font-bold">{da.attribution_label}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  系统每日自动比对 15:00 盘中估算与盘后官方净值；盘后官方净值拥有绝对主权绝不被篡改，满 5 个配对日后自动识别仓位漂移、风格漂移与 QDII 汇率错配。
+                </p>
+              )}
+            </div>
+          </section>
+
           <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <div className="inst-panel rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-4">
             <div className="space-y-2">

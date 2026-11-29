@@ -45,6 +45,7 @@ import execution_tracker
 import shadow_portfolio_tracker
 import data_resilience_guard
 import forward_audit_logger
+import valuation_calibration
 from ledger_backup_vault import LedgerBackupVault
 from rebalance_grouping import group_rebalance_orders_by_intent, load_daily_checkin, save_daily_checkin
 
@@ -238,7 +239,7 @@ except Exception:
     pass
 
 
-app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.6.0", lifespan=_lifespan)
+app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.7.0", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_ALLOWED_CORS_ORIGINS,
@@ -473,7 +474,7 @@ class RebalanceExecuteRequest(BaseModel):
 @app.get("/api/health", deprecated=True)
 def api_health() -> Dict[str, Any]:
     health = data_resilience_guard.DataSourceHealthRegistry.get_health_summary()
-    return {"status": "ok", "version": "2.6.0", "data_sources": health}
+    return {"status": "ok", "version": "2.7.0", "data_sources": health}
 
 
 @app.get("/api/v1/health")
@@ -481,7 +482,7 @@ async def api_v1_health() -> Dict[str, Any]:
     """轻量级本地探针（供 Tauri 2 桌面客户端 Sidecar 启动检测，< 2ms 响应）。"""
     return {
         "status": "ok",
-        "version": "2.6.0",
+        "version": "2.7.0",
         "pid": os.getpid(),
         "data_dir": str(runtime_paths.get_data_dir()),
         "web_dist_ready": bool((_WEB_DIST_DIR / "index.html").exists()),
@@ -785,6 +786,23 @@ def api_v1_holdings(ledger_id: Optional[str] = None) -> Dict[str, Any]:
     except Exception:
         tp_map = {}
 
+    val_cal_summary = valuation_calibration.summarize_portfolio_valuation_calibration(
+        codes,
+        fund_names={c: getattr(h, "fund_name", c) for c, h in holdings.items()},
+        current_quotes=quotes_map,
+    ) if codes else {
+        "total_funds": 0,
+        "calibrated_funds": 0,
+        "self_repaired_count": 0,
+        "portfolio_avg_mae_pct": None,
+        "drift_alert_count": 0,
+        "drift_alerts": [],
+        "items": [],
+    }
+    val_health_map: Dict[str, Dict[str, Any]] = {
+        str(it.get("fund_code", "")).zfill(6): it for it in (val_cal_summary.get("items") or [])
+    }
+
     rows = []
     for code, h in holdings.items():
         sh = float(getattr(h, "shares", 0.0))
@@ -801,6 +819,7 @@ def api_v1_holdings(ledger_id: Optional[str] = None) -> Dict[str, Any]:
         is_off = bool(getattr(q, "is_official_nav", False) and off_chg_raw is not None) if q else False
         off_chg = round(float(off_chg_raw), 2) if off_chg_raw is not None else None
         est_diff = round(est_chg - off_chg, 2) if (is_off and off_chg is not None) else None
+        c6 = str(code).strip().zfill(6)
 
         rows.append({
             "fund_code": code,
@@ -820,7 +839,8 @@ def api_v1_holdings(ledger_id: Optional[str] = None) -> Dict[str, Any]:
             "est_diff_pct": est_diff,
             "holding_days": h_days,
             "redemption_fee_status": _redemption_fee_status(h_days, s_cls),
-            "take_profit": tp_map.get(str(code).strip().zfill(6)),
+            "take_profit": tp_map.get(c6),
+            "valuation_health": val_health_map.get(c6),
             "risk_tags": risk_map.get(code, []),
         })
     rows.sort(key=lambda x: x["market_value"], reverse=True)
@@ -830,7 +850,34 @@ def api_v1_holdings(ledger_id: Optional[str] = None) -> Dict[str, Any]:
         "penalty_count": sum(1 for r in rows if (r.get("take_profit") or {}).get("status") == "HOLD_PENALTY"),
         "deep_value_count": sum(1 for r in rows if (r.get("take_profit") or {}).get("status") == "DEEP_VALUE_ZONE"),
     }
-    return _sanitize_v1_payload({"ledger_id": lid, "count": len(rows), "take_profit_summary": tp_summary, "items": rows})
+    return _sanitize_v1_payload({
+        "ledger_id": lid,
+        "count": len(rows),
+        "take_profit_summary": tp_summary,
+        "valuation_calibration_summary": {
+            "total_funds": val_cal_summary.get("total_funds", 0),
+            "calibrated_funds": val_cal_summary.get("calibrated_funds", 0),
+            "self_repaired_count": val_cal_summary.get("self_repaired_count", 0),
+            "portfolio_avg_mae_pct": val_cal_summary.get("portfolio_avg_mae_pct"),
+            "drift_alert_count": val_cal_summary.get("drift_alert_count", 0),
+            "drift_alerts": val_cal_summary.get("drift_alerts", []),
+        },
+        "items": rows,
+    })
+
+
+@app.get("/api/v1/valuation/calibration")
+def api_v1_valuation_calibration(ledger_id: Optional[str] = None) -> Dict[str, Any]:
+    _, lid, pm, _ = _get_active_context(ledger_id)
+    holdings = getattr(pm, "holdings", {}) or {}
+    codes = list(holdings.keys())
+    quotes_map = prefetch_batch_fund_quotes(codes) if codes else {}
+    summary = valuation_calibration.summarize_portfolio_valuation_calibration(
+        codes,
+        fund_names={c: getattr(h, "fund_name", c) for c, h in holdings.items()},
+        current_quotes=quotes_map,
+    )
+    return _sanitize_v1_payload({"ledger_id": lid, **summary})
 
 
 @app.get("/api/v1/rebalance")
@@ -1120,13 +1167,29 @@ def api_v1_audit_trackers(ledger_id: Optional[str] = None) -> Dict[str, Any]:
     c300_pt = float(c300_q.get("point") or 0.0) or None
     fwd_eval = forward_audit_logger.evaluate_forward_performance(current_nav_map=nav_map, current_hs300=c300_pt)
     logs = forward_audit_logger.load_decision_audit_log()
+    import paper_trading_verifier as ptv
+    three_way = ptv.compute_three_way_return_attribution(
+        holdings=holdings,
+        shadow_comp=shadow_comp,
+        forward_audit=fwd_eval,
+    )
+    paper_summary = ptv.summarize_paper_trading_compact(ptv.load_public_paper_trading_ledger())
     return _sanitize_v1_payload({
         "ledger_id": lid,
         "shadow_tracker": shadow_comp,
         "forward_audit": fwd_eval,
+        "three_way_attribution": three_way,
+        "public_paper_trading": paper_summary,
         "recent_logs_count": len(logs),
         "recent_logs": logs[-30:],
     })
+
+
+@app.get("/api/v1/audit/paper_trading")
+def api_v1_audit_paper_trading() -> Dict[str, Any]:
+    import paper_trading_verifier as ptv
+    ledger = ptv.load_public_paper_trading_ledger()
+    return _sanitize_v1_payload(ptv.summarize_paper_trading_compact(ledger))
 
 
 @app.post("/api/v1/shadow/freeze")
@@ -1602,6 +1665,24 @@ def api_v1_review_subview(subview: str, ledger_id: Optional[str] = None) -> Dict
         })
     else:
         raise HTTPException(status_code=400, detail=f"未知的复盘子视图: {subview}")
+
+
+@app.get("/api/v1/diagnose/macro_fundamental")
+def api_v1_diagnose_macro_fundamental(
+    ledger_id: Optional[str] = None,
+    refresh_network: bool = False,
+) -> Dict[str, Any]:
+    import structured_macro_fundamental as smf
+
+    _, lid, pm, _ = _get_active_context(ledger_id)
+    holdings = getattr(pm, "holdings", {}) or {}
+    macro_credit = smf.load_macro_credit_fx_snapshot(allow_network=bool(refresh_network))
+    portfolio_events = smf.evaluate_portfolio_structured_events(holdings)
+    return _sanitize_v1_payload({
+        "ledger_id": lid,
+        "macro_credit": macro_credit,
+        "portfolio_events": portfolio_events,
+    })
 
 
 @app.get("/api/v1/diagnose/{subview}")

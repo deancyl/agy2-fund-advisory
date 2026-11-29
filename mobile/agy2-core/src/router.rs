@@ -1,7 +1,8 @@
 use crate::compact_bundle::CompactLakehouse;
 use crate::ledger_store::{
     build_cutoff_brief, build_rebalance_plan, compute_dynamic_stress_test,
-    evaluate_holdings_and_radar, parse_smart_text_holdings, seed_opening_cashflow,
+    compute_three_way_attribution_local, evaluate_holdings_and_radar,
+    evaluate_structured_events_local, parse_smart_text_holdings, seed_opening_cashflow,
     summarize_cashflows, CashflowEntry, HoldingEntry, LedgerRecord, LocalLedgerStore,
     WatchlistItem,
 };
@@ -66,6 +67,7 @@ impl Agy2Engine {
         }
         let fetched = live_net::fetch_batch_fund_quotes(codes);
         if !fetched.is_empty() {
+            self.store.ingest_valuation_quotes(&fetched);
             if let Ok(mut guard) = self.quote_cache.lock() {
                 for (k, v) in &fetched {
                     guard.1.insert(k.clone(), v.clone());
@@ -188,7 +190,7 @@ impl Agy2Engine {
         match (m.as_str(), path) {
             ("GET", "/api/v1/health") => Ok(json!({
                 "status": "ok",
-                "version": "2.6.0",
+                "version": "2.7.0",
                 "engine": "rust_full_quant_core",
                 "fund_count": lh.meta.n_funds,
                 "latest_date": lh.meta.end_date,
@@ -539,13 +541,94 @@ impl Agy2Engine {
                 let book = self.store.load_book();
                 let ledger = self.store.resolve_ledger(&book, params.get("ledger_id").map(|s| s.as_str()));
                 let live_q = self.quotes_for_ledger(ledger, false);
-                let (items, tp_sum, _, _, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger, &live_q);
+                let (mut items, tp_sum, _, _, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger, &live_q);
+                let cal_sum = self.store.summarize_valuation_calibration(ledger, &live_q);
+                let mut health_map: HashMap<String, Value> = HashMap::new();
+                if let Some(arr) = cal_sum["items"].as_array() {
+                    for it in arr {
+                        if let Some(fc) = it["fund_code"].as_str() {
+                            health_map.insert(fc.to_string(), it.clone());
+                        }
+                    }
+                }
+                for row in &mut items {
+                    if let Some(fc) = row["fund_code"].as_str().map(|s| s.to_string()) {
+                        if let Some(vh) = health_map.get(&fc) {
+                            row["valuation_health"] = vh.clone();
+                        }
+                    }
+                }
                 Ok(json!({
                     "ledger_id": ledger.id,
                     "count": items.len(),
                     "take_profit_summary": tp_sum,
+                    "valuation_calibration_summary": {
+                        "total_funds": cal_sum["total_funds"],
+                        "calibrated_funds": cal_sum["calibrated_funds"],
+                        "self_repaired_count": cal_sum["self_repaired_count"],
+                        "portfolio_avg_mae_pct": cal_sum["portfolio_avg_mae_pct"],
+                        "drift_alert_count": cal_sum["drift_alert_count"],
+                        "drift_alerts": cal_sum["drift_alerts"]
+                    },
                     "items": items
                 }))
+            }
+
+            ("GET", "/api/v1/valuation/calibration") => {
+                let book = self.store.load_book();
+                let ledger = self.store.resolve_ledger(&book, params.get("ledger_id").map(|s| s.as_str()));
+                let live_q = self.quotes_for_ledger(ledger, false);
+                Ok(self.store.summarize_valuation_calibration(ledger, &live_q))
+            }
+
+            ("GET", "/api/v1/diagnose/macro_fundamental") => {
+                let book = self.store.load_book();
+                let ledger = self.store.resolve_ledger(&book, params.get("ledger_id").map(|s| s.as_str()));
+                let macro_credit = lh.meta.macro_credit.clone().unwrap_or_else(|| {
+                    let ms = lh.meta.macro_snapshot.as_ref();
+                    let erp = ms.and_then(|m| m.erp_pct);
+                    let spread = ms.and_then(|m| m.cn_us_spread_bp);
+                    let score = erp.map(|e| (25.0 + (e - 2.0) * 15.0).clamp(15.0, 92.0)).unwrap_or(55.0);
+                    json!({
+                        "macro_date": ms.map(|m| m.macro_date.clone()).unwrap_or_default(),
+                        "macro_credit_score": round1(score),
+                        "regime_label": if score >= 62.0 { "高赔率·估值占优" } else { "中性均衡配置" },
+                        "equity_tilt_pct": round1(((score - 50.0) * 0.22).clamp(-8.0, 8.0)),
+                        "is_fallback": false,
+                        "partial_fallback": true,
+                        "metrics": {
+                            "erp_pct": erp,
+                            "cn_us_spread_bp": spread,
+                            "hs300_pe_ttm": ms.and_then(|m| m.hs300_pe_ttm)
+                        },
+                        "dimensions": [
+                            {
+                                "key": "erp",
+                                "name": "股债性价比 (ERP)",
+                                "value_str": erp.map(|e| format!("{e:.2}%")).unwrap_or_else(|| "--".to_string()),
+                                "signal": if erp.unwrap_or(4.5) >= 5.2 { "偏多进攻" } else { "中性均衡" },
+                                "score": round1(score),
+                                "is_fallback": erp.is_none(),
+                                "note": "本地数据包内嵌动态实算 ERP"
+                            }
+                        ]
+                    })
+                });
+                let events = evaluate_structured_events_local(&lh, ledger);
+                Ok(json!({
+                    "ledger_id": ledger.id,
+                    "macro_credit": macro_credit,
+                    "portfolio_events": events
+                }))
+            }
+
+            ("GET", "/api/v1/audit/paper_trading") => {
+                Ok(lh.meta.paper_trading.clone().unwrap_or_else(|| json!({
+                    "inception_date": lh.meta.start_date,
+                    "updated_at": lh.meta.end_date,
+                    "initial_capital": 100000.0,
+                    "tiers": []
+                })))
             }
 
             ("DELETE", p) if p.starts_with("/api/v1/holdings/") => {
@@ -1128,9 +1211,19 @@ impl Agy2Engine {
                     json!({"status": "not_frozen", "message": "点击冻结当前组合基线，开启实盘 vs 影子组合对照"})
                 };
                 let logs = self.store.load_forward_audit();
+                let three_way = compute_three_way_attribution_local(&lh, ledger, &live_q);
+                let paper_summary = lh.meta.paper_trading.clone().unwrap_or_else(|| json!({
+                    "inception_date": lh.meta.start_date,
+                    "updated_at": lh.meta.end_date,
+                    "initial_capital": 100000.0,
+                    "tiers": []
+                }));
                 Ok(json!({
+                    "ledger_id": ledger.id,
                     "shadow_tracker": shadow_tracker,
                     "forward_audit": {"status": "ready", "records_count": logs.len()},
+                    "three_way_attribution": three_way,
+                    "public_paper_trading": paper_summary,
                     "recent_logs_count": logs.len(),
                     "recent_logs": logs
                 }))

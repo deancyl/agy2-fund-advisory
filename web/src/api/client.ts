@@ -667,6 +667,118 @@ export interface CashflowSummaryResponse {
   records: CashflowRecord[];
 }
 
+export interface ValuationHealth {
+  fund_code: string;
+  fund_name: string;
+  sample_days: number;
+  mae_pct: number | null;
+  rmse_pct: number | null;
+  mean_bias_pct: number;
+  scale_factor: number;
+  corr: number | null;
+  stars: number;
+  trust_level: 'high' | 'medium' | 'low' | 'collecting';
+  attribution_code: string;
+  attribution_label: string;
+  self_repair_applied: boolean;
+  calibrated_chg_pct: number | null;
+  action_advice: string;
+}
+
+export interface ValuationCalibrationSummary {
+  total_funds: number;
+  calibrated_funds: number;
+  self_repaired_count: number;
+  portfolio_avg_mae_pct: number | null;
+  drift_alert_count: number;
+  drift_alerts: Array<{
+    fund_code: string;
+    fund_name: string;
+    attribution_code: string;
+    attribution_label: string;
+    mae_pct: number | null;
+    advice: string;
+  }>;
+}
+
+export interface MacroCreditDimension {
+  key: string;
+  name: string;
+  value_str: string;
+  signal: string;
+  score: number;
+  is_fallback: boolean;
+  note: string;
+}
+
+export interface MacroFundamentalResponse {
+  ledger_id: string;
+  macro_credit: {
+    updated_at?: string;
+    macro_date?: string;
+    macro_credit_score: number;
+    regime_label: string;
+    equity_tilt_pct: number;
+    is_fallback: boolean;
+    partial_fallback?: boolean;
+    dimensions: MacroCreditDimension[];
+  };
+  portfolio_events: {
+    inspected_holdings: number;
+    alert_count: number;
+    high_risk_count: number;
+    alerts: Array<{
+      fund_code: string;
+      fund_name: string;
+      event_type: string;
+      severity: 'high' | 'medium' | 'low';
+      title: string;
+      detail: string;
+    }>;
+  };
+}
+
+export interface PaperTradingTierSummary {
+  tier: string;
+  label: string;
+  inception_date: string;
+  latest_date: string;
+  latest_nav: number;
+  latest_equity: number;
+  total_return_pct: number;
+  bench_hs300_return_pct: number;
+  bench_5050_return_pct: number;
+  excess_vs_hs300_pct: number;
+  excess_vs_5050_pct: number;
+  max_drawdown_pct: number;
+  sharpe: number;
+  win_day_rate_pct: number;
+  total_days: number;
+  live_forward_days: number;
+  rebalance_count: number;
+  cumulative_fee_pct: number;
+}
+
+export interface PaperTradingResponse {
+  inception_date: string;
+  updated_at: string;
+  initial_capital: number;
+  tiers: PaperTradingTierSummary[];
+}
+
+export interface ThreeWayAttribution {
+  has_holdings: boolean;
+  total_cost: number;
+  total_market_value: number;
+  total_return_pct: number;
+  market_beta_pct: number;
+  selection_alpha_pct: number;
+  timing_discipline_pct: number;
+  identity_residual_pct: number;
+  shadow_discipline_delta_pct?: number | null;
+  verdict: string;
+}
+
 export interface HoldingRow {
   fund_code: string;
   fund_name: string;
@@ -689,6 +801,7 @@ export interface HoldingRow {
     label: string;
   };
   take_profit?: TakeProfitSignal;
+  valuation_health?: ValuationHealth;
   risk_tags: string[];
 }
 
@@ -1144,9 +1257,22 @@ export const api = {
     );
   },
   getHoldings: (ledgerId?: string) =>
-    requestJson<{ ledger_id: string; count: number; take_profit_summary?: TakeProfitSummary; items: HoldingRow[] }>(
-      `/api/v1/holdings${ledgerId ? `?ledger_id=${encodeURIComponent(ledgerId)}` : ''}`
+    requestJson<{
+      ledger_id: string;
+      count: number;
+      take_profit_summary?: TakeProfitSummary;
+      valuation_calibration_summary?: ValuationCalibrationSummary;
+      items: HoldingRow[];
+    }>(`/api/v1/holdings${ledgerId ? `?ledger_id=${encodeURIComponent(ledgerId)}` : ''}`),
+  getValuationCalibration: (ledgerId?: string) =>
+    requestJson<ValuationCalibrationSummary & { ledger_id: string; items: ValuationHealth[] }>(
+      `/api/v1/valuation/calibration${ledgerId ? `?ledger_id=${encodeURIComponent(ledgerId)}` : ''}`
     ),
+  getMacroFundamental: (ledgerId?: string) =>
+    requestJson<MacroFundamentalResponse>(
+      `/api/v1/diagnose/macro_fundamental${ledgerId ? `?ledger_id=${encodeURIComponent(ledgerId)}` : ''}`
+    ),
+  getPaperTrading: () => requestJson<PaperTradingResponse>('/api/v1/audit/paper_trading'),
   deleteHolding: (code: string, ledgerId?: string) =>
     requestJson<{ deleted: boolean }>(
       `/api/v1/holdings/${encodeURIComponent(code)}${ledgerId ? `?ledger_id=${encodeURIComponent(ledgerId)}` : ''}`,
@@ -1232,6 +1358,8 @@ export const api = {
     requestJson<{
       shadow_tracker?: Record<string, unknown>;
       forward_audit?: Record<string, unknown>;
+      three_way_attribution?: ThreeWayAttribution;
+      public_paper_trading?: PaperTradingResponse;
       recent_logs_count?: number;
       recent_logs?: Array<Record<string, unknown>>;
     }>(`/api/v1/audit/trackers${ledgerId ? `?ledger_id=${encodeURIComponent(ledgerId)}` : ''}`),

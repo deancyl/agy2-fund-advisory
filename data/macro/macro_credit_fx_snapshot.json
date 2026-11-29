@@ -1,0 +1,66 @@
+{
+  "updated_at": "2026-11-29 23:46:53",
+  "macro_date": "2026-11-27",
+  "macro_credit_score": 61.9,
+  "regime_label": "估值占优·温和修复均衡",
+  "equity_tilt_pct": 2.6,
+  "is_fallback": false,
+  "partial_fallback": false,
+  "metrics": {
+    "cn_yield_10y": 1.5972,
+    "us_yield_10y": 4.85,
+    "cn_us_spread_bp": -325.3,
+    "hs300_pe_ttm": 12.23,
+    "hs300_pe_pct": 43.6,
+    "erp_pct": 6.58,
+    "m1_yoy": 4.4,
+    "m2_yoy": 7.1,
+    "m1_m2_scissors": -2.7,
+    "pmi": 49.3,
+    "pmi_prev": 50.1,
+    "fx_reserves_usd_100m": 34051.78,
+    "fx_reserves_mom_pct": 0.14,
+    "usdcnh": null
+  },
+  "dimensions": [
+    {
+      "key": "erp",
+      "name": "股债性价比 (ERP)",
+      "value_str": "6.58% (PE 12.2x)",
+      "signal": "偏多进攻",
+      "score": 93.7,
+      "is_fallback": false,
+      "note": "动态实算 100/沪深300PE - 10Y国债；>5.2% 权益赔率显著占优"
+    },
+    {
+      "key": "m1_m2_scissors",
+      "name": "货币信用 (M1-M2剪刀差)",
+      "value_str": "-2.70% (M1 4.4% / M2 7.1%)",
+      "signal": "温和修复",
+      "score": 56.8,
+      "is_fallback": false,
+      "note": "央行公开统计 (2026年10月份)；剪刀差收窄或转正代表企业活期资金活化"
+    },
+    {
+      "key": "pmi",
+      "name": "实体景气 (制造业PMI)",
+      "value_str": "49.3 (-0.8)",
+      "signal": "景气收缩",
+      "score": 44.5,
+      "is_fallback": false,
+      "note": "国家统计局 (2026年10月份)；50 为荣枯分水岭"
+    },
+    {
+      "key": "fx_and_rates",
+      "name": "外储与跨境利差",
+      "value_str": "外储 $3.41万亿 · 中美利差 -325bp",
+      "signal": "汇率承压",
+      "score": 30.3,
+      "is_fallback": false,
+      "note": "中美10Y利差与国家外汇储备动态追踪；外储稳增且利差收窄利好外资回流"
+    }
+  ],
+  "money_date": "2026年10月份",
+  "pmi_date": "2026年10月份",
+  "fx_date": "2026年10月份"
+}

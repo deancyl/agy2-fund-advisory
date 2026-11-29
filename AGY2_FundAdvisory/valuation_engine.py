@@ -778,6 +778,22 @@ def get_calibrated_feeder_beta(fund_code: str, target_sym: str, default_beta: fl
     except Exception:
         beta = default_beta
 
+    # Direction 1 自修复闭环：若该基金在盘中估值 vs 盘后官方净值台账中已有 >=5 个高相关配对样本，
+    # 则温和融合动态仓位修正系数 (scale_factor)，自动修复有效仓位漂移（不触碰任何已公布官方净值）
+    try:
+        import valuation_calibration
+        _rep = valuation_calibration.get_self_repair_params(code)
+        if _rep is not None:
+            _sc = float(_rep.get("scale_factor", 1.0))
+            if 0.70 <= _sc <= 1.20 and abs(_sc - 1.0) >= 0.05:
+                _repaired = beta * (0.50 + 0.50 * _sc)
+                if "联接" in str(fund_name):
+                    beta = float(np.clip(_repaired, 0.88, 0.98))
+                else:
+                    beta = float(np.clip(_repaired, 0.80, 1.05))
+    except Exception:
+        pass
+
     _ROLLING_BETA_CACHE[cache_k] = beta
     return beta
 
@@ -1960,6 +1976,12 @@ def prefetch_batch_fund_quotes(fund_codes: List[str], force_refresh: bool = Fals
 
     _sync_realtime_quotes_to_disk()
     _save_daily_est_archive_to_disk()
+    try:
+        if not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("STREAMLIT_APPTEST")):
+            import valuation_calibration
+            valuation_calibration.batch_ingest_quotes_for_calibration(results)
+    except Exception:
+        pass
     return results
 
 

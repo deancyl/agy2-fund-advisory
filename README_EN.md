@@ -1,10 +1,10 @@
-# AGY2-FundAdvisory v2.6.0 · Institutional China OTC Mutual Fund Quant & Take-Profit Workbench
+# AGY2-FundAdvisory v2.7.0 · Institutional China OTC Mutual Fund Quant & Take-Profit Workbench
 
 <p align="center">
   <a href="README.md"><strong>[ 简体中文 ]</strong></a> &nbsp;|&nbsp; <strong>[ English ]</strong>
 </p>
 
-[![Release](https://img.shields.io/badge/Release-v2.6.0-brightgreen.svg)](https://github.com/deancyl/agy2-fund-advisory/releases/tag/v2.6.0)
+[![Release](https://img.shields.io/badge/Release-v2.7.0-brightgreen.svg)](https://github.com/deancyl/agy2-fund-advisory/releases/tag/v2.7.0)
 [![CI Gate](https://img.shields.io/badge/CI-Quality%20Gate-059669.svg)](https://github.com/deancyl/agy2-fund-advisory/actions/workflows/ci-quality-gate.yml)
 [![Windows Desktop](https://img.shields.io/badge/Desktop-Tauri%202%20Windows%20NSIS-0A1628.svg)](.github/workflows/release-desktop-windows.yml)
 [![Android Multi-ABI](https://img.shields.io/badge/Android-Tauri%202%20%2B%20Rust%20Core%20(All%20ABIs)-15803D.svg)](.github/workflows/release-android.yml)

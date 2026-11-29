@@ -32,6 +32,9 @@ PUBLIC_BUNDLE_WHITELIST: Tuple[str, ...] = (
     "processed/market_elite_meta.parquet",
     "processed/market_elite_sync_status.json",
     "processed/aligned_matrix_total_return.parquet",
+    "processed/fund_fundamental_snapshot.json",
+    "processed/public_paper_trading_nav.json",
+    "macro/macro_credit_fx_snapshot.json",
     "master/fund_trading_rules.parquet",
     "master/fund_catalog.parquet",
 )

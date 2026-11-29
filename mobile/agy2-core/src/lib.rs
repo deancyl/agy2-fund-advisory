@@ -307,6 +307,73 @@ mod tests {
     }
 
     #[test]
+    fn test_v27_three_pillars_calibration_macro_and_attribution() {
+        let raw = build_synthetic_compact_bundle();
+        let td = tempfile::tempdir().unwrap();
+        let engine = Agy2Engine::from_tar_gz_bytes(&raw, td.path().to_path_buf())
+            .unwrap()
+            .with_network(false);
+
+        // Seed 2 holdings
+        engine
+            .dispatch(
+                "POST",
+                "/api/v1/import/commit",
+                Some(r#"{"mode":"overwrite","items":[{"fund_code":"000171","fund_name":"易方达裕丰回报债券A","shares":5000,"cost_price":1.0,"current_nav":1.05},{"fund_code":"110020","fund_name":"易方达沪深300ETF联接A","shares":3000,"cost_price":1.20,"current_nav":1.32}]}"#),
+            )
+            .unwrap();
+
+        // 1. Direction 1: Record 8 paired intraday vs official days with 0.80 scale drift -> verify OLS & self-repair
+        let mut book = engine.store.load_valuation_error_book();
+        let mut days = std::collections::HashMap::new();
+        for (i, e) in [1.2_f64, -0.9, 2.0, -1.5, 0.8, 1.6, -1.1, 1.4].iter().enumerate() {
+            days.insert(
+                format!("2026-10-{:02}", i + 10),
+                ledger_store::ValDayPair {
+                    est_chg_pct: Some(*e),
+                    official_chg_pct: Some((*e) * 0.80),
+                },
+            );
+        }
+        book.funds.insert(
+            "110020".to_string(),
+            ledger_store::ValFundLedger {
+                fund_name: "易方达沪深300ETF联接A".to_string(),
+                days,
+            },
+        );
+        engine.store.save_valuation_error_book(&book);
+
+        let cal = engine.dispatch("GET", "/api/v1/valuation/calibration", None).unwrap();
+        assert_eq!(cal["calibrated_funds"].as_u64().unwrap(), 1);
+        let item_300 = cal["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["fund_code"] == "110020")
+            .unwrap();
+        assert_eq!(item_300["attribution_code"], "POSITION_DRIFT");
+        assert!((item_300["scale_factor"].as_f64().unwrap() - 0.80).abs() < 0.03);
+
+        // 2. Direction 2: Macro fundamental & structured event sentry route
+        let mf = engine.dispatch("GET", "/api/v1/diagnose/macro_fundamental", None).unwrap();
+        assert!(mf["macro_credit"]["macro_credit_score"].as_f64().unwrap() > 0.0);
+        assert!(mf["portfolio_events"]["inspected_holdings"].as_u64().unwrap() == 2);
+
+        // 3. Direction 3: Paper trading route & exact 3-way return attribution identity (β + α + timing == total)
+        let pt = engine.dispatch("GET", "/api/v1/audit/paper_trading", None).unwrap();
+        assert!(pt["tiers"].is_array());
+        let trk = engine.dispatch("GET", "/api/v1/audit/trackers", None).unwrap();
+        let attr = &trk["three_way_attribution"];
+        assert_eq!(attr["has_holdings"], true);
+        let beta = attr["market_beta_pct"].as_f64().unwrap();
+        let alpha = attr["selection_alpha_pct"].as_f64().unwrap();
+        let timing = attr["timing_discipline_pct"].as_f64().unwrap();
+        let total = attr["total_return_pct"].as_f64().unwrap();
+        assert!(((beta + alpha + timing) - total).abs() <= 0.02, "3-way identity failed: {beta}+{alpha}+{timing} != {total}");
+    }
+
+    #[test]
     #[ignore = "Live network parity probe against EastMoney & GitHub data-latest"]
     fn test_live_network_parity_probe() {
         let q = live_net::fetch_batch_fund_quotes(&["110020".into(), "002351".into(), "000058".into()]);

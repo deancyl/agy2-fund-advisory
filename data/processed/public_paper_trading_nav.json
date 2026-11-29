@@ -1,0 +1,3695 @@
+{
+  "schema_version": "1.0",
+  "inception_date": "2026-08-26",
+  "initial_capital": 100000.0,
+  "fee_model": {
+    "buy_fee_rate": 0.0012,
+    "sell_fee_rate": 0.005
+  },
+  "updated_at": "2026-11-29 23:46:57",
+  "tiers": {
+    "C1": {
+      "tier": "C1",
+      "label": "C1 稳健保本型",
+      "inception_date": "2026-08-26",
+      "current_weights": {
+        "006210": 0.3751,
+        "400030": 0.3539,
+        "007751": 0.1043,
+        "009033": 0.0734,
+        "005870": 0.0545,
+        "050025": 0.0389
+      },
+      "target_weights": {
+        "006210": 0.3702,
+        "400030": 0.3498,
+        "007751": 0.104,
+        "009033": 0.08,
+        "005870": 0.056,
+        "050025": 0.04
+      },
+      "rebalance_count": 3,
+      "cumulative_fee_pct": 0.2446,
+      "history": [
+        {
+          "date": "2026-08-26",
+          "nav": 1.0,
+          "daily_ret_pct": 0.0,
+          "bench_hs300_nav": 1.0,
+          "bench_5050_nav": 1.0,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-08-27",
+          "nav": 1.000556,
+          "daily_ret_pct": 0.0556,
+          "bench_hs300_nav": 1.008947,
+          "bench_5050_nav": 1.007398,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-08-28",
+          "nav": 0.999611,
+          "daily_ret_pct": -0.0945,
+          "bench_hs300_nav": 1.004487,
+          "bench_5050_nav": 1.004669,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-08-31",
+          "nav": 0.998069,
+          "daily_ret_pct": -0.1543,
+          "bench_hs300_nav": 1.007971,
+          "bench_5050_nav": 1.007443,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-01",
+          "nav": 0.996961,
+          "daily_ret_pct": -0.111,
+          "bench_hs300_nav": 1.005032,
+          "bench_5050_nav": 1.004099,
+          "rebalanced": true,
+          "fee_pct": 0.0668,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-02",
+          "nav": 0.992875,
+          "daily_ret_pct": -0.4098,
+          "bench_hs300_nav": 0.991197,
+          "bench_5050_nav": 0.996624,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-03",
+          "nav": 0.995376,
+          "daily_ret_pct": 0.2519,
+          "bench_hs300_nav": 0.992216,
+          "bench_5050_nav": 0.997979,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-04",
+          "nav": 0.99323,
+          "daily_ret_pct": -0.2155,
+          "bench_hs300_nav": 0.991326,
+          "bench_5050_nav": 0.994588,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-07",
+          "nav": 0.998938,
+          "daily_ret_pct": 0.5747,
+          "bench_hs300_nav": 0.997205,
+          "bench_5050_nav": 0.999557,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-08",
+          "nav": 0.998035,
+          "daily_ret_pct": -0.0904,
+          "bench_hs300_nav": 0.993689,
+          "bench_5050_nav": 0.998989,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-09",
+          "nav": 0.997359,
+          "daily_ret_pct": -0.0678,
+          "bench_hs300_nav": 0.996743,
+          "bench_5050_nav": 0.999625,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-10",
+          "nav": 0.995449,
+          "daily_ret_pct": -0.1915,
+          "bench_hs300_nav": 0.99196,
+          "bench_5050_nav": 0.996908,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-11",
+          "nav": 0.99292,
+          "daily_ret_pct": -0.254,
+          "bench_hs300_nav": 0.983699,
+          "bench_5050_nav": 0.990495,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-14",
+          "nav": 0.98871,
+          "daily_ret_pct": -0.424,
+          "bench_hs300_nav": 0.977139,
+          "bench_5050_nav": 0.988647,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-15",
+          "nav": 0.988113,
+          "daily_ret_pct": -0.0604,
+          "bench_hs300_nav": 0.970737,
+          "bench_5050_nav": 0.986974,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-16",
+          "nav": 0.993689,
+          "daily_ret_pct": 0.5643,
+          "bench_hs300_nav": 0.977545,
+          "bench_5050_nav": 0.992524,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-17",
+          "nav": 0.992795,
+          "daily_ret_pct": -0.09,
+          "bench_hs300_nav": 0.973247,
+          "bench_5050_nav": 0.990675,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-18",
+          "nav": 0.999069,
+          "daily_ret_pct": 0.632,
+          "bench_hs300_nav": 0.98362,
+          "bench_5050_nav": 0.997932,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-21",
+          "nav": 1.00124,
+          "daily_ret_pct": 0.2172,
+          "bench_hs300_nav": 0.990687,
+          "bench_5050_nav": 1.001521,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-22",
+          "nav": 1.001013,
+          "daily_ret_pct": -0.0226,
+          "bench_hs300_nav": 0.99183,
+          "bench_5050_nav": 1.001435,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-23",
+          "nav": 1.000455,
+          "daily_ret_pct": -0.0558,
+          "bench_hs300_nav": 0.985873,
+          "bench_5050_nav": 0.998926,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-24",
+          "nav": 0.99631,
+          "daily_ret_pct": -0.4143,
+          "bench_hs300_nav": 0.96913,
+          "bench_5050_nav": 0.989926,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-28",
+          "nav": 0.985656,
+          "daily_ret_pct": -1.0694,
+          "bench_hs300_nav": 0.947756,
+          "bench_5050_nav": 0.977836,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-29",
+          "nav": 0.986493,
+          "daily_ret_pct": 0.0849,
+          "bench_hs300_nav": 0.948766,
+          "bench_5050_nav": 0.979502,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-30",
+          "nav": 0.985146,
+          "daily_ret_pct": -0.1365,
+          "bench_hs300_nav": 0.951649,
+          "bench_5050_nav": 0.97979,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-08",
+          "nav": 0.979147,
+          "daily_ret_pct": -0.6089,
+          "bench_hs300_nav": 0.941334,
+          "bench_5050_nav": 0.971434,
+          "rebalanced": true,
+          "fee_pct": 0.0687,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-09",
+          "nav": 0.980789,
+          "daily_ret_pct": 0.1677,
+          "bench_hs300_nav": 0.942859,
+          "bench_5050_nav": 0.972092,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-12",
+          "nav": 0.980341,
+          "daily_ret_pct": -0.0457,
+          "bench_hs300_nav": 0.936518,
+          "bench_5050_nav": 0.966216,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-13",
+          "nav": 0.980743,
+          "daily_ret_pct": 0.041,
+          "bench_hs300_nav": 0.933832,
+          "bench_5050_nav": 0.965481,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-14",
+          "nav": 0.978101,
+          "daily_ret_pct": -0.2694,
+          "bench_hs300_nav": 0.921224,
+          "bench_5050_nav": 0.959466,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-15",
+          "nav": 0.975097,
+          "daily_ret_pct": -0.307,
+          "bench_hs300_nav": 0.910076,
+          "bench_5050_nav": 0.950364,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-16",
+          "nav": 0.975632,
+          "daily_ret_pct": 0.0549,
+          "bench_hs300_nav": 0.911355,
+          "bench_5050_nav": 0.950965,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-19",
+          "nav": 0.976192,
+          "daily_ret_pct": 0.0574,
+          "bench_hs300_nav": 0.912272,
+          "bench_5050_nav": 0.952054,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-20",
+          "nav": 0.975011,
+          "daily_ret_pct": -0.121,
+          "bench_hs300_nav": 0.907391,
+          "bench_5050_nav": 0.952911,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-21",
+          "nav": 0.974331,
+          "daily_ret_pct": -0.0697,
+          "bench_hs300_nav": 0.898956,
+          "bench_5050_nav": 0.950804,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-22",
+          "nav": 0.969649,
+          "daily_ret_pct": -0.4806,
+          "bench_hs300_nav": 0.882481,
+          "bench_5050_nav": 0.941032,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-23",
+          "nav": 0.969167,
+          "daily_ret_pct": -0.0497,
+          "bench_hs300_nav": 0.898119,
+          "bench_5050_nav": 0.949876,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-26",
+          "nav": 0.969609,
+          "daily_ret_pct": 0.0456,
+          "bench_hs300_nav": 0.897851,
+          "bench_5050_nav": 0.946766,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-27",
+          "nav": 0.969725,
+          "daily_ret_pct": 0.012,
+          "bench_hs300_nav": 0.886151,
+          "bench_5050_nav": 0.937942,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-28",
+          "nav": 0.972168,
+          "daily_ret_pct": 0.2519,
+          "bench_hs300_nav": 0.893661,
+          "bench_5050_nav": 0.943968,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-29",
+          "nav": 0.970318,
+          "daily_ret_pct": -0.1902,
+          "bench_hs300_nav": 0.884463,
+          "bench_5050_nav": 0.936132,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-30",
+          "nav": 0.965445,
+          "daily_ret_pct": -0.5022,
+          "bench_hs300_nav": 0.872135,
+          "bench_5050_nav": 0.926682,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-02",
+          "nav": 0.962725,
+          "daily_ret_pct": -0.2817,
+          "bench_hs300_nav": 0.87901,
+          "bench_5050_nav": 0.933346,
+          "rebalanced": true,
+          "fee_pct": 0.1091,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-03",
+          "nav": 0.964606,
+          "daily_ret_pct": 0.1954,
+          "bench_hs300_nav": 0.87725,
+          "bench_5050_nav": 0.930497,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-04",
+          "nav": 0.969484,
+          "daily_ret_pct": 0.5057,
+          "bench_hs300_nav": 0.897578,
+          "bench_5050_nav": 0.944558,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-05",
+          "nav": 0.970559,
+          "daily_ret_pct": 0.111,
+          "bench_hs300_nav": 0.900271,
+          "bench_5050_nav": 0.949114,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-06",
+          "nav": 0.969295,
+          "daily_ret_pct": -0.1303,
+          "bench_hs300_nav": 0.887329,
+          "bench_5050_nav": 0.941851,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-09",
+          "nav": 0.971453,
+          "daily_ret_pct": 0.2227,
+          "bench_hs300_nav": 0.88773,
+          "bench_5050_nav": 0.94163,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-10",
+          "nav": 0.970803,
+          "daily_ret_pct": -0.0669,
+          "bench_hs300_nav": 0.888442,
+          "bench_5050_nav": 0.943583,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-11",
+          "nav": 0.969032,
+          "daily_ret_pct": -0.1825,
+          "bench_hs300_nav": 0.892075,
+          "bench_5050_nav": 0.946253,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-12",
+          "nav": 0.965495,
+          "daily_ret_pct": -0.365,
+          "bench_hs300_nav": 0.885979,
+          "bench_5050_nav": 0.940271,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-13",
+          "nav": 0.962494,
+          "daily_ret_pct": -0.3108,
+          "bench_hs300_nav": 0.879924,
+          "bench_5050_nav": 0.934392,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-16",
+          "nav": 0.960117,
+          "daily_ret_pct": -0.2469,
+          "bench_hs300_nav": 0.87193,
+          "bench_5050_nav": 0.926697,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-17",
+          "nav": 0.961214,
+          "daily_ret_pct": 0.1142,
+          "bench_hs300_nav": 0.871198,
+          "bench_5050_nav": 0.926708,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-18",
+          "nav": 0.959841,
+          "daily_ret_pct": -0.1428,
+          "bench_hs300_nav": 0.872799,
+          "bench_5050_nav": 0.926968,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-19",
+          "nav": 0.958707,
+          "daily_ret_pct": -0.1182,
+          "bench_hs300_nav": 0.872199,
+          "bench_5050_nav": 0.92671,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-20",
+          "nav": 0.952887,
+          "daily_ret_pct": -0.607,
+          "bench_hs300_nav": 0.865628,
+          "bench_5050_nav": 0.917556,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-23",
+          "nav": 0.954892,
+          "daily_ret_pct": 0.2104,
+          "bench_hs300_nav": 0.866444,
+          "bench_5050_nav": 0.921578,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-24",
+          "nav": 0.953602,
+          "daily_ret_pct": -0.1351,
+          "bench_hs300_nav": 0.867676,
+          "bench_5050_nav": 0.921233,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-25",
+          "nav": 0.948906,
+          "daily_ret_pct": -0.4925,
+          "bench_hs300_nav": 0.853396,
+          "bench_5050_nav": 0.91051,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        }
+      ],
+      "rebalance_log": [
+        {
+          "date": "2026-08-26",
+          "reason": "INITIAL_LOCK",
+          "turnover_pct": 0.0,
+          "fee_pct": 0.0,
+          "weights": {
+            "006210": 0.3721,
+            "400030": 0.3479,
+            "007751": 0.104,
+            "000218": 0.08,
+            "010736": 0.056,
+            "012920": 0.04
+          }
+        },
+        {
+          "date": "2026-09-01",
+          "reason": "MONTHLY_SCHEDULE",
+          "turnover_pct": 10.78,
+          "fee_pct": 0.0668,
+          "weights": {
+            "006210": 0.372,
+            "400030": 0.348,
+            "001076": 0.104,
+            "000218": 0.08,
+            "010736": 0.056,
+            "012920": 0.04
+          }
+        },
+        {
+          "date": "2026-10-08",
+          "reason": "MONTHLY_SCHEDULE",
+          "turnover_pct": 11.08,
+          "fee_pct": 0.0687,
+          "weights": {
+            "006210": 0.3711,
+            "400030": 0.3489,
+            "007751": 0.104,
+            "000218": 0.08,
+            "010736": 0.056,
+            "012920": 0.04
+          }
+        },
+        {
+          "date": "2026-11-02",
+          "reason": "MONTHLY_SCHEDULE",
+          "turnover_pct": 17.6,
+          "fee_pct": 0.1091,
+          "weights": {
+            "006210": 0.3702,
+            "400030": 0.3498,
+            "007751": 0.104,
+            "009033": 0.08,
+            "005870": 0.056,
+            "050025": 0.04
+          }
+        }
+      ],
+      "holdings_detail": [
+        {
+          "fund_code": "006210",
+          "fund_name": "东方臻宝纯债债券A",
+          "weight_pct": 37.51
+        },
+        {
+          "fund_code": "400030",
+          "fund_name": "东方添益债券",
+          "weight_pct": 35.39
+        },
+        {
+          "fund_code": "007751",
+          "fund_name": "景顺长城沪港深红利成长低波指数A",
+          "weight_pct": 10.43
+        },
+        {
+          "fund_code": "009033",
+          "fund_name": "建信上海金ETF联接A",
+          "weight_pct": 7.34
+        },
+        {
+          "fund_code": "005870",
+          "fund_name": "鹏华沪深300指数增强A",
+          "weight_pct": 5.45
+        },
+        {
+          "fund_code": "050025",
+          "fund_name": "博时标普500ETF联接A",
+          "weight_pct": 3.89
+        }
+      ],
+      "metrics": {
+        "latest_date": "2026-11-25",
+        "latest_nav": 0.9489,
+        "latest_equity": 94890.6,
+        "total_return_pct": -5.11,
+        "bench_hs300_return_pct": -14.66,
+        "bench_5050_return_pct": -8.95,
+        "excess_vs_hs300_pct": 9.55,
+        "excess_vs_5050_pct": 3.84,
+        "max_drawdown_pct": -5.23,
+        "sharpe": -5.02,
+        "win_day_rate_pct": 33.9,
+        "total_days": 60,
+        "live_forward_days": 0
+      }
+    },
+    "C2": {
+      "tier": "C2",
+      "label": "C2 谨慎增值型",
+      "inception_date": "2026-08-26",
+      "current_weights": {
+        "006210": 0.2726,
+        "400030": 0.2572,
+        "007751": 0.1968,
+        "005870": 0.1028,
+        "009033": 0.0924,
+        "050025": 0.0782
+      },
+      "target_weights": {
+        "006210": 0.2674,
+        "400030": 0.2526,
+        "007751": 0.195,
+        "005870": 0.105,
+        "009033": 0.1,
+        "050025": 0.08
+      },
+      "rebalance_count": 3,
+      "cumulative_fee_pct": 0.426,
+      "history": [
+        {
+          "date": "2026-08-26",
+          "nav": 1.0,
+          "daily_ret_pct": 0.0,
+          "bench_hs300_nav": 1.0,
+          "bench_5050_nav": 1.0,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-08-27",
+          "nav": 1.002196,
+          "daily_ret_pct": 0.2196,
+          "bench_hs300_nav": 1.008947,
+          "bench_5050_nav": 1.007398,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-08-28",
+          "nav": 1.000244,
+          "daily_ret_pct": -0.1947,
+          "bench_hs300_nav": 1.004487,
+          "bench_5050_nav": 1.004669,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-08-31",
+          "nav": 0.998895,
+          "daily_ret_pct": -0.1349,
+          "bench_hs300_nav": 1.007971,
+          "bench_5050_nav": 1.007443,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-01",
+          "nav": 0.996462,
+          "daily_ret_pct": -0.2436,
+          "bench_hs300_nav": 1.005032,
+          "bench_5050_nav": 1.004099,
+          "rebalanced": true,
+          "fee_pct": 0.1241,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-02",
+          "nav": 0.989873,
+          "daily_ret_pct": -0.6612,
+          "bench_hs300_nav": 0.991197,
+          "bench_5050_nav": 0.996624,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-03",
+          "nav": 0.992993,
+          "daily_ret_pct": 0.3152,
+          "bench_hs300_nav": 0.992216,
+          "bench_5050_nav": 0.997979,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-04",
+          "nav": 0.988459,
+          "daily_ret_pct": -0.4566,
+          "bench_hs300_nav": 0.991326,
+          "bench_5050_nav": 0.994588,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-07",
+          "nav": 0.999697,
+          "daily_ret_pct": 1.1369,
+          "bench_hs300_nav": 0.997205,
+          "bench_5050_nav": 0.999557,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-08",
+          "nav": 0.997902,
+          "daily_ret_pct": -0.1796,
+          "bench_hs300_nav": 0.993689,
+          "bench_5050_nav": 0.998989,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-09",
+          "nav": 0.996561,
+          "daily_ret_pct": -0.1343,
+          "bench_hs300_nav": 0.996743,
+          "bench_5050_nav": 0.999625,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-10",
+          "nav": 0.992935,
+          "daily_ret_pct": -0.3639,
+          "bench_hs300_nav": 0.99196,
+          "bench_5050_nav": 0.996908,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-11",
+          "nav": 0.989195,
+          "daily_ret_pct": -0.3766,
+          "bench_hs300_nav": 0.983699,
+          "bench_5050_nav": 0.990495,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-14",
+          "nav": 0.981406,
+          "daily_ret_pct": -0.7874,
+          "bench_hs300_nav": 0.977139,
+          "bench_5050_nav": 0.988647,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-15",
+          "nav": 0.98029,
+          "daily_ret_pct": -0.1136,
+          "bench_hs300_nav": 0.970737,
+          "bench_5050_nav": 0.986974,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-16",
+          "nav": 0.990181,
+          "daily_ret_pct": 1.009,
+          "bench_hs300_nav": 0.977545,
+          "bench_5050_nav": 0.992524,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-17",
+          "nav": 0.988464,
+          "daily_ret_pct": -0.1734,
+          "bench_hs300_nav": 0.973247,
+          "bench_5050_nav": 0.990675,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-18",
+          "nav": 0.999142,
+          "daily_ret_pct": 1.0803,
+          "bench_hs300_nav": 0.98362,
+          "bench_5050_nav": 0.997932,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-21",
+          "nav": 1.003154,
+          "daily_ret_pct": 0.4015,
+          "bench_hs300_nav": 0.990687,
+          "bench_5050_nav": 1.001521,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-22",
+          "nav": 1.002441,
+          "daily_ret_pct": -0.0711,
+          "bench_hs300_nav": 0.99183,
+          "bench_5050_nav": 1.001435,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-23",
+          "nav": 1.001054,
+          "daily_ret_pct": -0.1383,
+          "bench_hs300_nav": 0.985873,
+          "bench_5050_nav": 0.998926,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-24",
+          "nav": 0.992951,
+          "daily_ret_pct": -0.8094,
+          "bench_hs300_nav": 0.96913,
+          "bench_5050_nav": 0.989926,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-28",
+          "nav": 0.974354,
+          "daily_ret_pct": -1.8729,
+          "bench_hs300_nav": 0.947756,
+          "bench_5050_nav": 0.977836,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-29",
+          "nav": 0.975515,
+          "daily_ret_pct": 0.1191,
+          "bench_hs300_nav": 0.948766,
+          "bench_5050_nav": 0.979502,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-30",
+          "nav": 0.973272,
+          "daily_ret_pct": -0.2299,
+          "bench_hs300_nav": 0.951649,
+          "bench_5050_nav": 0.97979,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-08",
+          "nav": 0.962781,
+          "daily_ret_pct": -1.0779,
+          "bench_hs300_nav": 0.941334,
+          "bench_5050_nav": 0.971434,
+          "rebalanced": true,
+          "fee_pct": 0.1252,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-09",
+          "nav": 0.964599,
+          "daily_ret_pct": 0.1889,
+          "bench_hs300_nav": 0.942859,
+          "bench_5050_nav": 0.972092,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-12",
+          "nav": 0.962539,
+          "daily_ret_pct": -0.2136,
+          "bench_hs300_nav": 0.936518,
+          "bench_5050_nav": 0.966216,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-13",
+          "nav": 0.962841,
+          "daily_ret_pct": 0.0314,
+          "bench_hs300_nav": 0.933832,
+          "bench_5050_nav": 0.965481,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-14",
+          "nav": 0.957652,
+          "daily_ret_pct": -0.5389,
+          "bench_hs300_nav": 0.921224,
+          "bench_5050_nav": 0.959466,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-15",
+          "nav": 0.951971,
+          "daily_ret_pct": -0.5933,
+          "bench_hs300_nav": 0.910076,
+          "bench_5050_nav": 0.950364,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-16",
+          "nav": 0.95191,
+          "daily_ret_pct": -0.0064,
+          "bench_hs300_nav": 0.911355,
+          "bench_5050_nav": 0.950965,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-19",
+          "nav": 0.95303,
+          "daily_ret_pct": 0.1177,
+          "bench_hs300_nav": 0.912272,
+          "bench_5050_nav": 0.952054,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-20",
+          "nav": 0.950224,
+          "daily_ret_pct": -0.2944,
+          "bench_hs300_nav": 0.907391,
+          "bench_5050_nav": 0.952911,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-21",
+          "nav": 0.949322,
+          "daily_ret_pct": -0.0949,
+          "bench_hs300_nav": 0.898956,
+          "bench_5050_nav": 0.950804,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-22",
+          "nav": 0.940821,
+          "daily_ret_pct": -0.8955,
+          "bench_hs300_nav": 0.882481,
+          "bench_5050_nav": 0.941032,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-23",
+          "nav": 0.940805,
+          "daily_ret_pct": -0.0017,
+          "bench_hs300_nav": 0.898119,
+          "bench_5050_nav": 0.949876,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-26",
+          "nav": 0.941541,
+          "daily_ret_pct": 0.0781,
+          "bench_hs300_nav": 0.897851,
+          "bench_5050_nav": 0.946766,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-27",
+          "nav": 0.941173,
+          "daily_ret_pct": -0.039,
+          "bench_hs300_nav": 0.886151,
+          "bench_5050_nav": 0.937942,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-28",
+          "nav": 0.945297,
+          "daily_ret_pct": 0.4381,
+          "bench_hs300_nav": 0.893661,
+          "bench_5050_nav": 0.943968,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-29",
+          "nav": 0.941763,
+          "daily_ret_pct": -0.3739,
+          "bench_hs300_nav": 0.884463,
+          "bench_5050_nav": 0.936132,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-30",
+          "nav": 0.935958,
+          "daily_ret_pct": -0.6164,
+          "bench_hs300_nav": 0.872135,
+          "bench_5050_nav": 0.926682,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-02",
+          "nav": 0.932329,
+          "daily_ret_pct": -0.3878,
+          "bench_hs300_nav": 0.87901,
+          "bench_5050_nav": 0.933346,
+          "rebalanced": true,
+          "fee_pct": 0.1767,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-03",
+          "nav": 0.934148,
+          "daily_ret_pct": 0.1951,
+          "bench_hs300_nav": 0.87725,
+          "bench_5050_nav": 0.930497,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-04",
+          "nav": 0.941104,
+          "daily_ret_pct": 0.7447,
+          "bench_hs300_nav": 0.897578,
+          "bench_5050_nav": 0.944558,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-05",
+          "nav": 0.941457,
+          "daily_ret_pct": 0.0374,
+          "bench_hs300_nav": 0.900271,
+          "bench_5050_nav": 0.949114,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-06",
+          "nav": 0.939292,
+          "daily_ret_pct": -0.23,
+          "bench_hs300_nav": 0.887329,
+          "bench_5050_nav": 0.941851,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-09",
+          "nav": 0.942435,
+          "daily_ret_pct": 0.3346,
+          "bench_hs300_nav": 0.88773,
+          "bench_5050_nav": 0.94163,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-10",
+          "nav": 0.94166,
+          "daily_ret_pct": -0.0822,
+          "bench_hs300_nav": 0.888442,
+          "bench_5050_nav": 0.943583,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-11",
+          "nav": 0.940102,
+          "daily_ret_pct": -0.1654,
+          "bench_hs300_nav": 0.892075,
+          "bench_5050_nav": 0.946253,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-12",
+          "nav": 0.935599,
+          "daily_ret_pct": -0.479,
+          "bench_hs300_nav": 0.885979,
+          "bench_5050_nav": 0.940271,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-13",
+          "nav": 0.93282,
+          "daily_ret_pct": -0.2971,
+          "bench_hs300_nav": 0.879924,
+          "bench_5050_nav": 0.934392,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-16",
+          "nav": 0.931068,
+          "daily_ret_pct": -0.1878,
+          "bench_hs300_nav": 0.87193,
+          "bench_5050_nav": 0.926697,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-17",
+          "nav": 0.931484,
+          "daily_ret_pct": 0.0446,
+          "bench_hs300_nav": 0.871198,
+          "bench_5050_nav": 0.926708,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-18",
+          "nav": 0.929532,
+          "daily_ret_pct": -0.2095,
+          "bench_hs300_nav": 0.872799,
+          "bench_5050_nav": 0.926968,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-19",
+          "nav": 0.926776,
+          "daily_ret_pct": -0.2965,
+          "bench_hs300_nav": 0.872199,
+          "bench_5050_nav": 0.92671,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-20",
+          "nav": 0.917862,
+          "daily_ret_pct": -0.9618,
+          "bench_hs300_nav": 0.865628,
+          "bench_5050_nav": 0.917556,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-23",
+          "nav": 0.92143,
+          "daily_ret_pct": 0.3887,
+          "bench_hs300_nav": 0.866444,
+          "bench_5050_nav": 0.921578,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-24",
+          "nav": 0.919349,
+          "daily_ret_pct": -0.2258,
+          "bench_hs300_nav": 0.867676,
+          "bench_5050_nav": 0.921233,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-25",
+          "nav": 0.913143,
+          "daily_ret_pct": -0.675,
+          "bench_hs300_nav": 0.853396,
+          "bench_5050_nav": 0.91051,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        }
+      ],
+      "rebalance_log": [
+        {
+          "date": "2026-08-26",
+          "reason": "INITIAL_LOCK",
+          "turnover_pct": 0.0,
+          "fee_pct": 0.0,
+          "weights": {
+            "006210": 0.2688,
+            "400030": 0.2512,
+            "007751": 0.195,
+            "010736": 0.105,
+            "000218": 0.1,
+            "012920": 0.08
+          }
+        },
+        {
+          "date": "2026-09-01",
+          "reason": "MONTHLY_SCHEDULE",
+          "turnover_pct": 20.01,
+          "fee_pct": 0.1241,
+          "weights": {
+            "006210": 0.2686,
+            "400030": 0.2514,
+            "001076": 0.195,
+            "010736": 0.105,
+            "000218": 0.1,
+            "012920": 0.08
+          }
+        },
+        {
+          "date": "2026-10-08",
+          "reason": "MONTHLY_SCHEDULE",
+          "turnover_pct": 20.2,
+          "fee_pct": 0.1252,
+          "weights": {
+            "006210": 0.268,
+            "400030": 0.252,
+            "007751": 0.195,
+            "010736": 0.105,
+            "000218": 0.1,
+            "012920": 0.08
+          }
+        },
+        {
+          "date": "2026-11-02",
+          "reason": "MONTHLY_SCHEDULE",
+          "turnover_pct": 28.5,
+          "fee_pct": 0.1767,
+          "weights": {
+            "006210": 0.2674,
+            "400030": 0.2526,
+            "007751": 0.195,
+            "005870": 0.105,
+            "009033": 0.1,
+            "050025": 0.08
+          }
+        }
+      ],
+      "holdings_detail": [
+        {
+          "fund_code": "006210",
+          "fund_name": "东方臻宝纯债债券A",
+          "weight_pct": 27.26
+        },
+        {
+          "fund_code": "400030",
+          "fund_name": "东方添益债券",
+          "weight_pct": 25.72
+        },
+        {
+          "fund_code": "007751",
+          "fund_name": "景顺长城沪港深红利成长低波指数A",
+          "weight_pct": 19.68
+        },
+        {
+          "fund_code": "005870",
+          "fund_name": "鹏华沪深300指数增强A",
+          "weight_pct": 10.28
+        },
+        {
+          "fund_code": "009033",
+          "fund_name": "建信上海金ETF联接A",
+          "weight_pct": 9.24
+        },
+        {
+          "fund_code": "050025",
+          "fund_name": "博时标普500ETF联接A",
+          "weight_pct": 7.82
+        }
+      ],
+      "metrics": {
+        "latest_date": "2026-11-25",
+        "latest_nav": 0.9131,
+        "latest_equity": 91314.3,
+        "total_return_pct": -8.69,
+        "bench_hs300_return_pct": -14.66,
+        "bench_5050_return_pct": -8.95,
+        "excess_vs_hs300_pct": 5.97,
+        "excess_vs_5050_pct": 0.26,
+        "max_drawdown_pct": -8.97,
+        "sharpe": -5.0,
+        "win_day_rate_pct": 30.5,
+        "total_days": 60,
+        "live_forward_days": 0
+      }
+    },
+    "C3": {
+      "tier": "C3",
+      "label": "C3 均衡全天候",
+      "inception_date": "2026-08-26",
+      "current_weights": {
+        "007751": 0.2011,
+        "006210": 0.1688,
+        "400030": 0.1593,
+        "005870": 0.1518,
+        "009033": 0.1116,
+        "050025": 0.1181,
+        "006809": 0.0893
+      },
+      "target_weights": {
+        "007751": 0.198,
+        "006210": 0.1645,
+        "400030": 0.1555,
+        "005870": 0.154,
+        "009033": 0.12,
+        "050025": 0.12,
+        "006809": 0.088
+      },
+      "rebalance_count": 3,
+      "cumulative_fee_pct": 0.4985,
+      "history": [
+        {
+          "date": "2026-08-26",
+          "nav": 1.0,
+          "daily_ret_pct": 0.0,
+          "bench_hs300_nav": 1.0,
+          "bench_5050_nav": 1.0,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-08-27",
+          "nav": 1.003906,
+          "daily_ret_pct": 0.3906,
+          "bench_hs300_nav": 1.008947,
+          "bench_5050_nav": 1.007398,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-08-28",
+          "nav": 1.000896,
+          "daily_ret_pct": -0.2999,
+          "bench_hs300_nav": 1.004487,
+          "bench_5050_nav": 1.004669,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-08-31",
+          "nav": 1.00124,
+          "daily_ret_pct": 0.0344,
+          "bench_hs300_nav": 1.007971,
+          "bench_5050_nav": 1.007443,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-01",
+          "nav": 0.997865,
+          "daily_ret_pct": -0.3371,
+          "bench_hs300_nav": 1.005032,
+          "bench_5050_nav": 1.004099,
+          "rebalanced": true,
+          "fee_pct": 0.127,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-02",
+          "nav": 0.990312,
+          "daily_ret_pct": -0.7569,
+          "bench_hs300_nav": 0.991197,
+          "bench_5050_nav": 0.996624,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-03",
+          "nav": 0.993126,
+          "daily_ret_pct": 0.2841,
+          "bench_hs300_nav": 0.992216,
+          "bench_5050_nav": 0.997979,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-04",
+          "nav": 0.990263,
+          "daily_ret_pct": -0.2883,
+          "bench_hs300_nav": 0.991326,
+          "bench_5050_nav": 0.994588,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-07",
+          "nav": 1.00252,
+          "daily_ret_pct": 1.2377,
+          "bench_hs300_nav": 0.997205,
+          "bench_5050_nav": 0.999557,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-08",
+          "nav": 1.000478,
+          "daily_ret_pct": -0.2036,
+          "bench_hs300_nav": 0.993689,
+          "bench_5050_nav": 0.998989,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-09",
+          "nav": 0.999691,
+          "daily_ret_pct": -0.0787,
+          "bench_hs300_nav": 0.996743,
+          "bench_5050_nav": 0.999625,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-10",
+          "nav": 0.995662,
+          "daily_ret_pct": -0.403,
+          "bench_hs300_nav": 0.99196,
+          "bench_5050_nav": 0.996908,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-11",
+          "nav": 0.99181,
+          "daily_ret_pct": -0.3868,
+          "bench_hs300_nav": 0.983699,
+          "bench_5050_nav": 0.990495,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-14",
+          "nav": 0.982407,
+          "daily_ret_pct": -0.9481,
+          "bench_hs300_nav": 0.977139,
+          "bench_5050_nav": 0.988647,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-15",
+          "nav": 0.9786,
+          "daily_ret_pct": -0.3875,
+          "bench_hs300_nav": 0.970737,
+          "bench_5050_nav": 0.986974,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-16",
+          "nav": 0.991003,
+          "daily_ret_pct": 1.2674,
+          "bench_hs300_nav": 0.977545,
+          "bench_5050_nav": 0.992524,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-17",
+          "nav": 0.989201,
+          "daily_ret_pct": -0.1818,
+          "bench_hs300_nav": 0.973247,
+          "bench_5050_nav": 0.990675,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-18",
+          "nav": 1.001406,
+          "daily_ret_pct": 1.2339,
+          "bench_hs300_nav": 0.98362,
+          "bench_5050_nav": 0.997932,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-21",
+          "nav": 1.007708,
+          "daily_ret_pct": 0.6293,
+          "bench_hs300_nav": 0.990687,
+          "bench_5050_nav": 1.001521,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-22",
+          "nav": 1.005964,
+          "daily_ret_pct": -0.173,
+          "bench_hs300_nav": 0.99183,
+          "bench_5050_nav": 1.001435,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-23",
+          "nav": 1.003762,
+          "daily_ret_pct": -0.2189,
+          "bench_hs300_nav": 0.985873,
+          "bench_5050_nav": 0.998926,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-24",
+          "nav": 0.993897,
+          "daily_ret_pct": -0.9828,
+          "bench_hs300_nav": 0.96913,
+          "bench_5050_nav": 0.989926,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-28",
+          "nav": 0.972103,
+          "daily_ret_pct": -2.1928,
+          "bench_hs300_nav": 0.947756,
+          "bench_5050_nav": 0.977836,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-29",
+          "nav": 0.97335,
+          "daily_ret_pct": 0.1283,
+          "bench_hs300_nav": 0.948766,
+          "bench_5050_nav": 0.979502,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-30",
+          "nav": 0.971747,
+          "daily_ret_pct": -0.1646,
+          "bench_hs300_nav": 0.951649,
+          "bench_5050_nav": 0.97979,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-08",
+          "nav": 0.956388,
+          "daily_ret_pct": -1.5806,
+          "bench_hs300_nav": 0.941334,
+          "bench_5050_nav": 0.971434,
+          "rebalanced": true,
+          "fee_pct": 0.1272,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-09",
+          "nav": 0.958734,
+          "daily_ret_pct": 0.2453,
+          "bench_hs300_nav": 0.942859,
+          "bench_5050_nav": 0.972092,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-12",
+          "nav": 0.955794,
+          "daily_ret_pct": -0.3066,
+          "bench_hs300_nav": 0.936518,
+          "bench_5050_nav": 0.966216,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-13",
+          "nav": 0.957031,
+          "daily_ret_pct": 0.1293,
+          "bench_hs300_nav": 0.933832,
+          "bench_5050_nav": 0.965481,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-14",
+          "nav": 0.948027,
+          "daily_ret_pct": -0.9408,
+          "bench_hs300_nav": 0.921224,
+          "bench_5050_nav": 0.959466,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-15",
+          "nav": 0.940897,
+          "daily_ret_pct": -0.7521,
+          "bench_hs300_nav": 0.910076,
+          "bench_5050_nav": 0.950364,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-16",
+          "nav": 0.939794,
+          "daily_ret_pct": -0.1173,
+          "bench_hs300_nav": 0.911355,
+          "bench_5050_nav": 0.950965,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-19",
+          "nav": 0.940965,
+          "daily_ret_pct": 0.1246,
+          "bench_hs300_nav": 0.912272,
+          "bench_5050_nav": 0.952054,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-20",
+          "nav": 0.936182,
+          "daily_ret_pct": -0.5083,
+          "bench_hs300_nav": 0.907391,
+          "bench_5050_nav": 0.952911,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-21",
+          "nav": 0.935916,
+          "daily_ret_pct": -0.0284,
+          "bench_hs300_nav": 0.898956,
+          "bench_5050_nav": 0.950804,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-22",
+          "nav": 0.923287,
+          "daily_ret_pct": -1.3494,
+          "bench_hs300_nav": 0.882481,
+          "bench_5050_nav": 0.941032,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-23",
+          "nav": 0.922802,
+          "daily_ret_pct": -0.0525,
+          "bench_hs300_nav": 0.898119,
+          "bench_5050_nav": 0.949876,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-26",
+          "nav": 0.923651,
+          "daily_ret_pct": 0.0921,
+          "bench_hs300_nav": 0.897851,
+          "bench_5050_nav": 0.946766,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-27",
+          "nav": 0.92269,
+          "daily_ret_pct": -0.104,
+          "bench_hs300_nav": 0.886151,
+          "bench_5050_nav": 0.937942,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-28",
+          "nav": 0.929168,
+          "daily_ret_pct": 0.702,
+          "bench_hs300_nav": 0.893661,
+          "bench_5050_nav": 0.943968,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-29",
+          "nav": 0.924302,
+          "daily_ret_pct": -0.5236,
+          "bench_hs300_nav": 0.884463,
+          "bench_5050_nav": 0.936132,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-30",
+          "nav": 0.917932,
+          "daily_ret_pct": -0.6892,
+          "bench_hs300_nav": 0.872135,
+          "bench_5050_nav": 0.926682,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-02",
+          "nav": 0.911227,
+          "daily_ret_pct": -0.7304,
+          "bench_hs300_nav": 0.87901,
+          "bench_5050_nav": 0.933346,
+          "rebalanced": true,
+          "fee_pct": 0.2443,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-03",
+          "nav": 0.912225,
+          "daily_ret_pct": 0.1095,
+          "bench_hs300_nav": 0.87725,
+          "bench_5050_nav": 0.930497,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-04",
+          "nav": 0.922177,
+          "daily_ret_pct": 1.091,
+          "bench_hs300_nav": 0.897578,
+          "bench_5050_nav": 0.944558,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-05",
+          "nav": 0.923354,
+          "daily_ret_pct": 0.1276,
+          "bench_hs300_nav": 0.900271,
+          "bench_5050_nav": 0.949114,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-06",
+          "nav": 0.919745,
+          "daily_ret_pct": -0.3909,
+          "bench_hs300_nav": 0.887329,
+          "bench_5050_nav": 0.941851,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-09",
+          "nav": 0.924456,
+          "daily_ret_pct": 0.5123,
+          "bench_hs300_nav": 0.88773,
+          "bench_5050_nav": 0.94163,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-10",
+          "nav": 0.924708,
+          "daily_ret_pct": 0.0272,
+          "bench_hs300_nav": 0.888442,
+          "bench_5050_nav": 0.943583,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-11",
+          "nav": 0.923018,
+          "daily_ret_pct": -0.1827,
+          "bench_hs300_nav": 0.892075,
+          "bench_5050_nav": 0.946253,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-12",
+          "nav": 0.917602,
+          "daily_ret_pct": -0.5868,
+          "bench_hs300_nav": 0.885979,
+          "bench_5050_nav": 0.940271,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-13",
+          "nav": 0.914751,
+          "daily_ret_pct": -0.3107,
+          "bench_hs300_nav": 0.879924,
+          "bench_5050_nav": 0.934392,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-16",
+          "nav": 0.91327,
+          "daily_ret_pct": -0.1619,
+          "bench_hs300_nav": 0.87193,
+          "bench_5050_nav": 0.926697,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-17",
+          "nav": 0.91208,
+          "daily_ret_pct": -0.1303,
+          "bench_hs300_nav": 0.871198,
+          "bench_5050_nav": 0.926708,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-18",
+          "nav": 0.908989,
+          "daily_ret_pct": -0.3389,
+          "bench_hs300_nav": 0.872799,
+          "bench_5050_nav": 0.926968,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-19",
+          "nav": 0.904089,
+          "daily_ret_pct": -0.5391,
+          "bench_hs300_nav": 0.872199,
+          "bench_5050_nav": 0.92671,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-20",
+          "nav": 0.89197,
+          "daily_ret_pct": -1.3404,
+          "bench_hs300_nav": 0.865628,
+          "bench_5050_nav": 0.917556,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-23",
+          "nav": 0.896854,
+          "daily_ret_pct": 0.5475,
+          "bench_hs300_nav": 0.866444,
+          "bench_5050_nav": 0.921578,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-24",
+          "nav": 0.894531,
+          "daily_ret_pct": -0.259,
+          "bench_hs300_nav": 0.867676,
+          "bench_5050_nav": 0.921233,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-25",
+          "nav": 0.886685,
+          "daily_ret_pct": -0.877,
+          "bench_hs300_nav": 0.853396,
+          "bench_5050_nav": 0.91051,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        }
+      ],
+      "rebalance_log": [
+        {
+          "date": "2026-08-26",
+          "reason": "INITIAL_LOCK",
+          "turnover_pct": 0.0,
+          "fee_pct": 0.0,
+          "weights": {
+            "007751": 0.198,
+            "006210": 0.1654,
+            "400030": 0.1546,
+            "010736": 0.154,
+            "000218": 0.12,
+            "012920": 0.12,
+            "006809": 0.088
+          }
+        },
+        {
+          "date": "2026-09-01",
+          "reason": "MONTHLY_SCHEDULE",
+          "turnover_pct": 20.48,
+          "fee_pct": 0.127,
+          "weights": {
+            "001076": 0.198,
+            "006210": 0.1653,
+            "400030": 0.1547,
+            "010736": 0.154,
+            "000218": 0.12,
+            "012920": 0.12,
+            "006809": 0.088
+          }
+        },
+        {
+          "date": "2026-10-08",
+          "reason": "MONTHLY_SCHEDULE",
+          "turnover_pct": 20.51,
+          "fee_pct": 0.1272,
+          "weights": {
+            "007751": 0.198,
+            "006210": 0.1649,
+            "400030": 0.1551,
+            "010736": 0.154,
+            "000218": 0.12,
+            "012920": 0.12,
+            "006809": 0.088
+          }
+        },
+        {
+          "date": "2026-11-02",
+          "reason": "MONTHLY_SCHEDULE",
+          "turnover_pct": 39.4,
+          "fee_pct": 0.2443,
+          "weights": {
+            "007751": 0.198,
+            "006210": 0.1645,
+            "400030": 0.1555,
+            "005870": 0.154,
+            "009033": 0.12,
+            "050025": 0.12,
+            "006809": 0.088
+          }
+        }
+      ],
+      "holdings_detail": [
+        {
+          "fund_code": "007751",
+          "fund_name": "景顺长城沪港深红利成长低波指数A",
+          "weight_pct": 20.11
+        },
+        {
+          "fund_code": "006210",
+          "fund_name": "东方臻宝纯债债券A",
+          "weight_pct": 16.88
+        },
+        {
+          "fund_code": "400030",
+          "fund_name": "东方添益债券",
+          "weight_pct": 15.93
+        },
+        {
+          "fund_code": "005870",
+          "fund_name": "鹏华沪深300指数增强A",
+          "weight_pct": 15.18
+        },
+        {
+          "fund_code": "050025",
+          "fund_name": "博时标普500ETF联接A",
+          "weight_pct": 11.81
+        },
+        {
+          "fund_code": "009033",
+          "fund_name": "建信上海金ETF联接A",
+          "weight_pct": 11.16
+        },
+        {
+          "fund_code": "006809",
+          "fund_name": "泰康香港银行指数A",
+          "weight_pct": 8.93
+        }
+      ],
+      "metrics": {
+        "latest_date": "2026-11-25",
+        "latest_nav": 0.8867,
+        "latest_equity": 88668.5,
+        "total_return_pct": -11.33,
+        "bench_hs300_return_pct": -14.66,
+        "bench_5050_return_pct": -8.95,
+        "excess_vs_hs300_pct": 3.33,
+        "excess_vs_5050_pct": -2.38,
+        "max_drawdown_pct": -12.01,
+        "sharpe": -5.09,
+        "win_day_rate_pct": 32.2,
+        "total_days": 60,
+        "live_forward_days": 0
+      }
+    },
+    "C4": {
+      "tier": "C4",
+      "label": "C4 积极进取型",
+      "inception_date": "2026-08-26",
+      "current_weights": {
+        "005870": 0.2005,
+        "006809": 0.2063,
+        "007751": 0.1771,
+        "050025": 0.138,
+        "009033": 0.0931,
+        "006210": 0.0951,
+        "400030": 0.0898
+      },
+      "target_weights": {
+        "005870": 0.203,
+        "006809": 0.203,
+        "007751": 0.174,
+        "050025": 0.14,
+        "009033": 0.1,
+        "006210": 0.0925,
+        "400030": 0.0875
+      },
+      "rebalance_count": 3,
+      "cumulative_fee_pct": 0.4994,
+      "history": [
+        {
+          "date": "2026-08-26",
+          "nav": 1.0,
+          "daily_ret_pct": 0.0,
+          "bench_hs300_nav": 1.0,
+          "bench_5050_nav": 1.0,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-08-27",
+          "nav": 1.005445,
+          "daily_ret_pct": 0.5445,
+          "bench_hs300_nav": 1.008947,
+          "bench_5050_nav": 1.007398,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-08-28",
+          "nav": 1.001708,
+          "daily_ret_pct": -0.3717,
+          "bench_hs300_nav": 1.004487,
+          "bench_5050_nav": 1.004669,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-08-31",
+          "nav": 1.005487,
+          "daily_ret_pct": 0.3773,
+          "bench_hs300_nav": 1.007971,
+          "bench_5050_nav": 1.007443,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-01",
+          "nav": 1.001868,
+          "daily_ret_pct": -0.36,
+          "bench_hs300_nav": 1.005032,
+          "bench_5050_nav": 1.004099,
+          "rebalanced": true,
+          "fee_pct": 0.1126,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-02",
+          "nav": 0.99485,
+          "daily_ret_pct": -0.7005,
+          "bench_hs300_nav": 0.991197,
+          "bench_5050_nav": 0.996624,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-03",
+          "nav": 0.996281,
+          "daily_ret_pct": 0.1439,
+          "bench_hs300_nav": 0.992216,
+          "bench_5050_nav": 0.997979,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-04",
+          "nav": 0.995898,
+          "daily_ret_pct": -0.0385,
+          "bench_hs300_nav": 0.991326,
+          "bench_5050_nav": 0.994588,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-07",
+          "nav": 1.007964,
+          "daily_ret_pct": 1.2116,
+          "bench_hs300_nav": 0.997205,
+          "bench_5050_nav": 0.999557,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-08",
+          "nav": 1.005627,
+          "daily_ret_pct": -0.2318,
+          "bench_hs300_nav": 0.993689,
+          "bench_5050_nav": 0.998989,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-09",
+          "nav": 1.005784,
+          "daily_ret_pct": 0.0156,
+          "bench_hs300_nav": 0.996743,
+          "bench_5050_nav": 0.999625,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-10",
+          "nav": 1.002048,
+          "daily_ret_pct": -0.3715,
+          "bench_hs300_nav": 0.99196,
+          "bench_5050_nav": 0.996908,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-11",
+          "nav": 0.998779,
+          "daily_ret_pct": -0.3262,
+          "bench_hs300_nav": 0.983699,
+          "bench_5050_nav": 0.990495,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-14",
+          "nav": 0.989378,
+          "daily_ret_pct": -0.9412,
+          "bench_hs300_nav": 0.977139,
+          "bench_5050_nav": 0.988647,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-15",
+          "nav": 0.982432,
+          "daily_ret_pct": -0.7021,
+          "bench_hs300_nav": 0.970737,
+          "bench_5050_nav": 0.986974,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-16",
+          "nav": 0.996024,
+          "daily_ret_pct": 1.3835,
+          "bench_hs300_nav": 0.977545,
+          "bench_5050_nav": 0.992524,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-17",
+          "nav": 0.994181,
+          "daily_ret_pct": -0.185,
+          "bench_hs300_nav": 0.973247,
+          "bench_5050_nav": 0.990675,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-18",
+          "nav": 1.006227,
+          "daily_ret_pct": 1.2117,
+          "bench_hs300_nav": 0.98362,
+          "bench_5050_nav": 0.997932,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-21",
+          "nav": 1.014896,
+          "daily_ret_pct": 0.8616,
+          "bench_hs300_nav": 0.990687,
+          "bench_5050_nav": 1.001521,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-22",
+          "nav": 1.012183,
+          "daily_ret_pct": -0.2673,
+          "bench_hs300_nav": 0.99183,
+          "bench_5050_nav": 1.001435,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-23",
+          "nav": 1.009225,
+          "daily_ret_pct": -0.2922,
+          "bench_hs300_nav": 0.985873,
+          "bench_5050_nav": 0.998926,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-24",
+          "nav": 0.99884,
+          "daily_ret_pct": -1.0291,
+          "bench_hs300_nav": 0.96913,
+          "bench_5050_nav": 0.989926,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-28",
+          "nav": 0.976949,
+          "daily_ret_pct": -2.1916,
+          "bench_hs300_nav": 0.947756,
+          "bench_5050_nav": 0.977836,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-29",
+          "nav": 0.978221,
+          "daily_ret_pct": 0.1302,
+          "bench_hs300_nav": 0.948766,
+          "bench_5050_nav": 0.979502,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-30",
+          "nav": 0.977352,
+          "daily_ret_pct": -0.0889,
+          "bench_hs300_nav": 0.951649,
+          "bench_5050_nav": 0.97979,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-08",
+          "nav": 0.957902,
+          "daily_ret_pct": -1.9901,
+          "bench_hs300_nav": 0.941334,
+          "bench_5050_nav": 0.971434,
+          "rebalanced": true,
+          "fee_pct": 0.1121,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-09",
+          "nav": 0.960432,
+          "daily_ret_pct": 0.2641,
+          "bench_hs300_nav": 0.942859,
+          "bench_5050_nav": 0.972092,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-12",
+          "nav": 0.957473,
+          "daily_ret_pct": -0.308,
+          "bench_hs300_nav": 0.936518,
+          "bench_5050_nav": 0.966216,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-13",
+          "nav": 0.960001,
+          "daily_ret_pct": 0.264,
+          "bench_hs300_nav": 0.933832,
+          "bench_5050_nav": 0.965481,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-14",
+          "nav": 0.947779,
+          "daily_ret_pct": -1.2731,
+          "bench_hs300_nav": 0.921224,
+          "bench_5050_nav": 0.959466,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-15",
+          "nav": 0.939993,
+          "daily_ret_pct": -0.8216,
+          "bench_hs300_nav": 0.910076,
+          "bench_5050_nav": 0.950364,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-16",
+          "nav": 0.93764,
+          "daily_ret_pct": -0.2502,
+          "bench_hs300_nav": 0.911355,
+          "bench_5050_nav": 0.950965,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-19",
+          "nav": 0.938666,
+          "daily_ret_pct": 0.1094,
+          "bench_hs300_nav": 0.912272,
+          "bench_5050_nav": 0.952054,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-20",
+          "nav": 0.932396,
+          "daily_ret_pct": -0.668,
+          "bench_hs300_nav": 0.907391,
+          "bench_5050_nav": 0.952911,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-21",
+          "nav": 0.932862,
+          "daily_ret_pct": 0.05,
+          "bench_hs300_nav": 0.898956,
+          "bench_5050_nav": 0.950804,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-22",
+          "nav": 0.916888,
+          "daily_ret_pct": -1.7123,
+          "bench_hs300_nav": 0.882481,
+          "bench_5050_nav": 0.941032,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-23",
+          "nav": 0.916245,
+          "daily_ret_pct": -0.0702,
+          "bench_hs300_nav": 0.898119,
+          "bench_5050_nav": 0.949876,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-26",
+          "nav": 0.917247,
+          "daily_ret_pct": 0.1094,
+          "bench_hs300_nav": 0.897851,
+          "bench_5050_nav": 0.946766,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-27",
+          "nav": 0.915557,
+          "daily_ret_pct": -0.1842,
+          "bench_hs300_nav": 0.886151,
+          "bench_5050_nav": 0.937942,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-28",
+          "nav": 0.923952,
+          "daily_ret_pct": 0.9169,
+          "bench_hs300_nav": 0.893661,
+          "bench_5050_nav": 0.943968,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-29",
+          "nav": 0.918293,
+          "daily_ret_pct": -0.6125,
+          "bench_hs300_nav": 0.884463,
+          "bench_5050_nav": 0.936132,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-30",
+          "nav": 0.912288,
+          "daily_ret_pct": -0.6539,
+          "bench_hs300_nav": 0.872135,
+          "bench_5050_nav": 0.926682,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-02",
+          "nav": 0.903047,
+          "daily_ret_pct": -1.0129,
+          "bench_hs300_nav": 0.87901,
+          "bench_5050_nav": 0.933346,
+          "rebalanced": true,
+          "fee_pct": 0.2747,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-03",
+          "nav": 0.902852,
+          "daily_ret_pct": -0.0216,
+          "bench_hs300_nav": 0.87725,
+          "bench_5050_nav": 0.930497,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-04",
+          "nav": 0.914902,
+          "daily_ret_pct": 1.3347,
+          "bench_hs300_nav": 0.897578,
+          "bench_5050_nav": 0.944558,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-05",
+          "nav": 0.917227,
+          "daily_ret_pct": 0.2541,
+          "bench_hs300_nav": 0.900271,
+          "bench_5050_nav": 0.949114,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-06",
+          "nav": 0.912716,
+          "daily_ret_pct": -0.4918,
+          "bench_hs300_nav": 0.887329,
+          "bench_5050_nav": 0.941851,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-09",
+          "nav": 0.918251,
+          "daily_ret_pct": 0.6064,
+          "bench_hs300_nav": 0.88773,
+          "bench_5050_nav": 0.94163,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-10",
+          "nav": 0.919794,
+          "daily_ret_pct": 0.168,
+          "bench_hs300_nav": 0.888442,
+          "bench_5050_nav": 0.943583,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-11",
+          "nav": 0.91808,
+          "daily_ret_pct": -0.1864,
+          "bench_hs300_nav": 0.892075,
+          "bench_5050_nav": 0.946253,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-12",
+          "nav": 0.912592,
+          "daily_ret_pct": -0.5977,
+          "bench_hs300_nav": 0.885979,
+          "bench_5050_nav": 0.940271,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-13",
+          "nav": 0.910074,
+          "daily_ret_pct": -0.2759,
+          "bench_hs300_nav": 0.879924,
+          "bench_5050_nav": 0.934392,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-16",
+          "nav": 0.909334,
+          "daily_ret_pct": -0.0813,
+          "bench_hs300_nav": 0.87193,
+          "bench_5050_nav": 0.926697,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-17",
+          "nav": 0.906387,
+          "daily_ret_pct": -0.3241,
+          "bench_hs300_nav": 0.871198,
+          "bench_5050_nav": 0.926708,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-18",
+          "nav": 0.902966,
+          "daily_ret_pct": -0.3775,
+          "bench_hs300_nav": 0.872799,
+          "bench_5050_nav": 0.926968,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-19",
+          "nav": 0.89655,
+          "daily_ret_pct": -0.7105,
+          "bench_hs300_nav": 0.872199,
+          "bench_5050_nav": 0.92671,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-20",
+          "nav": 0.883275,
+          "daily_ret_pct": -1.4807,
+          "bench_hs300_nav": 0.865628,
+          "bench_5050_nav": 0.917556,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-23",
+          "nav": 0.888102,
+          "daily_ret_pct": 0.5464,
+          "bench_hs300_nav": 0.866444,
+          "bench_5050_nav": 0.921578,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-24",
+          "nav": 0.885782,
+          "daily_ret_pct": -0.2612,
+          "bench_hs300_nav": 0.867676,
+          "bench_5050_nav": 0.921233,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-25",
+          "nav": 0.877051,
+          "daily_ret_pct": -0.9858,
+          "bench_hs300_nav": 0.853396,
+          "bench_5050_nav": 0.91051,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        }
+      ],
+      "rebalance_log": [
+        {
+          "date": "2026-08-26",
+          "reason": "INITIAL_LOCK",
+          "turnover_pct": 0.0,
+          "fee_pct": 0.0,
+          "weights": {
+            "010736": 0.203,
+            "006809": 0.203,
+            "007751": 0.174,
+            "012920": 0.14,
+            "000218": 0.1,
+            "006210": 0.093,
+            "400030": 0.087
+          }
+        },
+        {
+          "date": "2026-09-01",
+          "reason": "MONTHLY_SCHEDULE",
+          "turnover_pct": 18.17,
+          "fee_pct": 0.1126,
+          "weights": {
+            "010736": 0.203,
+            "006809": 0.203,
+            "001076": 0.174,
+            "012920": 0.14,
+            "000218": 0.1,
+            "006210": 0.093,
+            "400030": 0.087
+          }
+        },
+        {
+          "date": "2026-10-08",
+          "reason": "MONTHLY_SCHEDULE",
+          "turnover_pct": 18.09,
+          "fee_pct": 0.1121,
+          "weights": {
+            "010736": 0.203,
+            "006809": 0.203,
+            "007751": 0.174,
+            "012920": 0.14,
+            "000218": 0.1,
+            "006210": 0.0928,
+            "400030": 0.0872
+          }
+        },
+        {
+          "date": "2026-11-02",
+          "reason": "MONTHLY_SCHEDULE",
+          "turnover_pct": 44.3,
+          "fee_pct": 0.2747,
+          "weights": {
+            "005870": 0.203,
+            "006809": 0.203,
+            "007751": 0.174,
+            "050025": 0.14,
+            "009033": 0.1,
+            "006210": 0.0925,
+            "400030": 0.0875
+          }
+        }
+      ],
+      "holdings_detail": [
+        {
+          "fund_code": "006809",
+          "fund_name": "泰康香港银行指数A",
+          "weight_pct": 20.63
+        },
+        {
+          "fund_code": "005870",
+          "fund_name": "鹏华沪深300指数增强A",
+          "weight_pct": 20.05
+        },
+        {
+          "fund_code": "007751",
+          "fund_name": "景顺长城沪港深红利成长低波指数A",
+          "weight_pct": 17.71
+        },
+        {
+          "fund_code": "050025",
+          "fund_name": "博时标普500ETF联接A",
+          "weight_pct": 13.8
+        },
+        {
+          "fund_code": "006210",
+          "fund_name": "东方臻宝纯债债券A",
+          "weight_pct": 9.51
+        },
+        {
+          "fund_code": "009033",
+          "fund_name": "建信上海金ETF联接A",
+          "weight_pct": 9.31
+        },
+        {
+          "fund_code": "400030",
+          "fund_name": "东方添益债券",
+          "weight_pct": 8.98
+        }
+      ],
+      "metrics": {
+        "latest_date": "2026-11-25",
+        "latest_nav": 0.8771,
+        "latest_equity": 87705.1,
+        "total_return_pct": -12.29,
+        "bench_hs300_return_pct": -14.66,
+        "bench_5050_return_pct": -8.95,
+        "excess_vs_hs300_pct": 2.37,
+        "excess_vs_5050_pct": -3.34,
+        "max_drawdown_pct": -13.58,
+        "sharpe": -4.87,
+        "win_day_rate_pct": 33.9,
+        "total_days": 60,
+        "live_forward_days": 0
+      }
+    },
+    "C5": {
+      "tier": "C5",
+      "label": "C5 激进成长型",
+      "inception_date": "2026-08-26",
+      "current_weights": {
+        "005870": 0.2421,
+        "006809": 0.2491,
+        "007751": 0.2139,
+        "050025": 0.1381,
+        "009033": 0.0746,
+        "006210": 0.0423,
+        "400030": 0.04
+      },
+      "target_weights": {
+        "005870": 0.245,
+        "006809": 0.245,
+        "007751": 0.21,
+        "050025": 0.14,
+        "009033": 0.08,
+        "006210": 0.0411,
+        "400030": 0.0389
+      },
+      "rebalance_count": 3,
+      "cumulative_fee_pct": 0.5562,
+      "history": [
+        {
+          "date": "2026-08-26",
+          "nav": 1.0,
+          "daily_ret_pct": 0.0,
+          "bench_hs300_nav": 1.0,
+          "bench_5050_nav": 1.0,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-08-27",
+          "nav": 1.006319,
+          "daily_ret_pct": 0.6319,
+          "bench_hs300_nav": 1.008947,
+          "bench_5050_nav": 1.007398,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-08-28",
+          "nav": 1.002361,
+          "daily_ret_pct": -0.3933,
+          "bench_hs300_nav": 1.004487,
+          "bench_5050_nav": 1.004669,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-08-31",
+          "nav": 1.008198,
+          "daily_ret_pct": 0.5823,
+          "bench_hs300_nav": 1.007971,
+          "bench_5050_nav": 1.007443,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-01",
+          "nav": 1.004459,
+          "daily_ret_pct": -0.3709,
+          "bench_hs300_nav": 1.005032,
+          "bench_5050_nav": 1.004099,
+          "rebalanced": true,
+          "fee_pct": 0.1347,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-02",
+          "nav": 0.997123,
+          "daily_ret_pct": -0.7303,
+          "bench_hs300_nav": 0.991197,
+          "bench_5050_nav": 0.996624,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-03",
+          "nav": 0.997913,
+          "daily_ret_pct": 0.0792,
+          "bench_hs300_nav": 0.992216,
+          "bench_5050_nav": 0.997979,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-04",
+          "nav": 0.996934,
+          "daily_ret_pct": -0.0981,
+          "bench_hs300_nav": 0.991326,
+          "bench_5050_nav": 0.994588,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-07",
+          "nav": 1.011334,
+          "daily_ret_pct": 1.4444,
+          "bench_hs300_nav": 0.997205,
+          "bench_5050_nav": 0.999557,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-08",
+          "nav": 1.00818,
+          "daily_ret_pct": -0.3119,
+          "bench_hs300_nav": 0.993689,
+          "bench_5050_nav": 0.998989,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-09",
+          "nav": 1.008364,
+          "daily_ret_pct": 0.0183,
+          "bench_hs300_nav": 0.996743,
+          "bench_5050_nav": 0.999625,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-10",
+          "nav": 1.004342,
+          "daily_ret_pct": -0.3988,
+          "bench_hs300_nav": 0.99196,
+          "bench_5050_nav": 0.996908,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-11",
+          "nav": 1.000737,
+          "daily_ret_pct": -0.359,
+          "bench_hs300_nav": 0.983699,
+          "bench_5050_nav": 0.990495,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-14",
+          "nav": 0.990743,
+          "daily_ret_pct": -0.9986,
+          "bench_hs300_nav": 0.977139,
+          "bench_5050_nav": 0.988647,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-15",
+          "nav": 0.982539,
+          "daily_ret_pct": -0.828,
+          "bench_hs300_nav": 0.970737,
+          "bench_5050_nav": 0.986974,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-16",
+          "nav": 0.997897,
+          "daily_ret_pct": 1.563,
+          "bench_hs300_nav": 0.977545,
+          "bench_5050_nav": 0.992524,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-17",
+          "nav": 0.995317,
+          "daily_ret_pct": -0.2585,
+          "bench_hs300_nav": 0.973247,
+          "bench_5050_nav": 0.990675,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-18",
+          "nav": 1.008757,
+          "daily_ret_pct": 1.3503,
+          "bench_hs300_nav": 0.98362,
+          "bench_5050_nav": 0.997932,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-21",
+          "nav": 1.018796,
+          "daily_ret_pct": 0.9953,
+          "bench_hs300_nav": 0.990687,
+          "bench_5050_nav": 1.001521,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-22",
+          "nav": 1.01558,
+          "daily_ret_pct": -0.3157,
+          "bench_hs300_nav": 0.99183,
+          "bench_5050_nav": 1.001435,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-23",
+          "nav": 1.012073,
+          "daily_ret_pct": -0.3454,
+          "bench_hs300_nav": 0.985873,
+          "bench_5050_nav": 0.998926,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-24",
+          "nav": 1.000031,
+          "daily_ret_pct": -1.1898,
+          "bench_hs300_nav": 0.96913,
+          "bench_5050_nav": 0.989926,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-28",
+          "nav": 0.975632,
+          "daily_ret_pct": -2.4398,
+          "bench_hs300_nav": 0.947756,
+          "bench_5050_nav": 0.977836,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-29",
+          "nav": 0.976931,
+          "daily_ret_pct": 0.1332,
+          "bench_hs300_nav": 0.948766,
+          "bench_5050_nav": 0.979502,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-09-30",
+          "nav": 0.975713,
+          "daily_ret_pct": -0.1247,
+          "bench_hs300_nav": 0.951649,
+          "bench_5050_nav": 0.97979,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-08",
+          "nav": 0.95332,
+          "daily_ret_pct": -2.2951,
+          "bench_hs300_nav": 0.941334,
+          "bench_5050_nav": 0.971434,
+          "rebalanced": true,
+          "fee_pct": 0.1332,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-09",
+          "nav": 0.95576,
+          "daily_ret_pct": 0.256,
+          "bench_hs300_nav": 0.942859,
+          "bench_5050_nav": 0.972092,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-12",
+          "nav": 0.952825,
+          "daily_ret_pct": -0.307,
+          "bench_hs300_nav": 0.936518,
+          "bench_5050_nav": 0.966216,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-13",
+          "nav": 0.95584,
+          "daily_ret_pct": 0.3164,
+          "bench_hs300_nav": 0.933832,
+          "bench_5050_nav": 0.965481,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-14",
+          "nav": 0.942307,
+          "daily_ret_pct": -1.4159,
+          "bench_hs300_nav": 0.921224,
+          "bench_5050_nav": 0.959466,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-15",
+          "nav": 0.933547,
+          "daily_ret_pct": -0.9296,
+          "bench_hs300_nav": 0.910076,
+          "bench_5050_nav": 0.950364,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-16",
+          "nav": 0.930651,
+          "daily_ret_pct": -0.3102,
+          "bench_hs300_nav": 0.911355,
+          "bench_5050_nav": 0.950965,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-19",
+          "nav": 0.931814,
+          "daily_ret_pct": 0.1249,
+          "bench_hs300_nav": 0.912272,
+          "bench_5050_nav": 0.952054,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-20",
+          "nav": 0.924666,
+          "daily_ret_pct": -0.7671,
+          "bench_hs300_nav": 0.907391,
+          "bench_5050_nav": 0.952911,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-21",
+          "nav": 0.92499,
+          "daily_ret_pct": 0.0351,
+          "bench_hs300_nav": 0.898956,
+          "bench_5050_nav": 0.950804,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-22",
+          "nav": 0.907044,
+          "daily_ret_pct": -1.9402,
+          "bench_hs300_nav": 0.882481,
+          "bench_5050_nav": 0.941032,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-23",
+          "nav": 0.906818,
+          "daily_ret_pct": -0.0249,
+          "bench_hs300_nav": 0.898119,
+          "bench_5050_nav": 0.949876,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-26",
+          "nav": 0.908031,
+          "daily_ret_pct": 0.1338,
+          "bench_hs300_nav": 0.897851,
+          "bench_5050_nav": 0.946766,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-27",
+          "nav": 0.905663,
+          "daily_ret_pct": -0.2608,
+          "bench_hs300_nav": 0.886151,
+          "bench_5050_nav": 0.937942,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-28",
+          "nav": 0.914918,
+          "daily_ret_pct": 1.0219,
+          "bench_hs300_nav": 0.893661,
+          "bench_5050_nav": 0.943968,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-29",
+          "nav": 0.908657,
+          "daily_ret_pct": -0.6844,
+          "bench_hs300_nav": 0.884463,
+          "bench_5050_nav": 0.936132,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-10-30",
+          "nav": 0.903227,
+          "daily_ret_pct": -0.5975,
+          "bench_hs300_nav": 0.872135,
+          "bench_5050_nav": 0.926682,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-02",
+          "nav": 0.893523,
+          "daily_ret_pct": -1.0744,
+          "bench_hs300_nav": 0.87901,
+          "bench_5050_nav": 0.933346,
+          "rebalanced": true,
+          "fee_pct": 0.2883,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-03",
+          "nav": 0.892779,
+          "daily_ret_pct": -0.0833,
+          "bench_hs300_nav": 0.87725,
+          "bench_5050_nav": 0.930497,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-04",
+          "nav": 0.905645,
+          "daily_ret_pct": 1.4411,
+          "bench_hs300_nav": 0.897578,
+          "bench_5050_nav": 0.944558,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-05",
+          "nav": 0.908569,
+          "daily_ret_pct": 0.3228,
+          "bench_hs300_nav": 0.900271,
+          "bench_5050_nav": 0.949114,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-06",
+          "nav": 0.903696,
+          "daily_ret_pct": -0.5363,
+          "bench_hs300_nav": 0.887329,
+          "bench_5050_nav": 0.941851,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-09",
+          "nav": 0.90915,
+          "daily_ret_pct": 0.6035,
+          "bench_hs300_nav": 0.88773,
+          "bench_5050_nav": 0.94163,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-10",
+          "nav": 0.91109,
+          "daily_ret_pct": 0.2134,
+          "bench_hs300_nav": 0.888442,
+          "bench_5050_nav": 0.943583,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-11",
+          "nav": 0.909382,
+          "daily_ret_pct": -0.1875,
+          "bench_hs300_nav": 0.892075,
+          "bench_5050_nav": 0.946253,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-12",
+          "nav": 0.903922,
+          "daily_ret_pct": -0.6004,
+          "bench_hs300_nav": 0.885979,
+          "bench_5050_nav": 0.940271,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-13",
+          "nav": 0.901914,
+          "daily_ret_pct": -0.2221,
+          "bench_hs300_nav": 0.879924,
+          "bench_5050_nav": 0.934392,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-16",
+          "nav": 0.902253,
+          "daily_ret_pct": 0.0376,
+          "bench_hs300_nav": 0.87193,
+          "bench_5050_nav": 0.926697,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-17",
+          "nav": 0.898617,
+          "daily_ret_pct": -0.403,
+          "bench_hs300_nav": 0.871198,
+          "bench_5050_nav": 0.926708,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-18",
+          "nav": 0.895404,
+          "daily_ret_pct": -0.3577,
+          "bench_hs300_nav": 0.872799,
+          "bench_5050_nav": 0.926968,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-19",
+          "nav": 0.888439,
+          "daily_ret_pct": -0.7778,
+          "bench_hs300_nav": 0.872199,
+          "bench_5050_nav": 0.92671,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-20",
+          "nav": 0.874988,
+          "daily_ret_pct": -1.514,
+          "bench_hs300_nav": 0.865628,
+          "bench_5050_nav": 0.917556,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-23",
+          "nav": 0.87919,
+          "daily_ret_pct": 0.4803,
+          "bench_hs300_nav": 0.866444,
+          "bench_5050_nav": 0.921578,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-24",
+          "nav": 0.876622,
+          "daily_ret_pct": -0.2921,
+          "bench_hs300_nav": 0.867676,
+          "bench_5050_nav": 0.921233,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        },
+        {
+          "date": "2026-11-25",
+          "nav": 0.867312,
+          "daily_ret_pct": -1.062,
+          "bench_hs300_nav": 0.853396,
+          "bench_5050_nav": 0.91051,
+          "rebalanced": false,
+          "fee_pct": 0.0,
+          "is_live_appended": false
+        }
+      ],
+      "rebalance_log": [
+        {
+          "date": "2026-08-26",
+          "reason": "INITIAL_LOCK",
+          "turnover_pct": 0.0,
+          "fee_pct": 0.0,
+          "weights": {
+            "010736": 0.245,
+            "006809": 0.245,
+            "007751": 0.21,
+            "012920": 0.14,
+            "000218": 0.08,
+            "006210": 0.0413,
+            "400030": 0.0387
+          }
+        },
+        {
+          "date": "2026-09-01",
+          "reason": "MONTHLY_SCHEDULE",
+          "turnover_pct": 21.73,
+          "fee_pct": 0.1347,
+          "weights": {
+            "010736": 0.245,
+            "006809": 0.245,
+            "001076": 0.21,
+            "012920": 0.14,
+            "000218": 0.08,
+            "006210": 0.0413,
+            "400030": 0.0387
+          }
+        },
+        {
+          "date": "2026-10-08",
+          "reason": "MONTHLY_SCHEDULE",
+          "turnover_pct": 21.48,
+          "fee_pct": 0.1332,
+          "weights": {
+            "010736": 0.245,
+            "006809": 0.245,
+            "007751": 0.21,
+            "012920": 0.14,
+            "000218": 0.08,
+            "006210": 0.0412,
+            "400030": 0.0388
+          }
+        },
+        {
+          "date": "2026-11-02",
+          "reason": "MONTHLY_SCHEDULE",
+          "turnover_pct": 46.5,
+          "fee_pct": 0.2883,
+          "weights": {
+            "005870": 0.245,
+            "006809": 0.245,
+            "007751": 0.21,
+            "050025": 0.14,
+            "009033": 0.08,
+            "006210": 0.0411,
+            "400030": 0.0389
+          }
+        }
+      ],
+      "holdings_detail": [
+        {
+          "fund_code": "006809",
+          "fund_name": "泰康香港银行指数A",
+          "weight_pct": 24.91
+        },
+        {
+          "fund_code": "005870",
+          "fund_name": "鹏华沪深300指数增强A",
+          "weight_pct": 24.21
+        },
+        {
+          "fund_code": "007751",
+          "fund_name": "景顺长城沪港深红利成长低波指数A",
+          "weight_pct": 21.39
+        },
+        {
+          "fund_code": "050025",
+          "fund_name": "博时标普500ETF联接A",
+          "weight_pct": 13.81
+        },
+        {
+          "fund_code": "009033",
+          "fund_name": "建信上海金ETF联接A",
+          "weight_pct": 7.46
+        },
+        {
+          "fund_code": "006210",
+          "fund_name": "东方臻宝纯债债券A",
+          "weight_pct": 4.23
+        },
+        {
+          "fund_code": "400030",
+          "fund_name": "东方添益债券",
+          "weight_pct": 4.0
+        }
+      ],
+      "metrics": {
+        "latest_date": "2026-11-25",
+        "latest_nav": 0.8673,
+        "latest_equity": 86731.2,
+        "total_return_pct": -13.27,
+        "bench_hs300_return_pct": -14.66,
+        "bench_5050_return_pct": -8.95,
+        "excess_vs_hs300_pct": 1.39,
+        "excess_vs_5050_pct": -4.32,
+        "max_drawdown_pct": -14.87,
+        "sharpe": -4.72,
+        "win_day_rate_pct": 35.6,
+        "total_days": 60,
+        "live_forward_days": 0
+      }
+    }
+  }
+}

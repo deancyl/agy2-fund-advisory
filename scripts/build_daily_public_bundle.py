@@ -260,8 +260,23 @@ def _build_mobile_compact_archive(data_dir: Path, out_tar: Path) -> Dict[str, An
     except Exception:
         pass
 
+    # Embed Direction 2 (Macro Credit / FX) & Direction 3 (Public C1~C5 Paper-Trading) into bundle_meta.json for Android Rust Core
+    macro_credit_compact: Dict[str, Any] = {}
+    paper_trading_compact: Dict[str, Any] = {}
+    try:
+        import structured_macro_fundamental as _smf
+        macro_credit_compact = _smf.load_macro_credit_fx_snapshot(data_dir=data_dir, allow_network=False)
+    except Exception:
+        macro_credit_compact = {}
+    try:
+        import paper_trading_verifier as _ptv
+        _pt_full = _ptv.load_public_paper_trading_ledger(data_dir=data_dir)
+        paper_trading_compact = _ptv.summarize_paper_trading_compact(_pt_full)
+    except Exception:
+        paper_trading_compact = {}
+
     meta_payload = {
-        "schema_version": "1.1",
+        "schema_version": "1.2",
         "dtype": "float32_le",
         "layout": "row_major_dates_x_funds",
         "n_dates": int(len(dates)),
@@ -272,6 +287,8 @@ def _build_mobile_compact_archive(data_dir: Path, out_tar: Path) -> Dict[str, An
         "funds": funds_list,
         "indices": indices_snapshot,
         "macro_snapshot": macro_snapshot,
+        "macro_credit": macro_credit_compact,
+        "paper_trading": paper_trading_compact,
     }
 
     with tempfile.TemporaryDirectory(prefix="agy2_mobile_") as td:
@@ -322,7 +339,34 @@ def build_daily_public_bundle(output_dir: Path, skip_network: bool = False) -> D
             print(f"[WARN] Aligned total-return matrix refresh skipped (kept existing): {exc}", file=sys.stderr)
             network_report["aligned_matrix"] = {"status": "error_kept_existing", "error": str(exc)}
 
-    # 校验白名单 6 个纯公开文件全部就绪
+    # 生成/推进 Direction 2 (宏观信用外储 + 基金基本面快照) & Direction 3 (公开纸面实盘 C1~C5 账本)
+    try:
+        import structured_macro_fundamental as _smf
+        mc_snap = _smf.fetch_and_cache_macro_credit_fx_snapshot(data_dir=data_dir, allow_network=not skip_network)
+        ff_snap = _smf.build_fund_fundamental_snapshot(data_dir=data_dir)
+        network_report["macro_credit_fx"] = {
+            "status": "ok",
+            "score": mc_snap.get("macro_credit_score"),
+            "is_fallback": mc_snap.get("is_fallback"),
+        }
+        network_report["fund_fundamental"] = {"status": "ok", "count": ff_snap.get("count", 0)}
+    except Exception as exc:
+        print(f"[WARN] Macro/fundamental snapshot generation error: {exc}", file=sys.stderr)
+        network_report["macro_credit_fx"] = {"status": "error", "error": str(exc)}
+
+    try:
+        import paper_trading_verifier as _ptv
+        pt_ledger = _ptv.update_public_paper_trading_ledger(data_dir=data_dir)
+        network_report["paper_trading"] = {
+            "status": "ok",
+            "inception_date": pt_ledger.get("inception_date", ""),
+            "tiers": len(pt_ledger.get("tiers") or {}),
+        }
+    except Exception as exc:
+        print(f"[WARN] Paper trading ledger update error: {exc}", file=sys.stderr)
+        network_report["paper_trading"] = {"status": "error", "error": str(exc)}
+
+    # 校验白名单 9 个纯公开文件全部就绪
     missing: List[str] = []
     for rel in PUBLIC_BUNDLE_WHITELIST:
         p = data_dir / rel

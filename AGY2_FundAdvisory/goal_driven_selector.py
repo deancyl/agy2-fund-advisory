@@ -711,10 +711,12 @@ def _shortlist_goal_driven_candidates(
     req_cagr_pct: float,
     n_funds: int,
     universe_mode: str,
+    fundamental_map: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Tuple[List[str], pd.DataFrame]:
     """
-    目标驱动全市场动态初筛 + Pairwise 相关性去冗余（|corr| <= 0.82）：
+    目标驱动全市场动态初筛 + 客观基本面质量加权 + Pairwise 相关性与前十大重仓股 Jaccard 去冗余：
     根据 (tier, model_id, req_cagr_pct, universe_mode) 动态计算 10 大风格桶配额与目标适配分，
+    融合规模清盘安全垫/费率/估值分位/经理任期客观质量分，拦截重仓重叠 >= 50% 的主动基金，
     从全市场 300+ 只真实净值湖仓中精选 28~36 只高度差异化候选送入 WinRateOptimizer。
     """
     if scanned_df.empty:
@@ -722,6 +724,13 @@ def _shortlist_goal_driven_candidates(
 
     df = scanned_df.copy()
     max_dd_cap = MAX_DRAWDOWN_BY_TIER.get(tier, 0.18)
+
+    if fundamental_map is None:
+        try:
+            import structured_macro_fundamental as _smf
+            fundamental_map = _smf.load_fund_fundamental_snapshot()
+        except Exception:
+            fundamental_map = {}
 
     def _norm(s: pd.Series) -> pd.Series:
         lo, hi = float(s.min()), float(s.max())
@@ -756,6 +765,23 @@ def _shortlist_goal_driven_candidates(
         df["_goal_rank"] += np.where(df["bucket_10"].isin(["dividend_value", "short_bond", "pure_bond", "fixed_income_plus", "commodity_gold"]), 0.12, 0.0)
     elif model_id == "barbell_growth":
         df["_goal_rank"] += np.where(df["bucket_10"].isin(["short_bond", "pure_bond", "commodity_gold", "active_sector_growth", "quant_mid_small", "sector_theme_index", "overseas_qdii"]), 0.10, 0.0)
+
+    # Direction 2: 融合客观基本面质量分（奖励低费/规模健康/估值便宜，严惩迷你基清盘风险与新换经理<90天）
+    if fundamental_map:
+        def _fund_quality_adj(code_val: Any) -> float:
+            fm = fundamental_map.get(str(code_val).strip().zfill(6))
+            if not fm:
+                return 0.0
+            qs = float(fm.get("quality_score", 70.0))
+            adj = (qs - 70.0) / 100.0 * 0.18
+            flags = set(fm.get("risk_flags") or [])
+            if "MINI_FUND_LIQUIDATION_RISK" in flags:
+                adj -= 0.15
+            if "MANAGER_CHANGE_FRESH" in flags:
+                adj -= 0.08
+            return adj
+
+        df["_goal_rank"] = df["_goal_rank"] + df["fund_code"].map(_fund_quality_adj).astype(float)
 
     # 动态 12 桶入围配额（总计 ~36 只，显式纳入 short_bond 中短债与 hk_offshore 港股），随目标收益与档位显著变化
     if req_cagr_pct <= 7.0 or tier == "C1":
@@ -821,6 +847,27 @@ def _shortlist_goal_driven_candidates(
                 return True
         return False
 
+    def _is_top10_overlapping(code: str, existing: List[str], jaccard_thresh: float = 0.50) -> bool:
+        if not fundamental_map or not existing:
+            return False
+        s1 = (fundamental_map.get(str(code).strip().zfill(6)) or {}).get("top10_stocks") or []
+        if not s1:
+            return False
+        set1 = {str(x).strip().split(".")[0].zfill(6) for x in s1 if str(x).strip()}
+        if not set1:
+            return False
+        for ex in existing:
+            s2 = (fundamental_map.get(str(ex).strip().zfill(6)) or {}).get("top10_stocks") or []
+            if not s2:
+                continue
+            set2 = {str(x).strip().split(".")[0].zfill(6) for x in s2 if str(x).strip()}
+            if not set2:
+                continue
+            union = len(set1 | set2)
+            if union > 0 and (len(set1 & set2) / union) >= jaccard_thresh:
+                return True
+        return False
+
     shortlisted: List[str] = []
     shortlist_set: set = set()
 
@@ -829,6 +876,7 @@ def _shortlist_goal_driven_candidates(
             continue
         sub = df[df["bucket_10"] == b10].sort_values("_goal_rank", ascending=False)
         picked_in_bucket: List[str] = []
+        is_active_eq_bucket = b10 in ("active_balanced_equity", "active_sector_growth", "quant_mid_small", "dividend_value")
         for _, row in sub.iterrows():
             c = str(row["fund_code"])
             if c in shortlist_set:
@@ -836,6 +884,9 @@ def _shortlist_goal_driven_candidates(
             # 同桶内强去冗余（防止 3 只几乎重合的沪深 300 或 3 只高度相似的债券基占满名额）
             corr_th = 0.88 if b10 in ("short_bond", "pure_bond", "commodity_gold") else 0.82
             if _is_too_correlated(c, picked_in_bucket, thresh=corr_th):
+                continue
+            # 主动权益桶拦截前十大重仓股 Jaccard 重叠度 >= 50% 的假分散抱团标的
+            if is_active_eq_bucket and _is_top10_overlapping(c, shortlisted, jaccard_thresh=0.50):
                 continue
             picked_in_bucket.append(c)
             shortlisted.append(c)
