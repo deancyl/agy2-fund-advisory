@@ -41,6 +41,27 @@ fn default_purchase_status() -> String {
     "开放申购".to_string()
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct IndexSnapshot {
+    pub name: String,
+    pub point: Option<f64>,
+    pub change_pct: Option<f64>,
+    #[serde(default)]
+    pub is_fallback: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct MacroSnapshot {
+    #[serde(default)]
+    pub macro_date: String,
+    pub cn_yield_10y: Option<f64>,
+    pub us_yield_10y: Option<f64>,
+    pub cn_us_spread_bp: Option<f64>,
+    pub hs300_pe_ttm: Option<f64>,
+    pub hs300_close: Option<f64>,
+    pub erp_pct: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BundleMeta {
     pub schema_version: String,
@@ -52,6 +73,10 @@ pub struct BundleMeta {
     pub end_date: String,
     pub dates: Vec<String>,
     pub funds: Vec<FundMeta>,
+    #[serde(default)]
+    pub indices: HashMap<String, IndexSnapshot>,
+    #[serde(default)]
+    pub macro_snapshot: Option<MacroSnapshot>,
 }
 
 #[derive(Debug, Clone)]

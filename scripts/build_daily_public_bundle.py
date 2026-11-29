@@ -187,8 +187,81 @@ def _build_mobile_compact_archive(data_dir: Path, out_tar: Path) -> Dict[str, An
             "real_scale_yi": round(_safe_num(m.get("real_scale_yi"), 0.0), 2) or None,
         })
 
+    # Extract real official index & macro snapshots from pure-public local parquets
+    indices_snapshot: Dict[str, Dict[str, Any]] = {}
+    macro_snapshot: Dict[str, Any] = {}
+    aligned_path = data_dir / "processed" / "aligned_matrix_total_return.parquet"
+    if aligned_path.exists():
+        try:
+            am_df = pd.read_parquet(aligned_path)
+            if "date" in am_df.columns:
+                am_df = am_df.sort_values("date")
+            for sym, col, label in [
+                ("sh000300", "H00300", "沪深300(全收益)"),
+                ("sh000688", "STAR50_STITCH", "科创50"),
+                ("sh000922", "H00922", "中证红利(全收益)"),
+            ]:
+                if col in am_df.columns:
+                    s = pd.to_numeric(am_df[col], errors="coerce").dropna()
+                    if len(s) >= 2:
+                        last_v = float(s.iloc[-1])
+                        prev_v = float(s.iloc[-2])
+                        chg = round((last_v / prev_v - 1.0) * 100.0, 2) if prev_v > 0 else 0.0
+                        indices_snapshot[sym] = {
+                            "name": label,
+                            "point": round(last_v, 2),
+                            "change_pct": chg,
+                            "is_fallback": False,
+                        }
+        except Exception:
+            pass
+
+    bond_path = data_dir / "macro" / "bond_zh_us_rate.parquet"
+    val_path = data_dir / "mart" / "index_valuations.parquet"
+    try:
+        cn_10y = None
+        us_10y = None
+        macro_date = dates[-1] if dates else ""
+        if bond_path.exists():
+            br = pd.read_parquet(bond_path)
+            if "date" in br.columns:
+                br = br.sort_values("date")
+            s_cn = pd.to_numeric(br.get("cn_yield_10y"), errors="coerce").dropna()
+            s_us = pd.to_numeric(br.get("us_yield_10y"), errors="coerce").dropna()
+            if len(s_cn) > 0:
+                cn_10y = round(float(s_cn.iloc[-1]), 4)
+            if len(s_us) > 0:
+                us_10y = round(float(s_us.iloc[-1]), 4)
+            if "date" in br.columns and len(br) > 0:
+                macro_date = str(br["date"].iloc[-1])[:10]
+
+        hs300_pe = None
+        hs300_close = None
+        if val_path.exists():
+            iv = pd.read_parquet(val_path)
+            sub300 = iv[iv["index_code"].astype(str).str.contains("000300", na=False)]
+            if not sub300.empty:
+                sub300 = sub300.sort_values("date")
+                last300 = sub300.iloc[-1]
+                hs300_pe = round(_safe_num(last300.get("pe_ttm"), 0.0), 2) or None
+                hs300_close = round(_safe_num(last300.get("close"), 0.0), 2) or None
+
+        spread_bp = round((cn_10y - us_10y) * 100.0, 1) if (cn_10y is not None and us_10y is not None) else None
+        erp_pct = round((100.0 / hs300_pe) - cn_10y, 2) if (hs300_pe and hs300_pe > 0 and cn_10y is not None) else None
+        macro_snapshot = {
+            "macro_date": macro_date,
+            "cn_yield_10y": cn_10y,
+            "us_yield_10y": us_10y,
+            "cn_us_spread_bp": spread_bp,
+            "hs300_pe_ttm": hs300_pe,
+            "hs300_close": hs300_close,
+            "erp_pct": erp_pct,
+        }
+    except Exception:
+        pass
+
     meta_payload = {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "dtype": "float32_le",
         "layout": "row_major_dates_x_funds",
         "n_dates": int(len(dates)),
@@ -197,6 +270,8 @@ def _build_mobile_compact_archive(data_dir: Path, out_tar: Path) -> Dict[str, An
         "end_date": dates[-1] if dates else "",
         "dates": dates,
         "funds": funds_list,
+        "indices": indices_snapshot,
+        "macro_snapshot": macro_snapshot,
     }
 
     with tempfile.TemporaryDirectory(prefix="agy2_mobile_") as td:

@@ -98,10 +98,11 @@ jobs:
         working-directory: mobile
         run: npm install
 
-      - name: Initialize Tauri 2 Android Gradle project
+      - name: Initialize Tauri 2 Android Gradle project & patch system-bar safe area
         working-directory: mobile
         run: |
           npm run tauri -- android init --ci --skip-targets-install
+          python ../scripts/patch_android_edge_to_edge.py src-tauri/gen/android
 
       - name: Build Universal APK (bundles arm64-v8a + armeabi-v7a + x86_64 + x86)
         working-directory: mobile

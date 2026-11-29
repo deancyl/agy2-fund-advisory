@@ -998,12 +998,52 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ name, initial_cash }),
     }),
-  getOverview: (ledgerId?: string, force = false) => {
+  getOverview: async (ledgerId?: string, force = false) => {
     const q = new URLSearchParams();
     if (ledgerId) q.set('ledger_id', ledgerId);
     if (force) q.set('force', 'true');
     const qs = q.toString();
-    return requestJson<OverviewResponse>(`/api/v1/overview${qs ? `?${qs}` : ''}`);
+    const data = await requestJson<OverviewResponse>(`/api/v1/overview${qs ? `?${qs}` : ''}`);
+    // On Android pure-local Rust core, optionally overlay live EastMoney A-share index quotes (fast 2.5s timeout, seamless offline fallback)
+    if (isMobileLocalCore()) {
+      try {
+        const ctrl = new AbortController();
+        const timer = window.setTimeout(() => ctrl.abort(), 2500);
+        const emRes = await fetch(
+          'https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&fields=f2,f3,f12,f14&secids=1.000300,1.000688,1.000922',
+          { signal: ctrl.signal }
+        );
+        window.clearTimeout(timer);
+        if (emRes.ok) {
+          const emJson = await emRes.json();
+          const diff = emJson?.data?.diff;
+          if (Array.isArray(diff) && diff.length > 0) {
+            const merged: Record<string, IndexQuote> = { ...(data.indices || {}) };
+            for (const row of diff) {
+              const code = String(row?.f12 || '').trim();
+              const pt = Number(row?.f2);
+              const chg = Number(row?.f3);
+              if (code && Number.isFinite(pt) && pt > 0) {
+                merged[`sh${code}`] = {
+                  name: String(row?.f14 || code),
+                  point: pt,
+                  change_pct: Number.isFinite(chg) ? chg : null,
+                  is_fallback: false,
+                };
+              }
+            }
+            data.indices = merged;
+            data.is_official_nav = false;
+            if (data.market_verdict) {
+              data.market_verdict.data_safety_note = '指数实时行情已联网 · 量化计算 100% 本地完成';
+            }
+          }
+        }
+      } catch {
+        // Offline or network timeout -> silently retain accurate local bundle closing indices
+      }
+    }
+    return data;
   },
   getBlueprint: (
     riskLevel: string,

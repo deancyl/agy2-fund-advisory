@@ -52,8 +52,8 @@ export function TopBar() {
 
   return (
     <header className="sticky top-0 z-30 shadow-xs">
-      {/* 第 1 层：极简私行风机构顶栏 */}
-      <div className="topbar-navy text-white border-b border-white/10">
+      {/* 第 1 层：极简私行风机构顶栏（内置安全区兜底，防止刘海屏/状态栏重叠） */}
+      <div className="topbar-navy text-white border-b border-white/10 pt-[env(safe-area-inset-top,0px)]">
         <div className="max-w-[1480px] mx-auto px-3 sm:px-5 min-h-[3.25rem] py-1.5 flex items-center justify-between gap-2">
           {/* 左：品牌 + 4 个纯净一级工作区 */}
           <div className="flex items-center gap-2.5 lg:gap-4 shrink-0">

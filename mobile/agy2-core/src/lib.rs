@@ -209,6 +209,15 @@ mod tests {
             let res = engine.dispatch(m, u, None);
             assert!(res.is_ok(), "Route {m} {u} failed: {:?}", res.err());
         }
+
+        // Verify exact overview.indices keys expected by TopBar & MarketSignalPage (no '--'!)
+        let ov = engine.dispatch("GET", "/api/v1/overview", None).unwrap();
+        for k in ["sh000300", "sh000688", "sh000922"] {
+            assert!(ov["indices"][k]["point"].as_f64().unwrap_or(0.0) > 0.0, "Missing index {k}");
+        }
+        // Verify full 10-dimension real votes
+        let tdv = engine.dispatch("GET", "/api/v1/diagnose/ten_dim_votes", None).unwrap();
+        assert_eq!(tdv["votes"].as_array().unwrap().len(), 10);
     }
 
     #[test]

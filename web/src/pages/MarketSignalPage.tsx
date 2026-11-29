@@ -155,7 +155,11 @@ export function MarketSignalPage() {
                 </span>
               )}
               <span className="text-[11px] text-slate-500">
-                {overview?.is_official_nav ? '已同步盘后官方净值' : '盘中实时行情已连接'}
+                {verdict?.data_safety_note
+                  ? verdict.data_safety_note
+                  : overview?.is_official_nav
+                  ? '已同步盘后官方净值'
+                  : '盘中实时行情已连接'}
               </span>
             </div>
             <h1 className="text-sm sm:text-[15px] font-bold text-slate-900 leading-snug">
@@ -208,12 +212,12 @@ export function MarketSignalPage() {
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         {/* 左 7 列：十维量化投票矩阵 */}
         <div className="lg:col-span-7 inst-panel rounded-lg overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Activity className="w-4 h-4 text-blue-700" />
-              <h2 className="text-xs font-bold text-slate-900">十维量化宏观投票矩阵（中债/美债/ERP/动量/量能）</h2>
+          <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Activity className="w-4 h-4 text-blue-700 shrink-0" />
+              <h2 className="text-xs font-bold text-slate-900">十维量化宏观投票矩阵（中债/美债/ERP/动量/宽度）</h2>
             </div>
-            <span className="text-[11px] text-slate-400 tabular-nums">{votes.length} 维度实算</span>
+            <span className="text-[11px] text-slate-400 tabular-nums whitespace-nowrap shrink-0">{votes.length} 维度实算</span>
           </div>
 
           {loading ? (

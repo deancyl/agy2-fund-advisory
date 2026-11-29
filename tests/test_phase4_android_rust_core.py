@@ -50,8 +50,16 @@ def test_phase4_android_rust_core_scaffold_and_dual_transport():
     assert "tauri.localhost" in client_ts
     assert "agy2_api" in client_ts
 
-    # Verify GitHub Actions workflow builds all 4 official Android NDK ABIs + universal APK with signing
+    # Verify Android status-bar safe-area patch script exists and is wired into workflow
     wf_txt = wf_path.read_text(encoding="utf-8")
+    patch_py = ROOT_DIR / "scripts" / "patch_android_edge_to_edge.py"
+    assert patch_py.is_file(), "Missing Android edge-to-edge safe-area patch script"
+    patch_src = patch_py.read_text(encoding="utf-8")
+    assert "setOnApplyWindowInsetsListener" in patch_src
+    assert "displayCutout" in patch_src
+    assert "patch_android_edge_to_edge.py" in wf_txt
+
+    # Verify GitHub Actions workflow builds all 4 official Android NDK ABIs + universal APK with signing
     for abi in (
         "aarch64-linux-android",
         "armv7-linux-androideabi",
