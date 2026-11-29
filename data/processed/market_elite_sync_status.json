@@ -8,18 +8,18 @@
   "active_fund_count": 101,
   "index_eligible_count": 159,
   "bucket_counts": {
-    "quant_mid_small": 42,
     "pure_bond": 40,
     "active_balanced_equity": 34,
     "sector_theme_index": 31,
+    "broad_index": 25,
     "active_sector_growth": 25,
     "fixed_income_plus": 23,
     "dividend_value": 23,
+    "quant_mid_small": 19,
     "overseas_qdii": 19,
     "commodity_gold": 12,
     "short_bond": 12,
     "hk_offshore": 4,
-    "broad_index": 2,
     "other_commodity": 2
   },
   "funnel_stats": {
@@ -45,5 +45,5 @@
   "aborted_by_circuit_breaker": false,
   "elapsed_sec": 158.47,
   "daily_sync_at": "2026-11-26 10:02:33",
-  "reclassified_at": "2026-11-27 23:10:08"
+  "reclassified_at": "2026-11-29 20:31:01"
 }

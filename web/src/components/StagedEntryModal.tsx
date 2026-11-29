@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { X, Copy, Check, Layers, Flame, ArrowRight, CalendarClock } from 'lucide-react';
 import { api, type BlueprintItem, type StagedEntryPlanResponse } from '../api/client';
+import { HumanisticQuote } from './HumanisticQuote';
 
 interface StagedEntryModalProps {
   open: boolean;
@@ -195,7 +196,10 @@ export function StagedEntryModal({
             )}
 
             {loading ? (
-              <div className="py-10 text-center text-slate-400">正在按市场温度与单日限额测算分批计划...</div>
+              <div className="py-10 text-center text-slate-400 space-y-2.5">
+                <div>正在按市场温度与单日限额测算分批计划...</div>
+                <HumanisticQuote context="loading" compact />
+              </div>
             ) : (
               <div className="space-y-3">
                 {(plan?.tranches || []).map((tr) => (

@@ -715,11 +715,17 @@ class WinRateOptimizer:
         cond_wr = float(r_wr.get("conditional_win_rate", r_wr.get("win_rate", 0.0)))
         uncond_wr = float(r_wr.get("unconditional_win_rate", r_wr.get("win_rate", 0.0)))
 
-        # 样本外 (OOS) 验证集胜率
+        # 样本外 (OOS) 验证集胜率：当持有期 >= 验证段长度时按可行最大滚动窗 (65% val_nav) 年化对齐同一目标，避免仅剩 5 天样本误报 0.0%
         val_wr = cond_wr
+        oos_window_adapted = False
         if len(val_nav) > 20:
-            val_hdays = min(self.holding_days, len(val_nav) - 5)
-            if val_hdays > 0:
+            max_robust_hd = max(40, int(len(val_nav) * 0.65))
+            if self.holding_days > max_robust_hd:
+                val_hdays = min(max_robust_hd, len(val_nav) - 10)
+                oos_window_adapted = True
+            else:
+                val_hdays = min(self.holding_days, len(val_nav) - 10)
+            if val_hdays > 15:
                 val_comp = WinRateEngine.portfolio_composite_winrate(
                     val_nav,
                     best_result["optimal_weights"],
@@ -728,6 +734,7 @@ class WinRateOptimizer:
                     market_snapshot=self.market_snapshot,
                 )
                 val_wr = float(val_comp.get("rolling_winrate", {}).get("conditional_win_rate", cond_wr))
+        best_result["portfolio_metrics"]["oos_window_adapted"] = oos_window_adapted
 
         def _clamp_rate(v: Any) -> float:
             try:

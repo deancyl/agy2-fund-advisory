@@ -60,6 +60,18 @@ export interface ToastMessage {
 }
 
 const SNAPSHOT_STORAGE_KEY = 'agy2_saved_snapshots_v1';
+const MOBILE_DEFAULT_TAB_KEY = 'agy2_mobile_default_tab';
+const VALID_MAIN_TABS: MainTab[] = ['market', 'holdings', 'rebalance', 'quant_lab'];
+
+function loadMobileDefaultTab(): MainTab {
+  try {
+    const raw = window.localStorage.getItem(MOBILE_DEFAULT_TAB_KEY) as MainTab | null;
+    if (raw && VALID_MAIN_TABS.includes(raw)) return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return 'market';
+}
 
 // 贴合低利率环境（10Y 国债 ~1.6%）的各风险档位务实默认目标，用户在未手动改目标时切换档位自动联动
 const TIER_PRAGMATIC_GOALS: Record<string, { ret: number; mon: number }> = {
@@ -92,6 +104,8 @@ interface WorkbenchContextValue {
   // 导航与壳状态
   activeTab: MainTab;
   setActiveTab: (tab: MainTab) => void;
+  mobileDefaultTab: MainTab;
+  setMobileDefaultTab: (tab: MainTab) => void;
   sidebarCollapsed: boolean;
   setSidebarCollapsed: (v: boolean | ((p: boolean) => boolean)) => void;
 
@@ -177,7 +191,23 @@ interface WorkbenchContextValue {
 const WorkbenchContext = createContext<WorkbenchContextValue | null>(null);
 
 export function WorkbenchProvider({ children }: { children: ReactNode }) {
-  const [activeTab, setActiveTabState] = useState<MainTab>('quant_lab');
+  const [mobileDefaultTab, setMobileDefaultTabState] = useState<MainTab>(() =>
+    typeof window !== 'undefined' ? loadMobileDefaultTab() : 'market'
+  );
+  const [activeTab, setActiveTabState] = useState<MainTab>(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      return loadMobileDefaultTab();
+    }
+    return 'quant_lab';
+  });
+  const setMobileDefaultTab = useCallback((tab: MainTab) => {
+    setMobileDefaultTabState(tab);
+    try {
+      window.localStorage.setItem(MOBILE_DEFAULT_TAB_KEY, tab);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 1360 : false
   );
@@ -734,6 +764,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const value: WorkbenchContextValue = {
     activeTab,
     setActiveTab,
+    mobileDefaultTab,
+    setMobileDefaultTab,
     sidebarCollapsed,
     setSidebarCollapsed,
     ledgers,

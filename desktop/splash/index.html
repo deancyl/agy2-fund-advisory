@@ -94,6 +94,27 @@
         color: var(--muted);
         line-height: 1.6;
       }
+      .care-quote {
+        margin-top: 16px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
+        border-left: 3px solid var(--gold);
+        font-size: 12px;
+        color: #334155;
+        line-height: 1.6;
+      }
+      .care-tag {
+        display: inline-block;
+        margin-right: 6px;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: rgba(212, 175, 55, 0.14);
+        color: #926d0a;
+        font-size: 10.5px;
+        font-weight: 600;
+      }
       .err-box {
         display: none;
         margin-top: 14px;
@@ -140,7 +161,7 @@
         <div class="logo">A2</div>
         <div>
           <div class="title">AGY2 智投工作台</div>
-          <div class="sub">中国场外公募基金量化投研与止盈调仓终端 · v2.4.0</div>
+          <div class="sub">中国场外公募基金量化投研与止盈调仓终端 · v2.5.0</div>
         </div>
       </div>
 
@@ -149,6 +170,9 @@
       </div>
       <div id="status" class="status-line">正在静默拉起本地量化引擎...</div>
       <div class="hint">全部持仓账本与资金流水 100% 仅保存在本机，无黑框常驻系统托盘。</div>
+      <div id="careQuote" class="care-quote">
+        <span class="care-tag">人文陪伴</span><span id="careText">基金有风险，投资需谨慎。慢一点，往往比盲目快更稳。</span>
+      </div>
 
       <div id="errBox" class="err-box"></div>
       <div id="actions" class="actions">
@@ -158,6 +182,21 @@
     </main>
 
     <script>
+      (function initSplashCareQuote() {
+        const quotes = [
+          '基金有风险，投资需谨慎。慢一点，往往比盲目快更稳。',
+          '投资不是你唯一需要关注的，家庭也同样重要。',
+          '赚钱是为了更好地生活，别让净值波动偷走了眼前的安稳。',
+          '只用闲钱、绝不加杠杆，是普通家庭穿越一切牛熊的底气。',
+          '把计算交给纪律与时间，把此刻的温柔留给身边人。',
+          '市场每天都在喧嚣报价，但你不必每天都向市场交卷。'
+        ];
+        const el = document.getElementById('careText');
+        if (el) {
+          el.textContent = quotes[Math.floor(Math.random() * quotes.length)];
+        }
+      })();
+
       window.__AGY2_SET_STATUS__ = function (msg, pct, errorDetail) {
         const statusEl = document.getElementById('status');
         const barEl = document.getElementById('bar');

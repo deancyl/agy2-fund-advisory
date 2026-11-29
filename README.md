@@ -1,10 +1,10 @@
-# AGY2-FundAdvisory v2.4.0 · 中国场外公募基金量化投研与止盈调仓工作台
+# AGY2-FundAdvisory v2.5.0 · 中国场外公募基金量化投研与止盈调仓工作台
 
 <p align="center">
   <strong>[ 简体中文 ]</strong> &nbsp;|&nbsp; <a href="README_EN.md"><strong>[ English ]</strong></a>
 </p>
 
-[![Release](https://img.shields.io/badge/Release-v2.4.0-brightgreen.svg)](https://github.com/deancyl/agy2-fund-advisory/releases/tag/v2.4.0)
+[![Release](https://img.shields.io/badge/Release-v2.5.0-brightgreen.svg)](https://github.com/deancyl/agy2-fund-advisory/releases/tag/v2.5.0)
 [![CI Gate](https://github.com/deancyl/agy2-fund-advisory/actions/workflows/ci-quality-gate.yml/badge.svg)](https://github.com/deancyl/agy2-fund-advisory/actions/workflows/ci-quality-gate.yml)
 [![Windows Desktop](https://img.shields.io/badge/Desktop-Tauri%202%20Windows%20NSIS-0A1628.svg)](.github/workflows/release-desktop-windows.yml)
 [![Daily Data](https://img.shields.io/badge/Data_Bundle-data--latest-0284C7.svg)](https://github.com/deancyl/agy2-fund-advisory/releases/tag/data-latest)
@@ -20,8 +20,12 @@
 
 > **核心定位声明**：本系统**纯粹提供量化模型、宏观信号、持仓体检、止盈风控与调仓执行参考，不连接任何银行/券商/第三方交易接口，不执行任何实盘下单**；所有个人持仓账本与资金流水 100% 仅保存在用户本机。
 
-### 🚀 v2.2.0 → v2.4.0 核心升级亮点（赚钱能力 × 保收益闭环 × 原生桌面端）
+### 🚀 v2.2.0 → v2.5.0 核心升级亮点（赚钱能力 × 保收益闭环 × 跨端壳层 × 人文陪伴）
 
+0. **量化底层 5+1 防亏加固 × 移动端原生感体验 × 场景化人文关怀（`v2.5.0`）**：
+   - **量化赚钱与保收益加固**：修复沪深300/A500宽基被误归类导致池子枯竭问题（2 → 25 只）、合并港股银行/红利同源风格簇杜绝 49% 隐性抱团、Walk-Forward 盲测扩展至 **5 组 2021–2026 跨牛熊切分**（含 2022 熊市压测）、修复长持有期样本外虚假 `0.0%`、落地非湖仓持仓高点缓存（HWM）+ 四档资产自适应移动止盈 + XIRR 缺失期初本金一键补录；
+   - **Android-First 移动端壳层**：固定底部 4-Tab 导航栏、手机端可自定义默认首屏（默认直达 14:30 信号）、参数台 `<1280px` 升级真 Bottom Sheet 底部浮层、持仓移动端卡片支持内联编辑份额与成本、ECharts 浮层限域零溢出；
+   - **场景化人文关怀陪伴**：日常加载与桌面启动页展示温和理性陪伴语，极端深亏/单日大跌/水下修复视角定向触发家庭底线守护文案，支持顶栏一键开关。
 1. **Tauri 2 Windows 原生桌面客户端与免 Python 安装包（Phase 3 · `v2.4.0`）**：
    - **零黑框静默托管 + Win32 Job Object 防残留**：`agy2-desktop.exe` 以 `CREATE_NO_WINDOW` 静默拉起内置冻结 `agy2-engine.exe`（或本机 Python），动态分配本地空闲端口，关闭/异常退出时操作系统自动回收子进程，0 残留；
    - **系统托盘常驻 + 单实例唤醒 + 离线即时启动页**：内置中文托盘菜单（打开工作台 / 重启量化引擎 / 打开本地数据目录 / 退出 AGY2）、关窗隐入托盘、重复双击秒级唤起主窗；

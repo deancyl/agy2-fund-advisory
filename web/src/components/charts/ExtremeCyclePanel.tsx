@@ -3,6 +3,7 @@ import type * as echarts from 'echarts';
 import type { ExtremeCycleAnalysis } from '../../api/client';
 import { EChartBox } from '../EChartBox';
 import { MetricTooltip } from '../MetricTooltip';
+import { HumanisticQuote } from '../HumanisticQuote';
 
 interface ExtremeCyclePanelProps {
   data?: ExtremeCycleAnalysis | null;
@@ -152,8 +153,9 @@ export function ExtremeCyclePanel({
 
   if (loading && !data) {
     return (
-      <section className="inst-panel rounded-lg p-8 text-center text-xs text-slate-400">
-        正在基于 10,000 次蒙特卡洛与 2018–2026 历史极端行情测算修复天数、完整周期与止盈锚点...
+      <section className="inst-panel rounded-lg p-8 text-center text-xs text-slate-400 space-y-2.5">
+        <div>正在基于 10,000 次蒙特卡洛与 2018–2026 历史极端行情测算修复天数、完整周期与止盈锚点...</div>
+        <HumanisticQuote context="loading" compact />
       </section>
     );
   }
@@ -257,6 +259,8 @@ export function ExtremeCyclePanel({
             历史均水下 {hist.avg_underwater_tdays} 交易日；前瞻 MC（CVaR99 -{exp.extreme_shock_cvar99_pct.toFixed(1)}%）常规中位{' '}
             <strong>{normalPeakRec} 天</strong> / 保守中位 {exp.peak_to_recovery_tdays.median} 天 / P90 极端 {exp.peak_to_recovery_tdays.p90} 天。
           </div>
+
+          <HumanisticQuote context="drawdown_empathy" allowRefresh />
 
           <EChartBox option={recoveryBarOption} height={260} />
 

@@ -161,6 +161,9 @@ def classify_style_cluster(code: str, meta: Optional[Dict[str, Any]] = None) -> 
     if b10 == "overseas_qdii" or ac == "qdii":
         return "global_qdii"
     if b10 == "hk_offshore" or ac == "hk_equity":
+        # 港股银行/高股息与 A 股银行/红利低波属同一高息金融风险因子，归入 dividend_bank 防止变相抱团 49%
+        if any(k in fn for k in ("银行", "红利", "高股息", "金融")):
+            return "dividend_bank"
         return "hk_offshore"
 
     if any(
@@ -1092,15 +1095,30 @@ def _evaluate_true_walk_forward_oos(
         if n_total < eval_hd + 360:
             return fallback
 
-        # 2~3 个严格递进的历史盲测切点（每个切点前 >= 360 交易日训练，后 == eval_hd 交易日盲测）
+        # 5 个跨牛熊全周期递进历史盲测切点（显式覆盖 2021 高点 → 2022 熊市 → 2023 磨底 → 2024~2026 反转，杜绝只测牛市！）
         raw_cutoffs = [
-            n_total - eval_hd - 360,
-            n_total - eval_hd - 180,
+            n_total - eval_hd - 1020,
+            n_total - eval_hd - 760,
+            n_total - eval_hd - 500,
+            n_total - eval_hd - 250,
             n_total - eval_hd - 1,
         ]
-        cutoffs = [idx for idx in raw_cutoffs if idx >= 360 and (idx + eval_hd) < n_total]
+        cutoffs = sorted(set(idx for idx in raw_cutoffs if idx >= 360 and (idx + eval_hd) < n_total))
         if not cutoffs:
             cutoffs = [max(360, n_total - eval_hd - 1)]
+
+        # 加载沪深300基准用于标注每个盲测区间的真实牛熊市场属性（bear_stress vs normal_or_bull）
+        bench_h300: Optional[pd.Series] = None
+        try:
+            import runtime_paths
+            am_p = runtime_paths.resolve_data_file("processed/aligned_matrix_total_return.parquet")
+            if am_p.exists():
+                am_df = pd.read_parquet(am_p)
+                if "date" in am_df.columns and "H00300" in am_df.columns:
+                    am_df["date"] = pd.to_datetime(am_df["date"]).dt.normalize()
+                    bench_h300 = am_df.set_index("date")["H00300"].sort_index().dropna()
+        except Exception:
+            bench_h300 = None
 
         # 元数据快速字典（仅取符合 universe_mode 且非锁定期/非场内的标的）
         m_df = meta_df.copy()
@@ -1236,6 +1254,19 @@ def _evaluate_true_walk_forward_oos(
             cmax_f = np.maximum.accumulate(nav_path)
             realized_mdd = float(np.min((nav_path - cmax_f) / np.maximum(cmax_f, 1e-8)))
 
+            bench_ret_pct: Optional[float] = None
+            regime_tag = "normal_or_bull"
+            if bench_h300 is not None and not bench_h300.empty:
+                try:
+                    b_sub = bench_h300[(bench_h300.index >= pd.Timestamp(f_sub.index[0]).normalize()) & (bench_h300.index <= pd.Timestamp(f_sub.index[-1]).normalize())]
+                    if len(b_sub) >= 10 and float(b_sub.iloc[0]) > 0:
+                        b_r = (float(b_sub.iloc[-1]) / float(b_sub.iloc[0]) - 1.0) * 100.0
+                        bench_ret_pct = round(b_r, 2)
+                        if b_r <= -5.0:
+                            regime_tag = "bear_stress"
+                except Exception:
+                    pass
+
             splits_out.append({
                 "train_cutoff": str(all_dates[cut_idx])[:10],
                 "test_start": str(f_sub.index[0])[:10],
@@ -1244,6 +1275,8 @@ def _evaluate_true_walk_forward_oos(
                 "realized_return_pct": round(realized_ret * 100.0, 2),
                 "realized_ann_return_pct": round(realized_ann * 100.0, 2),
                 "realized_mdd_pct": round(realized_mdd * 100.0, 2),
+                "benchmark_h300_return_pct": bench_ret_pct,
+                "regime_tag": regime_tag,
                 "positive": bool(realized_ret > 0.0),
                 "hit_target": bool(realized_ann >= req_cagr_dec),
                 "selected_codes": picked_codes,
@@ -1256,13 +1289,21 @@ def _evaluate_true_walk_forward_oos(
         wf_pos_pct = round(sum(1 for s in splits_out if s["positive"]) / len(splits_out) * 100.0, 1)
         wf_avg_ret = round(float(np.mean([s["realized_return_pct"] for s in splits_out])), 2)
         wf_worst_mdd = round(float(np.min([s["realized_mdd_pct"] for s in splits_out])), 2)
+        bear_splits = [s for s in splits_out if s.get("regime_tag") == "bear_stress"]
+        wf_bear_avg_ret = (
+            round(float(np.mean([s["realized_return_pct"] for s in bear_splits])), 2)
+            if bear_splits
+            else None
+        )
 
         res = {
-            "method": "strict_70_30_and_walk_forward",
+            "method": "strict_70_30_and_multi_regime_walk_forward",
             "strict_70_30_oos_winrate_pct": round(float(strict_70_30_pct), 1),
             "wf_oos_winrate_pct": wf_hit_pct,
             "wf_oos_positive_rate_pct": wf_pos_pct,
             "wf_avg_return_pct": wf_avg_ret,
+            "wf_bear_avg_return_pct": wf_bear_avg_ret,
+            "wf_bear_split_count": len(bear_splits),
             "wf_worst_mdd_pct": wf_worst_mdd,
             "splits": splits_out,
             "note": SURVIVORSHIP_BIAS_DISCLAIMER,
@@ -1999,6 +2040,8 @@ def solve_goal_driven_portfolio(
         "oos_conditional_win_rate_pct": oos_winrate_pct,
         "wf_oos_positive_rate_pct": walk_forward_audit.get("wf_oos_positive_rate_pct", 0.0),
         "wf_avg_return_pct": walk_forward_audit.get("wf_avg_return_pct", 0.0),
+        "wf_bear_avg_return_pct": walk_forward_audit.get("wf_bear_avg_return_pct"),
+        "wf_bear_split_count": walk_forward_audit.get("wf_bear_split_count", 0),
         "wf_worst_mdd_pct": walk_forward_audit.get("wf_worst_mdd_pct", 0.0),
         "survivorship_bias_disclaimer": SURVIVORSHIP_BIAS_DISCLAIMER,
         "monte_carlo_paths": 10000,

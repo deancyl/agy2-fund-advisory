@@ -298,14 +298,14 @@ def classify_fund_bucket_10(
     if any(k in fn for k in ("红利", "高股息", "自由现金流")):
         return "dividend_value"
 
-    # 8. 指数型 / ETF 联接 / 指增（有色金属股票 ETF 明确归入行业主题指数，不再进黄金！）
+    # 8. 指数型 / ETF 联接 / 指增（先判大盘宽基再判中小盘指增，防止沪深300增强被误归入 quant_mid_small！）
     if "指数型" in ft or "ETF" in fn.upper() or "增强" in fn or "联接" in fn:
         if any(k in fn for k in ("芯片", "半导体", "医药", "医疗", "军工", "银行", "证券", "白酒", "消费", "光伏", "新能源", "人工智能", "AI", "通信", "算力", "游戏", "传媒", "有色", "煤炭", "电力", "创新药", "机器人", "汽车", "畜牧", "一带一路", "黄金股")):
             return "sector_theme_index"
+        if any(k in fn for k in ("沪深300", "上证50", "中证A50", "A500", "中证100", "中证800", "央企")):
+            return "broad_index"
         if any(k in fn for k in ("中证500", "中证1000", "中证2000", "国证2000", "创业板", "科创", "小盘", "增强")):
             return "quant_mid_small"
-        if any(k in fn for k in ("沪深300", "上证50", "中证A50", "A500", "中证100", "央企")):
-            return "broad_index"
         return "sector_theme_index"
 
     # 9. 主动行业成长 vs 主动均衡权益

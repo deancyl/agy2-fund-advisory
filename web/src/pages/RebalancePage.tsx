@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Copy, Check, RefreshCw, ChevronDown, ChevronRight, CalendarClock, Coins, Calculator, Clock, ShieldCheck } from 'lucide-react';
 import { api, type CutoffQuickBriefResponse, type DividendAdviceResponse, type RebalanceItem, type RebalanceResponse } from '../api/client';
 import { useWorkbench } from '../context/WorkbenchContext';
+import { HumanisticQuote } from '../components/HumanisticQuote';
 
 export function RebalancePage() {
   const {
@@ -182,7 +183,12 @@ export function RebalancePage() {
   };
 
   if (loading) {
-    return <div className="inst-panel rounded-lg p-10 text-center text-xs text-slate-400">正在测算调仓参考方案...</div>;
+    return (
+      <div className="inst-panel rounded-lg p-10 text-center text-xs text-slate-400 space-y-2.5">
+        <div>正在测算调仓参考方案...</div>
+        <HumanisticQuote context="loading" compact />
+      </div>
+    );
   }
 
   if (data?.is_empty || (currentLedger && currentLedger.holding_count === 0)) {
@@ -308,26 +314,28 @@ export function RebalancePage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <div className="inline-flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-md border border-slate-200" role="group" aria-label="调仓目标来源">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto sm:shrink-0">
+          <div className="grid grid-cols-2 sm:inline-flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-md border border-slate-200 w-full sm:w-auto" role="group" aria-label="调仓目标来源">
             <button
               type="button"
               onClick={() => setTargetSource('ledger_smooth')}
-              className={`px-2.5 py-1.5 rounded text-xs font-semibold cursor-pointer ${
+              className={`min-h-[36px] px-2.5 py-1.5 rounded text-xs font-semibold cursor-pointer text-center ${
                 targetSource === 'ledger_smooth' ? 'bg-[#0A1628] text-white' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              稳健低换手（平滑调优·默认）
+              <span className="hidden sm:inline">稳健低换手（平滑调优·默认）</span>
+              <span className="sm:hidden">稳健低换手</span>
             </button>
             <button
               type="button"
               onClick={() => setTargetSource('full_market_solved')}
               data-testid="btn-rebalance-align-fullmarket"
-              className={`px-2.5 py-1.5 rounded text-xs font-semibold cursor-pointer ${
+              className={`min-h-[36px] px-2.5 py-1.5 rounded text-xs font-semibold cursor-pointer text-center ${
                 targetSource === 'full_market_solved' ? 'bg-blue-700 text-white' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              对齐实验室方案（{effTier}·{effFundCount}只）
+              <span className="hidden sm:inline">对齐实验室方案（{effTier}·{effFundCount}只）</span>
+              <span className="sm:hidden">对齐实验室 ({effTier})</span>
             </button>
           </div>
 
@@ -515,7 +523,10 @@ export function RebalancePage() {
         </div>
 
         {actionableList.length === 0 ? (
-          <div className="p-8 text-center text-xs text-slate-500">当前组合处于目标安全缓冲区内，今日无需买卖操作。</div>
+          <div className="p-8 text-center text-xs text-slate-500 space-y-2.5">
+            <div>当前组合处于目标安全缓冲区内，今日无需买卖操作。</div>
+            <HumanisticQuote context="idle_hold" allowRefresh />
+          </div>
         ) : (
           <div className="divide-y divide-slate-100">
             {actionableList

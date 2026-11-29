@@ -122,6 +122,19 @@ export function CashflowModal({
     }
   };
 
+  const handleSeedOpening = async () => {
+    setSaving(true);
+    try {
+      const res = await api.seedOpeningCashflow(ledgerId);
+      onUpdated(res.summary);
+      onNotify(res.seeded ? '已按当前持仓成本补录历史期初本金并重算 XIRR' : '当前流水已覆盖持仓成本，无需重复补录', 'success');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '补录期初本金失败', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const records = summary?.records || [];
 
   return (
@@ -192,6 +205,21 @@ export function CashflowModal({
                     {Math.abs(summary.net_profit).toLocaleString('zh-CN', { minimumFractionDigits: 2 })}
                   </div>
                 </div>
+              </div>
+            )}
+
+            {/* 缺期初本金预警（防仅记增量流水导致 XIRR 失真暴涨） */}
+            {summary?.missing_opening_principal && (
+              <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-amber-950">
+                <div className="text-[11.5px] leading-relaxed">{summary.opening_balance_warning}</div>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSeedOpening()}
+                  className="shrink-0 min-h-[36px] px-3 py-1.5 rounded-md bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 cursor-pointer disabled:opacity-50"
+                >
+                  一键补录期初本金
+                </button>
               </div>
             )}
 

@@ -659,6 +659,9 @@ export interface CashflowSummaryResponse {
   current_equity: number;
   net_profit: number;
   is_estimated: boolean;
+  missing_opening_principal?: boolean;
+  opening_principal_gap?: number;
+  opening_balance_warning?: string;
   source_label: string;
   record_count: number;
   records: CashflowRecord[];
@@ -1282,5 +1285,10 @@ export const api = {
     requestJson<{ deleted: boolean; record_id: string; summary: CashflowSummaryResponse }>(
       `/api/v1/ledger/cashflows/${encodeURIComponent(recordId)}${ledgerId ? `?ledger_id=${encodeURIComponent(ledgerId)}` : ''}`,
       { method: 'DELETE' }
+    ),
+  seedOpeningCashflow: (ledgerId?: string) =>
+    requestJson<{ seeded: boolean; record: CashflowRecord | null; summary: CashflowSummaryResponse }>(
+      `/api/v1/ledger/cashflows/seed_opening${ledgerId ? `?ledger_id=${encodeURIComponent(ledgerId)}` : ''}`,
+      { method: 'POST' }
     ),
 };

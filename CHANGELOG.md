@@ -1,5 +1,23 @@
 # Changelog
 
+## [v2.5.0] - 2026-11-29
+
+### 三路跃升：量化赚钱与守收益 5+1 底层漏洞修复 × Android-First 移动端壳层 × 场景化人文关怀陪伴
+- **底层量化赚钱与守收益 5+1 核心漏洞根治**：
+  - **沪深300/A500/上证50 宽基归类修复（`market_lakehouse.py`）**：修正 `classify_fund_bucket_10` 优先级（大盘宽基匹配优先于 `"增强"`），重洗湖仓使 `broad_index` 池由 2 只恢复至 **25 只**；
+  - **港股红利/银行同源去重（`goal_driven_selector.py`）**：将港股银行与红利基金并入 `dividend_bank` 同源风格簇，消除 A 股红利+港股银行隐性抱团（`C4` 银行红利敞口从 `48.9%` 降至 `32.0%`）；
+  - **真多周期 Walk-Forward 盲测（`goal_driven_selector.py`）**：由 2 组 2024–2025 顺风切分扩展为 **5 组 2021–2026 跨牛熊滚动切分**，强制覆盖 2022 熊市压力测试并输出 `wf_bear_avg_return_pct`；
+  - **长持有期样本外 0.0% 误判修复（`portfolio_optimizer.py`）**：修正 `len(val_nav) <= holding_days` 短窗回退公式，消除 `C4 | 低费指数 | 24个月` 虚假 `0.0%` 胜率；
+  - **非湖仓持仓 HWM 持久化 + 四档自适应移动止盈 + XIRR 期初本金守护（`phase2_workflow_engine.py` + `api_server.py`）**：新增 `data/holding_hwm_cache.json`（私有忽略）消灭 69% 非湖仓持仓止盈盲区；按高波动科技/成长/稳健宽基红利/固收+四档自适应止盈回撤参数，并修正高点回撤触及锁盈阈值后的判定漏洞；当流水缺失期初本金时自动告警并提供 `POST /api/v1/ledger/cashflows/seed_opening` 一键补录。
+- **Android-First 移动端壳层与交互升级**：
+  - 新增固定底部 4-Tab 导航栏（`MobileBottomNav.tsx`、`safe-bottom-bar` 刘海/全面屏安全区）、顶栏 `<sm` 紧凑徽标折叠（390px 零重叠）；
+  - 新增手机端默认首屏自动落位「14:30 信号」且支持在「数据与账本 → 湖仓」自由自定义（持久化 `agy2_mobile_default_tab`）；
+  - 量化实验室参数台 `<1280px` 升级为真 Bottom Sheet 底部浮层抽屉；持仓与矩阵页补充移动端卡片视图及卡片内联编辑份额/成本；全站 ECharts 开启 `tooltip.confine: true` 与触控友好 Tooltip。
+- **场景化人文关怀陪伴体系（`humanisticCare.ts` + `HumanisticQuote.tsx` + `desktop/splash/index.html`）**：
+  - 实施严格语境分层：日常加载、底栏与桌面启动页展示温和理性提示（如“基金有风险，投资需谨慎”“投资不是你唯一需要关注的，家庭也同样重要”）；重磅“无论你遇到什么样的绝境，想一想家庭……”仅在实盘单日大跌（`≤ -2%`）、累计深亏（`≤ -8%`）或极端回撤水下修复视角定向触发；顶栏提供一键静默开关。
+- **验证与 CI 门禁**：
+  - 新增 `tests/test_v25_quant_hardening_and_care.py`（5 项核心断言）并接入 `.github/workflows/ci-quality-gate.yml`。
+
 ## [v2.4.0] - 2026-11-29
 
 ### Phase 3：Tauri 2 Windows 原生桌面客户端、静默 Sidecar 托管与云端数据管道闭环修复

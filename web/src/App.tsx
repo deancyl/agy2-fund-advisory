@@ -10,6 +10,8 @@ import { FundInspectorDrawer } from './components/FundInspectorDrawer';
 import { DataCenterModal } from './components/DataCenterModal';
 import { CommandPalette } from './components/CommandPalette';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { MobileBottomNav } from './components/MobileBottomNav';
+import { HumanisticQuote } from './components/HumanisticQuote';
 
 function WorkbenchShell() {
   const {
@@ -22,12 +24,12 @@ function WorkbenchShell() {
   } = useWorkbench();
 
   // 懒加载 + 保活：首次进入某个工作区后保持挂载，切 Tab 零重载、后台求解零中断
-  const [visited, setVisited] = useState<Record<MainTab, boolean>>({
-    quant_lab: true,
-    market: false,
-    holdings: false,
-    rebalance: false,
-  });
+  const [visited, setVisited] = useState<Record<MainTab, boolean>>(() => ({
+    quant_lab: activeTab === 'quant_lab',
+    market: activeTab === 'market',
+    holdings: activeTab === 'holdings',
+    rebalance: activeTab === 'rebalance',
+  }));
 
   useEffect(() => {
     setVisited((prev) => (prev[activeTab] ? prev : { ...prev, [activeTab]: true }));
@@ -40,7 +42,7 @@ function WorkbenchShell() {
     <div className="min-h-screen flex flex-col bg-[#F4F7FB]">
       <TopBar />
 
-      <main className="flex-1 max-w-[1480px] w-full mx-auto px-3 sm:px-5 py-4 sm:py-5">
+      <main className="flex-1 max-w-[1480px] w-full mx-auto px-3 sm:px-5 py-3.5 sm:py-5 pb-20 lg:pb-5">
         {fullDetailFundCode ? (
           <FundDetailPage fundCode={fullDetailFundCode} onBack={closeFullDetail} />
         ) : (
@@ -69,21 +71,23 @@ function WorkbenchShell() {
         )}
       </main>
 
-      <footer className="border-t border-slate-200 bg-white py-3 text-center text-[11px] text-slate-400">
-        AGY2 智投 · 机构级纯本地量化投研与调仓参考工作台（不连接任何券商交易接口，数据仅存于本机）
+      <footer className="border-t border-slate-200 bg-white py-3 px-3 pb-20 lg:pb-3 text-center text-[11px] text-slate-400 space-y-1">
+        <div>AGY2 智投 · 机构级纯本地量化投研与调仓参考工作台（不连接任何券商交易接口，数据仅存于本机）</div>
+        <HumanisticQuote context="loading" compact allowRefresh />
       </footer>
 
+      <MobileBottomNav />
       <FundInspectorDrawer />
       <DataCenterModal />
       <CommandPalette />
       <ConfirmDialog config={confirmModal} onClose={closeConfirm} />
 
-      {/* 栈式 Toast（底部居中避开右侧检查器抽屉，多条依次排列不覆盖） */}
+      {/* 栈式 Toast（移动端自动抬升避开底部导航栏） */}
       {toasts.length > 0 && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 max-w-md pointer-events-none"
+          className="fixed bottom-20 lg:bottom-4 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 w-[calc(100vw-1.5rem)] sm:w-auto max-w-md pointer-events-none"
         >
           {toasts.map((t) => (
             <div

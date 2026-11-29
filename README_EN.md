@@ -1,10 +1,10 @@
-# AGY2-FundAdvisory v2.4.0 · Institutional China OTC Mutual Fund Quant & Take-Profit Workbench
+# AGY2-FundAdvisory v2.5.0 · Institutional China OTC Mutual Fund Quant & Take-Profit Workbench
 
 <p align="center">
   <a href="README.md"><strong>[ 简体中文 ]</strong></a> &nbsp;|&nbsp; <strong>[ English ]</strong>
 </p>
 
-[![Release](https://img.shields.io/badge/Release-v2.4.0-brightgreen.svg)](https://github.com/deancyl/agy2-fund-advisory/releases/tag/v2.4.0)
+[![Release](https://img.shields.io/badge/Release-v2.5.0-brightgreen.svg)](https://github.com/deancyl/agy2-fund-advisory/releases/tag/v2.5.0)
 [![CI Gate](https://img.shields.io/badge/CI-Quality%20Gate-059669.svg)](https://github.com/deancyl/agy2-fund-advisory/actions/workflows/ci-quality-gate.yml)
 [![Windows Desktop](https://img.shields.io/badge/Desktop-Tauri%202%20Windows%20NSIS-0A1628.svg)](.github/workflows/release-desktop-windows.yml)
 [![Daily Data](https://img.shields.io/badge/Data_Bundle-data--latest-0284C7.svg)](https://github.com/deancyl/agy2-fund-advisory/releases/tag/data-latest)
@@ -16,7 +16,11 @@
 
 > **Pure Advisory Positioning**: This software provides quantitative signals, portfolio health diagnostics, take-profit risk alerts, and rebalancing reference plans only. It does **not** connect to any bank or broker or execute any trades. All personal ledgers and cashflows stay 100% local on your machine.
 
-## Key Highlights in v2.2.0 – v2.4.0
+## Key Highlights in v2.2.0 – v2.5.0
+- **Quant Make-Money/Protect-Gains Hardening + Mobile-First Shell + Context-Aware Humanistic Care (`v2.5.0`)**:
+  - Restored CSI 300/A500 `broad_index` pool (2 → 25 funds), merged HK bank/dividend into `dividend_bank` risk cluster, upgraded Walk-Forward OOS to 5 multi-regime splits spanning the 2022 bear market, fixed short-window OOS 0.0% false negatives, and added persistent non-lakehouse HWM + 4-tier asset-adaptive trailing take-profit + one-click XIRR opening principal seeding.
+  - Added mobile 4-tab bottom navigation (`safe-bottom-bar`), customizable mobile default landing tab (defaulting to `14:30 Cutoff Signal`), true `<1280px` Bottom Sheet parameter drawer, inline mobile card editing, and ECharts `tooltip.confine: true`.
+  - Added stratified humanistic care reminders across loading, desktop splash, idle hold, and drawdown empathy moments with a one-click TopBar toggle.
 - **Native Tauri 2 Windows Desktop Client & Standalone NSIS Installer (`v2.4.0`)**:
   - Zero-console-window sidecar manager (`CREATE_NO_WINDOW`) with Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) orphan-process immunity, dynamic loopback port allocation, single-instance focus, Chinese system tray menu, and instant offline splash screen.
   - Automated GitHub Actions Windows NSIS installer pipeline (`release-desktop-windows.yml`) bundling a frozen PyInstaller `agy2-engine.exe`, React static assets, and 9 pure-public market seeds (0 personal data).

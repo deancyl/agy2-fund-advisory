@@ -3,6 +3,7 @@ import { Plus, Trash2, Radio, Activity, Eye } from 'lucide-react';
 import { api, type CrowdingPoint, type EtfPremiumItem } from '../api/client';
 import { useWorkbench } from '../context/WorkbenchContext';
 import { CrowdingQuadrantChart } from '../components/charts/CrowdingQuadrantChart';
+import { HumanisticQuote } from '../components/HumanisticQuote';
 
 function localizeSignal(raw: unknown): { label: string; tone: 'bull' | 'bear' | 'neutral' } {
   const s = String(raw || '').toUpperCase().trim();
@@ -216,7 +217,10 @@ export function MarketSignalPage() {
           </div>
 
           {loading ? (
-            <div className="p-8 text-center text-xs text-slate-400">正在加载十维量化宏观投票...</div>
+            <div className="p-8 text-center text-xs text-slate-400 space-y-2.5">
+              <div>正在加载十维量化宏观投票...</div>
+              <HumanisticQuote context="loading" compact />
+            </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">

@@ -21,6 +21,7 @@ import { useWorkbench } from '../context/WorkbenchContext';
 import type { UniverseMode } from '../api/client';
 import { MetricTooltip } from '../components/MetricTooltip';
 import { StagedEntryModal } from '../components/StagedEntryModal';
+import { HumanisticQuote } from '../components/HumanisticQuote';
 import { BacktestCharts } from '../components/charts/BacktestCharts';
 import { ScenarioBacktestPanel } from '../components/charts/ScenarioBacktestPanel';
 import { ExtremeCyclePanel } from '../components/charts/ExtremeCyclePanel';
@@ -230,14 +231,22 @@ export function QuantLabPage() {
         </div>
       )}
 
-      {/* 主容器：左侧可折叠 268px 参数台 + 右侧单屏子视图工作区 */}
+      {/* 主容器：桌面端左侧可折叠 266px 参数台；<1280px 移动端/平板自动升级为真 Bottom Sheet 浮层 */}
       <div className="flex flex-col xl:flex-row items-start gap-4">
         {!sidebarCollapsed && (
-          <aside
-            aria-label="量化求解参数台"
-            data-testid="lab-param-sidebar"
-            className="w-full xl:w-[266px] shrink-0 inst-panel rounded-lg p-3.5 space-y-3 xl:sticky xl:top-[92px]"
-          >
+          <>
+            <div
+              onClick={() => setSidebarCollapsed(true)}
+              aria-hidden="true"
+              data-testid="lab-param-backdrop"
+              className="xl:hidden fixed inset-0 z-30 bg-slate-900/45 backdrop-blur-[1px]"
+            />
+            <aside
+              aria-label="量化求解参数台"
+              data-testid="lab-param-sidebar"
+              className="fixed inset-x-0 bottom-0 z-40 max-h-[82vh] overflow-y-auto rounded-t-2xl shadow-2xl border-t border-slate-200 bg-white p-4 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] space-y-3 xl:static xl:inset-auto xl:z-auto xl:max-h-none xl:overflow-visible xl:w-[266px] xl:shrink-0 xl:inst-panel xl:rounded-lg xl:p-3.5 xl:shadow-none xl:sticky xl:top-[92px]"
+            >
+              <div className="xl:hidden mx-auto w-10 h-1 rounded-full bg-slate-300 -mt-1 mb-1" />
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
               <div className="text-xs font-bold text-slate-900 tracking-tight">量化求解控制台</div>
               <button
@@ -476,13 +485,18 @@ export function QuantLabPage() {
               </div>
             )}
 
-            {/* 显式主求解 CTA */}
+            {/* 显式主求解 CTA（移动端/平板求解后自动收起参数台，直达结果区） */}
             <button
               type="button"
-              onClick={() => void runAsyncQuantSolve(undefined, !isDirty)}
+              onClick={() => {
+                if (typeof window !== 'undefined' && window.innerWidth < 1280) {
+                  setSidebarCollapsed(true);
+                }
+                void runAsyncQuantSolve(undefined, !isDirty);
+              }}
               disabled={solving}
               data-testid="btn-start-quant-solve"
-              className={`w-full h-9 rounded-md text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-60 ${
+              className={`w-full min-h-[42px] xl:min-h-[36px] rounded-md text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-60 ${
                 isDirty
                   ? 'bg-blue-700 text-white hover:bg-blue-800 ring-2 ring-blue-600/25'
                   : 'bg-[#0A1628] text-white hover:bg-slate-800'
@@ -494,6 +508,7 @@ export function QuantLabPage() {
               </span>
             </button>
           </aside>
+          </>
         )}
 
         {/* 右侧主工作区：统一下划线 Sub-Tabs（单屏聚焦，零瀑布流堆叠） */}
@@ -596,6 +611,9 @@ export function QuantLabPage() {
                     </div>
                   );
                 })}
+              </div>
+              <div className="pt-1.5 border-t border-slate-100">
+                <HumanisticQuote context="loading" compact />
               </div>
             </div>
           )}
@@ -795,11 +813,117 @@ export function QuantLabPage() {
                 </div>
 
                 {solving && !blueprint ? (
-                  <div className="py-12 text-center text-xs text-slate-400">
-                    正在本地真净值湖仓执行全市场量化寻优...
+                  <div className="py-12 px-4 text-center text-xs text-slate-400 space-y-2.5">
+                    <div>正在本地真净值湖仓执行全市场量化寻优...</div>
+                    <HumanisticQuote context="loading" compact />
                   </div>
                 ) : (
-                  <div tabIndex={0} role="region" aria-labelledby={matrixCaptionId} className="table-wrapper">
+                  <>
+                    {/* Android / 移动端专属高密度卡片视图（<768px，零横向滚动条，限购与 C 类省费直接外显） */}
+                    <div className="md:hidden divide-y divide-slate-100" data-testid="quant-mobile-cards">
+                      {sortedItems.map((f) => {
+                        const pcr = f.risk_contribution_pcr_pct ?? f.weight_pct;
+                        const isLocked = includeCodes.includes(f.fund_code);
+                        const b20 = f.bias_20;
+                        const hot = b20 !== null && b20 !== undefined && b20 > 3.5;
+                        const cool = b20 !== null && b20 !== undefined && b20 < -1.5;
+                        return (
+                          <div key={f.fund_code} className="p-3.5 space-y-2.5 bg-white">
+                            <div className="flex items-start justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => openInspector(f.fund_code)}
+                                className="text-left min-w-0 flex-1 cursor-pointer"
+                              >
+                                <div className="text-xs font-bold text-slate-900 leading-snug">{f.fund_name}</div>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10.5px] text-slate-500">
+                                  <span className="font-mono">{f.fund_code}</span>
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
+                                    {f.bucket_label || f.role || '核心配置'}
+                                  </span>
+                                  {isLocked && (
+                                    <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 font-semibold">已锁定</span>
+                                  )}
+                                </div>
+                              </button>
+                              <div className="text-right shrink-0 tabular-nums">
+                                <div className="text-sm font-extrabold text-slate-900">{f.weight_pct.toFixed(1)}%</div>
+                                <div className="text-[11px] font-mono text-slate-500">
+                                  ¥{Math.round(f.suggested_amount).toLocaleString('zh-CN')}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-3 gap-2 rounded-md bg-slate-50 px-2.5 py-1.5 text-[11px] tabular-nums">
+                              <div>
+                                <div className="text-[10px] text-slate-400">风险 PCR</div>
+                                <div className={`font-semibold ${pcr < 0 ? 'text-emerald-700' : 'text-slate-800'}`}>
+                                  {pcr < 0 ? `${pcr.toFixed(1)}% 对冲` : `${pcr.toFixed(1)}%`}
+                                </div>
+                              </div>
+                              <div>
+                                <div className="text-[10px] text-slate-400">MA20 乖离</div>
+                                <div
+                                  className={`font-semibold ${
+                                    hot ? 'text-red-600' : cool ? 'text-emerald-700' : 'text-slate-700'
+                                  }`}
+                                >
+                                  {b20 !== null && b20 !== undefined
+                                    ? `${b20 >= 0 ? '+' : ''}${b20.toFixed(1)}%`
+                                    : '--'}
+                                </div>
+                              </div>
+                              <div className="text-right">
+                                <div className="text-[10px] text-slate-400">量化分</div>
+                                <div className="font-semibold text-slate-800">
+                                  {f.quant_score !== undefined ? Number(f.quant_score).toFixed(0) : '--'}
+                                </div>
+                              </div>
+                            </div>
+
+                            {(f.quota_note || f.share_class_tip) && (
+                              <div className="text-[11px] text-slate-600 leading-relaxed space-y-0.5">
+                                {f.quota_note && <div>• {f.quota_note}</div>}
+                                {f.share_class_tip && <div className="text-blue-700">• {f.share_class_tip}</div>}
+                              </div>
+                            )}
+
+                            <div className="flex items-center justify-end gap-2 pt-0.5">
+                              <button
+                                type="button"
+                                onClick={() => openInspector(f.fund_code)}
+                                className="min-h-[38px] px-3 rounded-md text-xs font-semibold bg-slate-100 text-slate-700 cursor-pointer"
+                              >
+                                详情
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => toggleIncludeCode(f.fund_code, true)}
+                                className={`min-h-[38px] px-3 rounded-md text-xs font-semibold border inline-flex items-center gap-1 cursor-pointer ${
+                                  isLocked
+                                    ? 'bg-blue-700 text-white border-blue-700'
+                                    : 'bg-white text-slate-700 border-slate-200'
+                                }`}
+                              >
+                                <Lock className="w-3.5 h-3.5" />
+                                <span>{isLocked ? '解锁' : '必选'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => toggleExcludeCode(f.fund_code, true)}
+                                className="min-h-[38px] px-3 rounded-md text-xs font-semibold bg-white border border-slate-200 text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Ban className="w-3.5 h-3.5" />
+                                <span>排除</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* 桌面端高密度机构配置矩阵表（>=768px） */}
+                    <div tabIndex={0} role="region" aria-labelledby={matrixCaptionId} className="hidden md:block table-wrapper">
                     <table className="text-left text-xs tabular-nums">
                       <thead>
                         <tr className="border-b border-slate-200 bg-white text-slate-500 text-[11px]">
@@ -992,6 +1116,7 @@ export function QuantLabPage() {
                       </tbody>
                     </table>
                   </div>
+                  </>
                 )}
               </section>
 

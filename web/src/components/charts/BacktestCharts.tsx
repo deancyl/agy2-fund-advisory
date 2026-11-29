@@ -3,6 +3,7 @@ import type * as echarts from 'echarts';
 import type { BacktestCurvesResponse } from '../../api/client';
 import { EChartBox } from '../EChartBox';
 import { MetricTooltip } from '../MetricTooltip';
+import { HumanisticQuote } from '../HumanisticQuote';
 
 interface BacktestChartsProps {
   data: BacktestCurvesResponse | null;
@@ -259,8 +260,9 @@ export function BacktestCharts({ data, loading, staleHint }: BacktestChartsProps
 
   if (loading) {
     return (
-      <div className="inst-panel rounded-lg p-8 text-center text-xs text-slate-400">
-        正在加载真实复权净值、动态回撤与风险贡献结构图...
+      <div className="inst-panel rounded-lg p-8 text-center text-xs text-slate-400 space-y-2.5">
+        <div>正在加载真实复权净值、动态回撤与风险贡献结构图...</div>
+        <HumanisticQuote context="loading" compact />
       </div>
     );
   }

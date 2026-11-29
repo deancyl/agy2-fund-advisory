@@ -250,6 +250,23 @@ def summarize_ledger_xirr(
         net_in = max(0.0, tot_in - tot_out)
         net_profit = round(eq + tot_out - tot_in, 2)
         simple_pct = round((net_profit / tot_in * 100.0) if tot_in > 0 else 0.0, 2)
+
+        # 检测「仅记了增量买入、漏记历史期初本金」导致的 XIRR 虚高失真
+        holding_cost_sum = 0.0
+        for _, h in (holdings or {}).items():
+            sh_h = _safe_float(getattr(h, "shares", 0.0) if not isinstance(h, dict) else h.get("shares", 0.0), 0.0)
+            cp_h = _safe_float(getattr(h, "cost_price", 0.0) if not isinstance(h, dict) else h.get("cost_price", 0.0), 0.0)
+            if sh_h * cp_h > 0:
+                holding_cost_sum += sh_h * cp_h
+        expected_base = holding_cost_sum + cash
+        missing_opening = bool(expected_base >= 500.0 and tot_in < expected_base * 0.50)
+        opening_gap = round(max(0.0, expected_base - tot_in), 2) if missing_opening else 0.0
+        opening_warning = (
+            f"检测到当前账本持仓成本与现金合计约 ¥{expected_base:,.0f}，但已录入金仅 ¥{tot_in:,.0f}（缺口约 ¥{opening_gap:,.0f}），"
+            "若漏录历史期初本金会导致 XIRR 偏高失真，建议点击「一键补录期初本金」。"
+            if missing_opening
+            else ""
+        )
         return {
             "ledger_id": ledger_id,
             "xirr_pct": round(xirr_dec * 100.0, 2) if xirr_dec is not None else None,
@@ -260,7 +277,10 @@ def summarize_ledger_xirr(
             "current_equity": round(eq, 2),
             "net_profit": net_profit,
             "is_estimated": False,
-            "source_label": f"基于 {len(records)} 笔实录交易流水精准核算",
+            "missing_opening_principal": missing_opening,
+            "opening_principal_gap": opening_gap,
+            "opening_balance_warning": opening_warning,
+            "source_label": f"基于 {len(records)} 笔实录交易流水精准核算" + ("（提醒：疑似缺少期初本金）" if missing_opening else ""),
             "record_count": len(records),
             "records": records[:50],
         }
@@ -322,28 +342,133 @@ def summarize_ledger_xirr(
     }
 
 
+def seed_opening_cashflow_from_holdings(
+    ledger_id: str,
+    holdings: Dict[str, Any],
+    available_cash: float = 0.0,
+    as_of_date: Optional[date] = None,
+) -> Optional[Dict[str, Any]]:
+    """一键按当前持仓成本 + 可用现金补录历史期初本金流水（避免仅记增量流水导致 XIRR 虚高）。"""
+    today_d = as_of_date or date.today()
+    tot_cost = 0.0
+    earliest_dt = today_d - timedelta(days=90)
+    found_date = False
+    for _, h in (holdings or {}).items():
+        sh = _safe_float(getattr(h, "shares", 0.0) if not isinstance(h, dict) else h.get("shares", 0.0), 0.0)
+        nav = _safe_float(getattr(h, "current_nav", 1.0) if not isinstance(h, dict) else h.get("current_nav", 1.0), 1.0)
+        cost = _safe_float(getattr(h, "cost_price", nav) if not isinstance(h, dict) else h.get("cost_price", nav), nav)
+        if sh * cost > 0.01:
+            tot_cost += sh * cost
+            f_raw = getattr(h, "first_buy_date", "") if not isinstance(h, dict) else h.get("first_buy_date", "")
+            h_days = max(7, int(_safe_float(getattr(h, "holding_days", 90) if not isinstance(h, dict) else h.get("holding_days", 90), 90)))
+            dt_cand = _parse_date_safe(f_raw, today_d - timedelta(days=h_days))
+            if (not found_date) or dt_cand < earliest_dt:
+                earliest_dt = dt_cand
+                found_date = True
+
+    tot_base = round(tot_cost + max(0.0, _safe_float(available_cash, 0.0)), 2)
+    if tot_base <= 0.01:
+        return None
+    if (today_d - earliest_dt).days < 1:
+        earliest_dt = today_d - timedelta(days=30)
+
+    existing = load_ledger_cashflows(ledger_id)
+    already_in = sum(abs(_safe_float(r.get("signed_cashflow"), 0.0)) for r in existing if _safe_float(r.get("signed_cashflow"), 0.0) < 0)
+    seed_amt = round(max(0.0, tot_base - already_in), 2)
+    if seed_amt < 1.0:
+        return None
+    return append_ledger_cashflow(
+        ledger_id=ledger_id,
+        tx_date=earliest_dt.strftime("%Y-%m-%d"),
+        tx_type="DEPOSIT",
+        amount=seed_amt,
+        note="系统按当前持仓成本自动补录的历史期初本金",
+    )
+
+
 # =====================================================================
 # 2. Holding-Level 3-Stage Trailing Take-Profit & Protect-Gains Radar
 # =====================================================================
 
+def _hwm_cache_path() -> Path:
+    return runtime_paths.get_data_dir() / "holding_hwm_cache.json"
+
+
+def _load_hwm_cache() -> Dict[str, Dict[str, Any]]:
+    p = _hwm_cache_path()
+    if not p.exists():
+        return {}
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return raw
+    except Exception:
+        pass
+    return {}
+
+
+def _save_hwm_cache(cache: Dict[str, Dict[str, Any]]) -> None:
+    try:
+        p = _hwm_cache_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, p)
+    except Exception:
+        pass
+
+
+def _infer_adaptive_take_profit_profile(fund_name: str, fund_code: str = "") -> Tuple[float, float, str]:
+    """
+    分资产/波动率自适应止盈阈值（防一刀切：高波科技不被 -4.5% 正常震荡洗出，固收+ 及时锁定收益）：
+      - 纯债/短债：+6.0% 达标 / -1.8% 回撤预警
+      - 固收+/二级债：+10.0% 达标 / -3.0% 回撤落袋
+      - 高波行业/科技/QDII/港股/黄金：+22.0% 达标 / -7.5% 回撤落袋
+      - 宽基/红利/均衡混合：+15.0% 达标 / -5.0% 回撤落袋
+    """
+    fn = str(fund_name or "")
+    if any(k in fn for k in ("短债", "纯债", "利率债", "国债", "政金债", "同业存单")) and not any(k in fn for k in ("混合", "增强", "裕祥", "双债", "转债")):
+        return (6.0, 1.8, "纯债稳健档")
+    if any(k in fn for k in ("固收+", "偏债", "二级债", "裕祥", "双债", "稳健收益", "债券")) and not any(k in fn for k in ("可转债",)):
+        return (10.0, 3.0, "固收+稳进档")
+    if any(
+        k in fn
+        for k in (
+            "科技", "芯片", "半导体", "人工智能", "AI", "算力", "科创", "创业板",
+            "纳斯达克", "纳指", "标普500", "香港", "恒生", "中概", "黄金", "有色",
+            "军工", "医药", "创新药", "新能源", "光伏", "机器人", "证券", "白酒", "油气",
+        )
+    ):
+        return (22.0, 7.5, "高波成长宽容档")
+    return (15.0, 5.0, "均衡宽基标准档")
+
+
 def evaluate_holding_take_profit_radar(
     holdings: Dict[str, Any],
     nav_matrix: Optional[pd.DataFrame] = None,
-    target_profit_pct: float = 15.0,
-    trailing_dd_pct: float = 4.5,
+    target_profit_pct: Optional[float] = None,
+    trailing_dd_pct: Optional[float] = None,
+    ledger_id: str = "default",
+    use_hwm_cache: bool = True,
 ) -> Dict[str, Dict[str, Any]]:
     """
-    持仓级移动止盈与守果雷达：
-    监控每只持仓的累计浮盈、建仓以来阶段高点回撤与 7 日赎回费红线，
-    在盈利达标且高位回撤触发移动止盈线时明确提示分批落袋至中短债安全垫。
+    持仓级移动止盈与守果雷达（v2.5 升级版）：
+      1. 消灭非湖仓 69% 持仓盲区：湖仓优先 + 本机持久化高水位缓存 (holding_hwm_cache.json) 兜底追踪；
+      2. 默认按资产大类/波动率自适应止盈阈值（调用方显式传参时严格服从自定义阈值）；
+      3. 严守 7 日惩罚性赎回费红线，触发止盈时明确提示落袋 1/3 转入中短债安全垫。
     """
     out: Dict[str, Dict[str, Any]] = {}
     today_d = date.today()
-    tgt = max(3.0, float(target_profit_pct or 15.0))
-    dd_th = max(1.5, float(trailing_dd_pct or 4.5))
+    today_s = today_d.strftime("%Y-%m-%d")
+    has_explicit_override = (target_profit_pct is not None) or (trailing_dd_pct is not None)
+
+    hwm_cache = _load_hwm_cache() if use_hwm_cache else {}
+    hwm_dirty = False
+    lid_key = str(ledger_id or "default")
 
     for code, h in (holdings or {}).items():
         code_s = str(code).strip().zfill(6)
+        name_s = str(getattr(h, "fund_name", "") if not isinstance(h, dict) else h.get("fund_name", ""))
         sh = _safe_float(getattr(h, "shares", 0.0) if not isinstance(h, dict) else h.get("shares", 0.0), 0.0)
         nav = _safe_float(getattr(h, "current_nav", 1.0) if not isinstance(h, dict) else h.get("current_nav", 1.0), 1.0)
         cost = _safe_float(getattr(h, "cost_price", nav) if not isinstance(h, dict) else h.get("cost_price", nav), nav)
@@ -351,8 +476,16 @@ def evaluate_holding_take_profit_radar(
         mv = sh * nav
         pnl_pct = ((nav / cost - 1.0) * 100.0) if cost > 1e-6 else 0.0
 
-        # 从本地真净值湖仓测算建仓以来的阶段最高净值（按相对涨跌幅对齐现价，规避复权/单位净值口径差）
+        if has_explicit_override:
+            tgt = max(3.0, float(target_profit_pct if target_profit_pct is not None else 15.0))
+            dd_th = max(1.5, float(trailing_dd_pct if trailing_dd_pct is not None else 4.5))
+            profile_label = "自定义止盈档"
+        else:
+            tgt, dd_th, profile_label = _infer_adaptive_take_profit_profile(name_s, code_s)
+
+        # 1. 优先从本地真净值湖仓测算建仓以来的阶段最高净值
         peak_nav = max(nav, cost)
+        peak_source = "cost_or_nav"
         if nav_matrix is not None and not nav_matrix.empty and code_s in nav_matrix.columns:
             try:
                 s = nav_matrix[code_s].dropna()
@@ -366,11 +499,35 @@ def evaluate_holding_take_profit_radar(
                     max_adj = float(sub.max())
                     if last_adj > 1e-6 and max_adj >= last_adj:
                         est_peak = nav * (max_adj / last_adj)
-                        peak_nav = max(peak_nav, est_peak)
+                        if est_peak >= peak_nav:
+                            peak_nav = est_peak
+                            peak_source = "lakehouse"
             except Exception:
                 pass
 
+        # 2. 合并/持久化本机高水位缓存（彻底解决 69% 非湖仓持仓永远看不到高点回撤的盲区！）
+        if use_hwm_cache and nav > 1e-6:
+            c_key = f"{lid_key}:{code_s}"
+            prev_rec = hwm_cache.get(c_key) if isinstance(hwm_cache.get(c_key), dict) else {}
+            prev_hwm = _safe_float(prev_rec.get("peak_nav"), 0.0)
+            prev_cost = _safe_float(prev_rec.get("cost_price"), 0.0)
+            # 若用户清仓后重买导致成本变化 >15%，重置旧高水位
+            if prev_hwm > 0 and prev_cost > 0 and abs(cost - prev_cost) / max(prev_cost, 1e-6) > 0.15:
+                prev_hwm = 0.0
+            if prev_hwm > peak_nav:
+                peak_nav = prev_hwm
+                if peak_source == "cost_or_nav":
+                    peak_source = "hwm_cache"
+            if peak_nav > prev_hwm + 1e-6 or not prev_rec:
+                hwm_cache[c_key] = {
+                    "peak_nav": round(peak_nav, 6),
+                    "cost_price": round(cost, 6),
+                    "updated_at": today_s,
+                }
+                hwm_dirty = True
+
         dd_from_peak_pct = round(((nav / max(peak_nav, 1e-6)) - 1.0) * 100.0, 2) if peak_nav > 0 else 0.0
+        peak_pnl_pct = ((peak_nav / cost - 1.0) * 100.0) if cost > 1e-6 else 0.0
 
         if h_days < 7:
             status = "HOLD_PENALTY"
@@ -378,13 +535,13 @@ def evaluate_holding_take_profit_radar(
             tone = "danger"
             action_tip = f"持有仅 {h_days} 天，赎回将触发 1.5% 惩罚性费用，请务必满 7 天后再操作。"
             suggested_redeem_ratio = 0.0
-        elif pnl_pct >= tgt and abs(dd_from_peak_pct) >= dd_th and mv >= 200.0:
+        elif peak_pnl_pct >= tgt and abs(dd_from_peak_pct) >= dd_th and pnl_pct > 0.0 and mv >= 200.0:
             status = "LOCK_PARTIAL"
             label = "触发移动止盈"
             tone = "profit_lock"
             lock_amt = round(mv / 3.0, 2)
             action_tip = (
-                f"浮盈 +{pnl_pct:.1f}% 且自阶段高点回撤 {dd_from_peak_pct:.1f}%（超 -{dd_th:.1f}% 警戒线），"
+                f"【{profile_label}】曾触达高点浮盈 +{peak_pnl_pct:.1f}%，当前浮盈 +{pnl_pct:.1f}% 且自高点回撤 {dd_from_peak_pct:.1f}%（超 -{dd_th:.1f}% 警戒线），"
                 f"建议落袋 1/3（约 ¥{lock_amt:,.0f}）转入中短债现金垫锁定胜果。"
             )
             suggested_redeem_ratio = 0.33
@@ -393,7 +550,7 @@ def evaluate_holding_take_profit_radar(
             label = "达标追踪中"
             tone = "profit_watch"
             action_tip = (
-                f"浮盈已达 +{pnl_pct:.1f}%（超 +{tgt:.0f}% 目标线），当前距高点回撤仅 {abs(dd_from_peak_pct):.1f}%，"
+                f"【{profile_label}】浮盈已达 +{pnl_pct:.1f}%（超 +{tgt:.0f}% 目标线），当前距高点回撤仅 {abs(dd_from_peak_pct):.1f}%，"
                 f"继续持有让利润奔跑；若回撤扩大至 -{dd_th:.1f}% 即分批落袋。"
             )
             suggested_redeem_ratio = 0.0
@@ -407,13 +564,15 @@ def evaluate_holding_take_profit_radar(
             status = "NORMAL"
             label = "稳健持有"
             tone = "neutral"
-            action_tip = "处于常规持有波动区间，保持纪律持有。"
+            action_tip = f"【{profile_label} · 止盈线 +{tgt:.0f}% / 回撤 -{dd_th:.1f}%】处于常规持有波动区间，保持纪律持有。"
             suggested_redeem_ratio = 0.0
 
         out[code_s] = {
             "status": status,
             "label": label,
             "tone": tone,
+            "profile_label": profile_label,
+            "peak_source": peak_source,
             "floating_pnl_pct": round(pnl_pct, 2),
             "peak_nav": round(peak_nav, 4),
             "drawdown_from_peak_pct": dd_from_peak_pct,
@@ -422,6 +581,9 @@ def evaluate_holding_take_profit_radar(
             "suggested_redeem_ratio": suggested_redeem_ratio,
             "action_tip": action_tip,
         }
+
+    if use_hwm_cache and hwm_dirty:
+        _save_hwm_cache(hwm_cache)
     return out
 
 

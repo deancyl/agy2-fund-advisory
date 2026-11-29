@@ -13,7 +13,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api } from '../api/client';
-import { useWorkbench, type DataCenterTab } from '../context/WorkbenchContext';
+import { useWorkbench, type DataCenterTab, type MainTab } from '../context/WorkbenchContext';
 
 interface EditableImportRow {
   uid: string;
@@ -59,6 +59,8 @@ export function DataCenterModal() {
     lakehouse,
     syncingDaily,
     syncLakehouseDaily,
+    mobileDefaultTab,
+    setMobileDefaultTab,
     openConfirm,
     pushToast,
   } = useWorkbench();
@@ -711,6 +713,41 @@ export function DataCenterModal() {
                   <RefreshCw className={`w-3.5 h-3.5 ${syncingDaily ? 'animate-spin' : ''}`} />
                   <span>{syncingDaily ? '同步中...' : '立即安全日更'}</span>
                 </button>
+              </div>
+
+              <div className="p-3.5 rounded-md bg-white border border-slate-200 space-y-2.5" data-testid="mobile-default-tab-setting">
+                <div className="space-y-0.5">
+                  <div className="font-bold text-slate-900">手机端默认首屏（可自定义）</div>
+                  <p className="text-[11px] text-slate-500">
+                    在手机或 Android 端（窄屏 &lt;768px）打开应用时优先展示的工作台；桌面端仍默认进入「量化实验室」。
+                  </p>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {(
+                    [
+                      { id: 'market', label: '14:30 信号（默认）' },
+                      { id: 'holdings', label: '持仓止盈' },
+                      { id: 'rebalance', label: '调仓建议' },
+                      { id: 'quant_lab', label: '量化实验室' },
+                    ] as Array<{ id: MainTab; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setMobileDefaultTab(opt.id);
+                        pushToast(`手机端默认首屏已设为「${opt.label}」`, 'success');
+                      }}
+                      className={`py-2 px-2 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
+                        mobileDefaultTab === opt.id
+                          ? 'bg-[#0A1628] text-white border-[#0A1628]'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           )}

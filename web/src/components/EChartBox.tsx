@@ -36,7 +36,13 @@ export function EChartBox({ option, height = 320, className = '' }: EChartBoxPro
 
   useEffect(() => {
     if (chartRef.current && option) {
-      chartRef.current.setOption(option, { notMerge: true });
+      // 全局强制开启 tooltip.confine，杜绝 360~412px 手机端浮窗裁切溢出画布
+      const rawTooltip = (option as Record<string, unknown>).tooltip;
+      const mergedOption =
+        rawTooltip && typeof rawTooltip === 'object' && !Array.isArray(rawTooltip)
+          ? { ...option, tooltip: { confine: true, ...(rawTooltip as Record<string, unknown>) } }
+          : option;
+      chartRef.current.setOption(mergedOption, { notMerge: true });
     }
   }, [option]);
 

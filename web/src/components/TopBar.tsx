@@ -1,5 +1,11 @@
-import { RefreshCw, Database, Search, Activity, FlaskConical, PieChart, ClipboardCheck } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { RefreshCw, Database, Search, Activity, FlaskConical, PieChart, ClipboardCheck, HeartHandshake } from 'lucide-react';
 import { useWorkbench, type MainTab } from '../context/WorkbenchContext';
+import {
+  isHumanisticCareEnabled,
+  setHumanisticCareEnabled,
+  subscribeHumanisticCare,
+} from '../utils/humanisticCare';
 
 const TABS: Array<{ id: MainTab; label: string; shortLabel: string; icon: typeof FlaskConical }> = [
   { id: 'quant_lab', label: '量化实验室', shortLabel: '实验室', icon: FlaskConical },
@@ -24,7 +30,17 @@ export function TopBar() {
     syncLakehouseDaily,
     openDataCenter,
     setCommandOpen,
+    pushToast,
   } = useWorkbench();
+
+  const [careEnabled, setCareEnabled] = useState<boolean>(() => isHumanisticCareEnabled());
+  useEffect(() => subscribeHumanisticCare(setCareEnabled), []);
+
+  const toggleCare = () => {
+    const next = !careEnabled;
+    setHumanisticCareEnabled(next);
+    pushToast(next ? '已开启人文陪伴语录（加载与极端回撤时轻柔呈现）' : '已切换为极简静默模式（关闭人文语录）', 'default');
+  };
 
   const verdict = overview?.market_verdict;
   const indices = overview?.indices || {};
@@ -40,16 +56,17 @@ export function TopBar() {
       <div className="topbar-navy text-white border-b border-white/10">
         <div className="max-w-[1480px] mx-auto px-3 sm:px-5 min-h-[3.25rem] py-1.5 flex items-center justify-between gap-2">
           {/* 左：品牌 + 4 个纯净一级工作区 */}
-          <div className="flex items-center gap-4 min-w-0">
+          <div className="flex items-center gap-2.5 lg:gap-4 shrink-0">
             <button
               type="button"
               onClick={() => setActiveTab('quant_lab')}
-              className="flex items-center gap-2.5 shrink-0 cursor-pointer group"
+              aria-label="AGY2 智投首页"
+              className="flex items-center gap-2 shrink-0 cursor-pointer group"
             >
               <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-amber-400 to-amber-500 text-[#0B192C] flex items-center justify-center font-extrabold text-xs tracking-tight shadow-sm ring-1 ring-amber-300/40 group-hover:brightness-105 transition">
                 A2
               </span>
-              <span className="font-extrabold text-sm tracking-tight text-white">AGY2 智投</span>
+              <span className="hidden sm:inline font-extrabold text-sm tracking-tight text-white">AGY2 智投</span>
               <span className="hidden 2xl:inline-block text-[11px] px-2 py-0.5 rounded-full bg-white/10 border border-white/10 text-slate-200 font-medium">
                 场外基金纯量化 · 本地隐私
               </span>
@@ -78,13 +95,13 @@ export function TopBar() {
             </nav>
           </div>
 
-          {/* 右：仅保留 3 组高纯度全局工具（账本切换 / 数据与账本中心 / Ctrl+K 命令面板） */}
-          <div className="flex items-center gap-1.5 min-w-0 shrink">
+          {/* 右：仅保留高纯度全局工具（账本切换 / 数据与账本中心 / 检索 / 人文关怀开关 / 刷新） */}
+          <div className="flex items-center gap-1.5 min-w-0 flex-1 sm:flex-none justify-end">
             <select
               value={activeLedgerId}
               onChange={(e) => void switchLedger(e.target.value)}
               aria-label="切换当前账本"
-              className="min-h-8 max-w-[120px] sm:max-w-[230px] px-2.5 rounded-lg text-xs bg-white/10 border border-white/15 text-slate-100 focus:outline-none focus:border-amber-400 hover:bg-white/15 cursor-pointer truncate"
+              className="min-h-8 min-w-0 flex-1 sm:flex-none max-w-[160px] sm:max-w-[230px] px-2 sm:px-2.5 rounded-lg text-xs bg-white/10 border border-white/15 text-slate-100 focus:outline-none focus:border-amber-400 hover:bg-white/15 cursor-pointer truncate"
             >
               {ledgers.map((l) => (
                 <option key={l.id} value={l.id} className="text-slate-900">
@@ -118,6 +135,22 @@ export function TopBar() {
               <kbd className="hidden xl:inline-block px-1 py-0.5 text-[10px] font-mono rounded bg-white/10 text-slate-300">
                 ⌘K
               </kbd>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleCare}
+              data-testid="btn-toggle-humanistic-care"
+              title={careEnabled ? '人文陪伴语录已开启（点击切换静默模式）' : '人文陪伴语录已关闭（点击开启）'}
+              aria-label="切换人文陪伴语录"
+              aria-pressed={careEnabled}
+              className={`h-8 w-8 rounded-md flex items-center justify-center border transition-colors cursor-pointer shrink-0 ${
+                careEnabled
+                  ? 'bg-amber-400/15 border-amber-400/40 text-amber-300 hover:bg-amber-400/25'
+                  : 'bg-white/10 border-white/15 text-slate-400 hover:bg-white/20'
+              }`}
+            >
+              <HeartHandshake className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
 
             <button
@@ -209,29 +242,6 @@ export function TopBar() {
           </div>
         </div>
       </div>
-
-      {/* 移动端/平板 4 Tab 导航栏 */}
-      <nav
-        className="lg:hidden bg-[#0F2038] border-b border-white/10 px-2 py-1.5 grid grid-cols-4 gap-1"
-        aria-label="移动端主导航"
-      >
-        {TABS.map(({ id, shortLabel }) => {
-          const active = activeTab === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setActiveTab(id)}
-              aria-current={active ? 'page' : undefined}
-              className={`py-1.5 rounded text-[11px] text-center whitespace-nowrap transition-colors cursor-pointer ${
-                active ? 'bg-white text-[#0A1628] font-bold' : 'text-slate-300 font-medium'
-              }`}
-            >
-              {shortLabel}
-            </button>
-          );
-        })}
-      </nav>
     </header>
   );
 }

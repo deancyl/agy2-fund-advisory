@@ -238,7 +238,7 @@ except Exception:
     pass
 
 
-app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.4.0", lifespan=_lifespan)
+app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.5.0", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_ALLOWED_CORS_ORIGINS,
@@ -473,7 +473,7 @@ class RebalanceExecuteRequest(BaseModel):
 @app.get("/api/health", deprecated=True)
 def api_health() -> Dict[str, Any]:
     health = data_resilience_guard.DataSourceHealthRegistry.get_health_summary()
-    return {"status": "ok", "version": "2.4.0", "data_sources": health}
+    return {"status": "ok", "version": "2.5.0", "data_sources": health}
 
 
 @app.get("/api/v1/health")
@@ -481,7 +481,7 @@ async def api_v1_health() -> Dict[str, Any]:
     """轻量级本地探针（供 Tauri 2 桌面客户端 Sidecar 启动检测，< 2ms 响应）。"""
     return {
         "status": "ok",
-        "version": "2.4.0",
+        "version": "2.5.0",
         "pid": os.getpid(),
         "data_dir": str(runtime_paths.get_data_dir()),
         "web_dist_ready": bool((_WEB_DIST_DIR / "index.html").exists()),
@@ -781,7 +781,7 @@ def api_v1_holdings(ledger_id: Optional[str] = None) -> Dict[str, Any]:
         from market_lakehouse import load_elite_lakehouse
         from phase2_workflow_engine import evaluate_holding_take_profit_radar
         nav_df_tp, _, _ = load_elite_lakehouse()
-        tp_map = evaluate_holding_take_profit_radar(holdings, nav_matrix=nav_df_tp)
+        tp_map = evaluate_holding_take_profit_radar(holdings, nav_matrix=nav_df_tp, ledger_id=lid)
     except Exception:
         tp_map = {}
 
@@ -3288,7 +3288,7 @@ def api_v1_trading_cutoff_brief(
     holdings = getattr(pm, "holdings", {}) or {}
     nav_df_tp, _, _ = load_elite_lakehouse()
     tp_map = evaluate_holding_take_profit_radar(
-        holdings, nav_matrix=nav_df_tp, target_profit_pct=target_profit_pct
+        holdings, nav_matrix=nav_df_tp, ledger_id=lid
     )
     h_rows = [
         {
@@ -3359,6 +3359,25 @@ def api_v1_ledger_cashflows_add(req: CashflowRecordRequest) -> Dict[str, Any]:
             available_cash=float(getattr(pm, "available_cash", 0.0) or 0.0),
         )
         return _sanitize_v1_payload({"added": rec, "summary": summary})
+
+
+@app.post("/api/v1/ledger/cashflows/seed_opening")
+def api_v1_ledger_cashflows_seed_opening(ledger_id: Optional[str] = None) -> Dict[str, Any]:
+    """一键按当前账本持仓成本 + 现金补录历史期初本金，消除仅录增量流水时的 XIRR 偏高失真。"""
+    from phase2_workflow_engine import seed_opening_cashflow_from_holdings, summarize_ledger_xirr
+
+    with _LEDGER_WRITE_LOCK:
+        _, lid, pm, _ = _get_active_context(ledger_id)
+        holdings = getattr(pm, "holdings", {}) or {}
+        avail_cash = float(getattr(pm, "available_cash", 0.0) or 0.0)
+        seeded = seed_opening_cashflow_from_holdings(lid, holdings=holdings, available_cash=avail_cash)
+        summary = summarize_ledger_xirr(
+            ledger_id=lid,
+            holdings=holdings,
+            total_equity=float(getattr(pm, "total_equity", 0.0) or 0.0),
+            available_cash=avail_cash,
+        )
+        return _sanitize_v1_payload({"seeded": bool(seeded is not None), "record": seeded, "summary": summary})
 
 
 @app.delete("/api/v1/ledger/cashflows/{record_id}")

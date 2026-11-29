@@ -28,6 +28,7 @@ import { useWorkbench } from '../context/WorkbenchContext';
 import { ExposureCharts } from '../components/charts/ExposureCharts';
 import { MetricTooltip } from '../components/MetricTooltip';
 import { CashflowModal } from '../components/CashflowModal';
+import { HumanisticQuote } from '../components/HumanisticQuote';
 
 type HoldingSubTab = 'list' | 'exposure' | 'stress';
 type SortField = 'market_value' | 'day_chg' | 'floating_pnl_pct' | 'holding_days';
@@ -504,6 +505,11 @@ export function HoldingsPage() {
       {/* ==================== 子视图 1：持仓明细与净值对账 ==================== */}
       {subTab === 'list' && (
         <div className="space-y-4 fade-in">
+          {/* 低谷期人文温情守护（仅当日大跌 <= -2% 或累计深亏 <= -8% 时条件浮现，平稳/红盘日零干扰） */}
+          {((overview?.today_est_pnl_pct ?? 0) <= -2.0 || (overview?.cumulative_pnl_pct ?? 0) <= -8.0) && (
+            <HumanisticQuote context="drawdown_empathy" allowRefresh />
+          )}
+
           {/* 精炼风险关注条 */}
           {(tailCount > 0 || alerts.length > 0) && (
             <section className="inst-panel rounded-lg p-3.5 border-l-4 border-l-amber-500 space-y-2 text-xs">
@@ -599,7 +605,156 @@ export function HoldingsPage() {
               </div>
             </div>
 
-            <div tabIndex={0} role="region" aria-labelledby={tableCaptionId} className="table-wrapper">
+            {/* Android / 移动端持仓止盈卡片视图（<768px：直接外显完整自适应移动止盈建议，彻底消灭 hover-only 盲区） */}
+            {tableView === 'holdings' && (
+              <div className="md:hidden divide-y divide-slate-100" data-testid="holdings-mobile-cards">
+                {loading ? (
+                  <div className="py-10 px-4 text-center text-xs text-slate-400 space-y-2.5">
+                    <div>正在加载持仓明细与实时估值...</div>
+                    <HumanisticQuote context="loading" compact />
+                  </div>
+                ) : (
+                  filtered.map((h) => {
+                    const dayChg = getDayChg(h);
+                    const cumPct = Number(h.floating_pnl_pct ?? 0);
+                    const mv = Number(h.market_value ?? 0);
+                    const tp = h.take_profit;
+                    const tpToneCls =
+                      tp?.tone === 'profit_lock'
+                        ? 'bg-red-50 text-red-700 border-red-200'
+                        : tp?.tone === 'profit_watch'
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : tp?.tone === 'danger'
+                        ? 'bg-rose-50 text-rose-700 border-rose-200'
+                        : tp?.tone === 'caution'
+                        ? 'bg-sky-50 text-sky-800 border-sky-200'
+                        : 'bg-slate-100 text-slate-600 border-slate-200';
+                    return (
+                      <div key={h.fund_code} className="p-3.5 bg-white space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openInspector(h.fund_code)}
+                            className="text-left min-w-0 flex-1 cursor-pointer"
+                          >
+                            <div className="text-xs font-bold text-slate-900 leading-snug">{h.fund_name}</div>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10.5px] text-slate-500">
+                              <span className="font-mono">{h.fund_code}</span>
+                              <span>持有 {h.holding_days ?? 0} 天</span>
+                              {tp && (
+                                <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${tpToneCls}`}>
+                                  {tp.label}
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                          <div className="text-right shrink-0 tabular-nums">
+                            <div className="text-sm font-extrabold text-slate-900">
+                              ¥{mv.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </div>
+                            <div className="text-[11px] font-semibold space-x-2">
+                              <span className={dayChg >= 0 ? 'text-red-600' : 'text-emerald-700'}>
+                                日 {dayChg >= 0 ? '+' : ''}{dayChg.toFixed(2)}%
+                              </span>
+                              <span className={cumPct >= 0 ? 'text-red-600' : 'text-emerald-700'}>
+                                累 {cumPct >= 0 ? '+' : ''}{cumPct.toFixed(1)}%
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {tp?.action_tip && (
+                          <div className="rounded-md bg-slate-50 border border-slate-200/80 px-2.5 py-1.5 text-[11px] text-slate-700 leading-relaxed">
+                            {tp.action_tip}
+                          </div>
+                        )}
+
+                        {editingCode === h.fund_code ? (
+                          <div className="rounded-lg bg-blue-50/70 border border-blue-200 p-2.5 space-y-2" data-testid={`mobile-inline-edit-${h.fund_code}`}>
+                            <div className="grid grid-cols-2 gap-2">
+                              <label className="space-y-1">
+                                <span className="block text-[10px] font-semibold text-slate-600">持仓份额</span>
+                                <input
+                                  type="number"
+                                  inputMode="decimal"
+                                  step="0.01"
+                                  min="0"
+                                  value={editShares}
+                                  onChange={(e) => setEditShares(e.target.value)}
+                                  className="w-full h-9 px-2 rounded-md border border-blue-300 bg-white text-xs font-mono text-slate-900"
+                                />
+                              </label>
+                              <label className="space-y-1">
+                                <span className="block text-[10px] font-semibold text-slate-600">持仓成本净值</span>
+                                <input
+                                  type="number"
+                                  inputMode="decimal"
+                                  step="0.0001"
+                                  min="0.0001"
+                                  value={editCost}
+                                  onChange={(e) => setEditCost(e.target.value)}
+                                  className="w-full h-9 px-2 rounded-md border border-blue-300 bg-white text-xs font-mono text-slate-900"
+                                />
+                              </label>
+                            </div>
+                            <div className="flex items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                disabled={savingEdit}
+                                onClick={() => setEditingCode(null)}
+                                className="min-h-[36px] px-3 rounded-md text-xs font-semibold bg-white border border-slate-200 text-slate-600 cursor-pointer"
+                              >
+                                取消
+                              </button>
+                              <button
+                                type="button"
+                                disabled={savingEdit}
+                                onClick={() => void handleSaveEdit(h)}
+                                className="min-h-[36px] px-3.5 rounded-md text-xs font-semibold bg-blue-700 text-white cursor-pointer disabled:opacity-50"
+                              >
+                                {savingEdit ? '保存中...' : '保存修改'}
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => openInspector(h.fund_code)}
+                              className="min-h-[38px] px-3 rounded-md text-xs font-semibold bg-slate-100 text-slate-700 cursor-pointer"
+                            >
+                              基金档案
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleStartEdit(h)}
+                              data-testid={`mobile-edit-btn-${h.fund_code}`}
+                              className="min-h-[38px] px-3 rounded-md text-xs font-semibold bg-blue-50 border border-blue-200 text-blue-700 cursor-pointer"
+                            >
+                              编辑
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(h)}
+                              className="min-h-[38px] px-3 rounded-md text-xs font-semibold bg-white border border-slate-200 text-slate-500 cursor-pointer"
+                            >
+                              删除
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+
+            <div
+              tabIndex={0}
+              role="region"
+              aria-labelledby={tableCaptionId}
+              className={`${tableView === 'holdings' ? 'hidden md:block ' : ''}table-wrapper`}
+            >
               {tableView === 'holdings' ? (
                 <table className="text-left text-xs tabular-nums">
                   <thead>
@@ -638,7 +793,10 @@ export function HoldingsPage() {
                     {loading ? (
                       <tr>
                         <td colSpan={7} className="py-10 text-center text-slate-400">
-                          正在加载持仓明细与实时估值...
+                          <div className="space-y-2.5">
+                            <div>正在加载持仓明细与实时估值...</div>
+                            <HumanisticQuote context="loading" compact />
+                          </div>
                         </td>
                       </tr>
                     ) : (

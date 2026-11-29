@@ -229,6 +229,18 @@ dialog::backdrop {
   animation: fadeIn 0.16s ease-out;
 }
 
+/* Android / 移动端安全区底部留白（避开系统手势条与固定底部导航栏） */
+.safe-bottom-bar {
+  padding-bottom: max(0.35rem, env(safe-area-inset-bottom, 0px));
+}
+
+@media (max-width: 1023px) {
+  .mobile-touch-target {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
 .slide-in-right {
   animation: slideInRight 0.18s ease-out;
 }

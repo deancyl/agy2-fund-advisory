@@ -128,10 +128,18 @@ export function MetricTooltip({ specKey, custom, align = 'left' }: MetricTooltip
           e.stopPropagation();
           setOpen((v) => !v);
         }}
-        onMouseEnter={() => setOpen(true)}
-        onMouseLeave={() => setOpen(false)}
+        onMouseEnter={() => {
+          if (typeof window !== 'undefined' && window.matchMedia('(hover: hover)').matches) {
+            setOpen(true);
+          }
+        }}
+        onMouseLeave={() => {
+          if (typeof window !== 'undefined' && window.matchMedia('(hover: hover)').matches) {
+            setOpen(false);
+          }
+        }}
         aria-label={`查看 ${spec.title} 口径说明`}
-        className="inline-flex items-center justify-center text-slate-400 hover:text-blue-700 transition-colors cursor-pointer"
+        className="inline-flex items-center justify-center p-1.5 -m-1.5 text-slate-400 hover:text-blue-700 transition-colors cursor-pointer"
       >
         <HelpCircle className="w-3.5 h-3.5" />
       </button>
@@ -139,7 +147,7 @@ export function MetricTooltip({ specKey, custom, align = 'left' }: MetricTooltip
         <div
           role="tooltip"
           onClick={(e) => e.stopPropagation()}
-          className={`absolute z-50 top-full mt-1.5 w-72 sm:w-80 p-3 rounded-lg bg-[#0A1628] text-slate-100 shadow-xl border border-slate-700 text-left space-y-1.5 fade-in ${
+          className={`absolute z-50 top-full mt-1.5 w-[min(18rem,calc(100vw-2rem))] sm:w-80 p-3 rounded-lg bg-[#0A1628] text-slate-100 shadow-xl border border-slate-700 text-left space-y-1.5 fade-in ${
             align === 'right' ? 'right-0' : 'left-0'
           }`}
         >
