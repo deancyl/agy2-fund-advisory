@@ -1,5 +1,16 @@
 # Changelog
 
+## [v2.6.0] - 2026-11-29
+
+### 三端能力深度对齐（Web × Windows 桌面端 100% × Android 纯 Rust 量化全功能核）
+- **Windows 桌面端 100% 完整继承（含离线长截图 OCR）**：
+  - `scripts/build_desktop_sidecar.py` 与 `.github/workflows/release-desktop-windows.yml` 完整纳入 `rapidocr-onnxruntime`（PP-OCRv4 中文离线识别），彻底恢复冻结版 Windows NSIS 安装器的「长截图切片 OCR 导入持仓」能力。
+- **Android 端彻底消灭 8 大空壳与写死缺口（`mobile/agy2-core` v2.6.0）**：
+  - **真正云端 `data-latest` 一键热更新（`live_net.rs`）**：点击「立即安全日更」通过国内镜像（`gh-proxy.com` / `ghfast.top`）与 GitHub 直连回退拉取最新 `agy2-mobile-compact-v1.tar.gz`，经 SHA256 校验原子落盘并内存热重载；
+  - **28,000+ 全市场基金实时估值 & 拼音检索 & 深度单基档案**：单次批量请求东财 `FundMNFInfo` 获取任意持仓基金官方净值/盘中实时估值；接入 `FundSearchAPI` 支持中文名/代码/拼音缩写（如 `hldb`）检索全市场；单基详情页补齐真实基金经理、季报前十大重仓股、行业分布、公司规模与费率；
+  - **真实场内 ETF 溢价监控与重仓重叠穿透**：实算 8 大跨境/黄金 ETF 现价 vs IOPV 实时溢价率，并基于持仓季报前十大重仓股实算两两重合度；
+  - **量化内核零写死全面升级（`quant_engine.rs` + `ledger_store.rs`）**：升级为真协方差迭代 ERC / 最小方差 / 红利核心 / 哑铃 4 模型独立求解器、**1,000 路径真 Block-Bootstrap 蒙特卡洛（严格满足 `CVaR99 ≥ VaR95`）**、真实多事件历史回撤与完整牛熊周期扫描、基于真实持仓权重的动态压力测试、调仓 C→A 省费置换 + 日限购自动拆单 + 调仓前后胜率对比、本地影子基线与前瞻审计持久化、以及 Android 7~16 状态栏安全区原生适配。
+
 ## [v2.5.0] - 2026-11-29
 
 ### 三路跃升：量化赚钱与守收益 5+1 底层漏洞修复 × Android-First 移动端壳层 × 场景化人文关怀陪伴

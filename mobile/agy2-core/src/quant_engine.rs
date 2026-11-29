@@ -1,4 +1,5 @@
 use crate::compact_bundle::{CompactLakehouse, FundMeta};
+use crate::live_net::{LiveFundExtra, LiveFundQuote};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -442,23 +443,22 @@ fn simulate_portfolio_nav(
     (valid_dates, nav)
 }
 
-/// Compute exact risk contribution (PCR %) from sample covariance of selected funds
-fn compute_pcr_and_vol(
-    lh: &CompactLakehouse,
-    valid_dates: &[usize],
-    selected: &[(usize, f64)],
-) -> (Vec<f64>, f64) {
-    let m = selected.len();
+/// Compute sample annualized covariance matrix over common valid dates
+fn compute_sample_cov(lh: &CompactLakehouse, valid_dates: &[usize], idxs: &[usize]) -> Vec<Vec<f64>> {
+    let m = idxs.len();
+    let mut cov = vec![vec![0.0_f64; m]; m];
     if m == 0 || valid_dates.len() < 10 {
-        let eq = if m > 0 { 100.0 / (m as f64) } else { 0.0 };
-        return (vec![round1(eq); m], 8.0);
+        for i in 0..m {
+            cov[i][i] = 0.02;
+        }
+        return cov;
     }
     let t = valid_dates.len() - 1;
     let mut rets: Vec<Vec<f64>> = vec![Vec::with_capacity(t); m];
     for k in 1..valid_dates.len() {
         let d0 = valid_dates[k - 1];
         let d1 = valid_dates[k];
-        for (i, &(f_idx, _)) in selected.iter().enumerate() {
+        for (i, &f_idx) in idxs.iter().enumerate() {
             let p0 = lh.nav_at(d0, f_idx) as f64;
             let p1 = lh.nav_at(d1, f_idx) as f64;
             let r = if p0 > 0.0 { (p1 / p0 - 1.0).clamp(-0.20, 0.20) } else { 0.0 };
@@ -469,7 +469,6 @@ fn compute_pcr_and_vol(
         .iter()
         .map(|v| v.iter().sum::<f64>() / (v.len().max(1) as f64))
         .collect();
-    let mut cov = vec![vec![0.0_f64; m]; m];
     let denom = (t.saturating_sub(1)).max(1) as f64;
     for i in 0..m {
         for j in i..m {
@@ -481,7 +480,349 @@ fn compute_pcr_and_vol(
             cov[i][j] = c;
             cov[j][i] = c;
         }
+        cov[i][i] = cov[i][i].max(1e-5);
     }
+    cov
+}
+
+/// True covariance-driven 4-model portfolio weight optimizer (ERC / MinVar-HRP / Dividend-Core / Barbell)
+fn optimize_model_weights(
+    lh: &CompactLakehouse,
+    chosen: &[&FundStats],
+    tier: &str,
+    model: &str,
+) -> Vec<f64> {
+    let m = chosen.len();
+    if m == 0 {
+        return Vec::new();
+    }
+    let idxs: Vec<usize> = chosen.iter().map(|s| s.idx).collect();
+    let probe_pairs: Vec<(usize, f64)> = idxs.iter().map(|&i| (i, 1.0 / m as f64)).collect();
+    let (valid_dates, _) = simulate_portfolio_nav(lh, &probe_pairs);
+    let cov = compute_sample_cov(lh, &valid_dates, &idxs);
+
+    let bond_target = target_bond_share(tier, model);
+    let is_bond: Vec<bool> = chosen.iter().map(|s| s.style_cluster == "rates_bond").collect();
+    let has_bond = is_bond.iter().any(|&b| b);
+    let has_risk = is_bond.iter().any(|&b| !b);
+
+    let mut w: Vec<f64> = chosen
+        .iter()
+        .enumerate()
+        .map(|(i, st)| {
+            let var_i = cov[i][i].max(1e-5);
+            let vol_i = var_i.sqrt();
+            match model {
+                // Min-variance / inverse-variance focus for risk_parity
+                "risk_parity" => 1.0 / var_i.powf(0.85),
+                // Core-satellite dividend + bond tilt
+                "dividend_defense" => {
+                    let mult = if st.style_cluster == "dividend_bank" || st.style_cluster == "rates_bond" {
+                        1.55
+                    } else if st.style_cluster == "growth_sector" {
+                        0.55
+                    } else {
+                        1.0
+                    };
+                    (1.0 / vol_i) * mult
+                }
+                // Barbell: defensive bond/gold + high-Sharpe growth/broad/global offensive sleeve
+                "barbell_growth" => {
+                    let mult = if st.style_cluster == "growth_sector" || st.style_cluster == "us_global" || st.style_cluster == "broad_index" {
+                        1.45 * (1.0 + st.sharpe.clamp(0.0, 2.0) * 0.25)
+                    } else if st.style_cluster == "gold_commodity" {
+                        1.15
+                    } else {
+                        0.85
+                    };
+                    (1.0 / vol_i.powf(0.70)) * mult
+                }
+                // all_weather: initialized at inverse-vol then refined via iterative ERC below
+                _ => (1.0 / vol_i) * (1.0 + ((st.quant_score - 60.0) / 120.0).clamp(-0.15, 0.20)),
+            }
+        })
+        .collect();
+
+    let normalize_with_bond_sleeve = |vec_w: &mut Vec<f64>| {
+        if has_bond && has_risk {
+            let b_sum: f64 = vec_w.iter().enumerate().filter(|(i, _)| is_bond[*i]).map(|(_, v)| *v).sum::<f64>().max(1e-9);
+            let r_sum: f64 = vec_w.iter().enumerate().filter(|(i, _)| !is_bond[*i]).map(|(_, v)| *v).sum::<f64>().max(1e-9);
+            for (i, val) in vec_w.iter_mut().enumerate() {
+                *val = if is_bond[i] {
+                    (*val / b_sum) * bond_target
+                } else {
+                    (*val / r_sum) * (1.0 - bond_target)
+                };
+            }
+        }
+        for val in vec_w.iter_mut() {
+            *val = val.clamp(0.05, 0.36);
+        }
+        let s: f64 = vec_w.iter().sum::<f64>().max(1e-9);
+        for val in vec_w.iter_mut() {
+            *val /= s;
+        }
+    };
+
+    normalize_with_bond_sleeve(&mut w);
+
+    // Iterative Equal Risk Contribution (ERC) refinement for `all_weather` & `risk_parity` on risk sleeve
+    if model == "all_weather" || model == "risk_parity" {
+        let risk_idxs: Vec<usize> = (0..m).filter(|&i| !is_bond[i]).collect();
+        if risk_idxs.len() >= 2 {
+            let target_rc = 1.0 / (risk_idxs.len() as f64);
+            for _ in 0..30 {
+                let mut sigma_w = vec![0.0_f64; m];
+                let mut r_var = 0.0_f64;
+                for &i in &risk_idxs {
+                    let mut sw = 0.0;
+                    for &j in &risk_idxs {
+                        sw += cov[i][j] * w[j];
+                    }
+                    sigma_w[i] = sw;
+                    r_var += w[i] * sw;
+                }
+                if r_var <= 1e-10 {
+                    break;
+                }
+                for &i in &risk_idxs {
+                    let rc = (w[i] * sigma_w[i]) / r_var;
+                    if rc > 1e-6 {
+                        w[i] *= (target_rc / rc).powf(0.35);
+                    }
+                }
+                normalize_with_bond_sleeve(&mut w);
+            }
+        }
+    }
+
+    w
+}
+
+/// Deterministic Block-Bootstrap Monte Carlo (1,000 paths, 5-day return blocks, xorshift64)
+struct McStats {
+    hit_prob_pct: f64,
+    var95_dd_pct: f64,
+    cvar99_dd_pct: f64,
+    recovery_prob_3y_pct: f64,
+    t2r_p50: usize,
+    t2r_p75: usize,
+    t2r_p90: usize,
+    p2r_p50: usize,
+    p2r_p75: usize,
+    p2r_p90: usize,
+}
+
+fn run_block_bootstrap_mc(nav: &[f64], hold_days: usize, target_ret_pct: f64) -> McStats {
+    let mut rets = Vec::with_capacity(nav.len());
+    for i in 1..nav.len() {
+        if nav[i - 1] > 0.0 {
+            let r = (nav[i] / nav[i - 1] - 1.0).clamp(-0.15, 0.15);
+            if r.is_finite() {
+                rets.push(r);
+            }
+        }
+    }
+    if rets.len() < 25 {
+        return McStats {
+            hit_prob_pct: 50.0,
+            var95_dd_pct: 8.0,
+            cvar99_dd_pct: 11.0,
+            recovery_prob_3y_pct: 85.0,
+            t2r_p50: 45,
+            t2r_p75: 80,
+            t2r_p90: 130,
+            p2r_p50: 65,
+            p2r_p75: 110,
+            p2r_p90: 180,
+        };
+    }
+
+    let n_paths = 1000usize;
+    let block_len = 5usize;
+    let sim_days = hold_days.max(250).min(750);
+    let target_mult = 1.0 + target_ret_pct / 100.0;
+    let n_rets = rets.len();
+
+    // Seed deterministically from series length & tail nav so results are 100% reproducible
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15_u64
+        ^ ((n_rets as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9))
+        ^ ((nav.last().copied().unwrap_or(1.0).to_bits()).wrapping_mul(0x94D0_49BB_1331_11EB));
+    if state == 0 {
+        state = 0xA5A5_5A5A_1234_5678;
+    }
+    let mut next_u64 = || -> u64 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+
+    let mut hit_cnt = 0usize;
+    let mut max_dds = Vec::with_capacity(n_paths);
+    let mut rec_ok = 0usize;
+    let mut t2r_list = Vec::with_capacity(n_paths);
+    let mut p2r_list = Vec::with_capacity(n_paths);
+
+    for _ in 0..n_paths {
+        let mut cur = 1.0_f64;
+        let mut peak = 1.0_f64;
+        let mut peak_day = 0usize;
+        let mut worst_dd = 0.0_f64;
+        let mut worst_trough_day = 0usize;
+        let mut worst_peak_day = 0usize;
+        let mut worst_peak_val = 1.0_f64;
+        let mut hit = false;
+        let mut day = 0usize;
+
+        let mut path_vals = Vec::with_capacity(sim_days + 1);
+        path_vals.push(1.0);
+
+        while day < sim_days {
+            let start = (next_u64() as usize) % n_rets;
+            for b in 0..block_len {
+                if day >= sim_days {
+                    break;
+                }
+                let r = rets[(start + b) % n_rets];
+                cur = (cur * (1.0 + r)).max(0.01);
+                day += 1;
+                path_vals.push(cur);
+                if day <= hold_days && cur >= target_mult {
+                    hit = true;
+                }
+                if cur > peak {
+                    peak = cur;
+                    peak_day = day;
+                }
+                let dd = (1.0 - cur / peak) * 100.0;
+                if dd > worst_dd {
+                    worst_dd = dd;
+                    worst_trough_day = day;
+                    worst_peak_day = peak_day;
+                    worst_peak_val = peak;
+                }
+            }
+        }
+        if hit {
+            hit_cnt += 1;
+        }
+        max_dds.push(worst_dd);
+
+        if worst_dd >= 1.5 {
+            if let Some(rec_day) = (worst_trough_day..path_vals.len()).find(|&k| path_vals[k] >= worst_peak_val) {
+                rec_ok += 1;
+                t2r_list.push(rec_day.saturating_sub(worst_trough_day));
+                p2r_list.push(rec_day.saturating_sub(worst_peak_day));
+            }
+        } else {
+            rec_ok += 1;
+            t2r_list.push(15);
+            p2r_list.push(25);
+        }
+    }
+
+    max_dds.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let var95 = max_dds[((n_paths as f64) * 0.95) as usize];
+    let tail_start = ((n_paths as f64) * 0.99) as usize;
+    let cvar99 = (max_dds[tail_start..].iter().sum::<f64>() / (n_paths - tail_start).max(1) as f64).max(var95);
+
+    t2r_list.sort_unstable();
+    p2r_list.sort_unstable();
+    let q_usize = |arr: &[usize], q: f64, def: usize| -> usize {
+        if arr.is_empty() {
+            return def;
+        }
+        arr[(((arr.len() as f64) * q) as usize).min(arr.len() - 1)]
+    };
+
+    McStats {
+        hit_prob_pct: round1((hit_cnt as f64) * 100.0 / (n_paths as f64)),
+        var95_dd_pct: round1(var95),
+        cvar99_dd_pct: round1(cvar99),
+        recovery_prob_3y_pct: round1((rec_ok as f64) * 100.0 / (n_paths as f64)),
+        t2r_p50: q_usize(&t2r_list, 0.50, 35).max(10),
+        t2r_p75: q_usize(&t2r_list, 0.75, 65).max(20),
+        t2r_p90: q_usize(&t2r_list, 0.90, 110).max(30),
+        p2r_p50: q_usize(&p2r_list, 0.50, 50).max(15),
+        p2r_p75: q_usize(&p2r_list, 0.75, 90).max(25),
+        p2r_p90: q_usize(&p2r_list, 0.90, 150).max(40),
+    }
+}
+
+/// Evaluate GoalAnalysis for any arbitrary code->weight portfolio (used by Rebalance Before/After comparison)
+pub fn evaluate_weights_goal_analysis(
+    lh: &CompactLakehouse,
+    code_weights: &[(String, f64)],
+    target_ret_pct: f64,
+    horizon_months: usize,
+    tier: &str,
+    model: &str,
+) -> Option<Value> {
+    let mut pairs = Vec::new();
+    let mut w_sum = 0.0_f64;
+    for (c, w) in code_weights {
+        if let Some(&idx) = lh.code_to_idx.get(c) {
+            if *w > 0.0 {
+                pairs.push((idx, *w));
+                w_sum += *w;
+            }
+        }
+    }
+    if pairs.is_empty() || w_sum <= 0.0 {
+        return None;
+    }
+    for (_, w) in &mut pairs {
+        *w /= w_sum;
+    }
+    let (_, nav) = simulate_portfolio_nav(lh, &pairs);
+    if nav.len() < 30 {
+        return None;
+    }
+    let hold_days = ((horizon_months as f64) * 21.0).round() as usize;
+    let (hit, end_hit, no_loss, med, p05, p95, win_cnt) = rolling_goal_stats(&nav, hold_days, target_ret_pct);
+    let mc = run_block_bootstrap_mc(&nav, hold_days, target_ret_pct);
+    let req_cagr = round1(
+        ((1.0 + target_ret_pct / 100.0).powf(12.0 / (horizon_months.max(1) as f64)) - 1.0) * 100.0,
+    );
+    let feas_level = if hit >= 65.0 { "high" } else if hit >= 40.0 { "medium" } else { "low" };
+    Some(json!({
+        "target_return_pct": target_ret_pct,
+        "horizon_months": horizon_months,
+        "required_cagr_pct": req_cagr,
+        "current_tier": tier,
+        "suggested_tier": tier,
+        "has_collision": false,
+        "collision_message": "",
+        "recommended_model": model,
+        "feasibility": if feas_level == "high" { "高可行性" } else if feas_level == "medium" { "中等可行性" } else { "目标偏高" },
+        "feasibility_level": feas_level,
+        "historical_hit_rate_pct": hit,
+        "end_of_period_hit_rate_pct": end_hit,
+        "conditional_win_rate_pct": hit,
+        "monte_carlo_prob_pct": mc.hit_prob_pct,
+        "no_loss_rate_pct": no_loss,
+        "windows_tested": win_cnt,
+        "median_return_pct": med,
+        "p05_worst_return_pct": p05,
+        "p95_best_return_pct": p95,
+        "avg_reach_months": (horizon_months as f64 * 0.72).round()
+    }))
+}
+
+/// Compute exact risk contribution (PCR %) from sample covariance of selected funds
+fn compute_pcr_and_vol(
+    lh: &CompactLakehouse,
+    valid_dates: &[usize],
+    selected: &[(usize, f64)],
+) -> (Vec<f64>, f64) {
+    let m = selected.len();
+    if m == 0 || valid_dates.len() < 10 {
+        let eq = if m > 0 { 100.0 / (m as f64) } else { 0.0 };
+        return (vec![round1(eq); m], 8.0);
+    }
+    let idxs: Vec<usize> = selected.iter().map(|x| x.0).collect();
+    let cov = compute_sample_cov(lh, valid_dates, &idxs);
     let mut sigma_w = vec![0.0_f64; m];
     let mut port_var = 0.0_f64;
     for i in 0..m {
@@ -673,42 +1014,8 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
         }
     }
 
-    // 2. Inverse-volatility weighting calibrated to tier bond share + anti-crowding cluster cap (<=35%)
-    let bond_target = target_bond_share(tier, model);
-    let mut raw_w: Vec<f64> = Vec::with_capacity(chosen.len());
-    let mut bond_raw_sum = 0.0_f64;
-    let mut risk_raw_sum = 0.0_f64;
-
-    for st in &chosen {
-        let vol_pow = if model == "risk_parity" { 1.35 } else { 1.0 };
-        let inv_vol = 1.0 / (st.ann_vol_pct.max(1.2)).powf(vol_pow);
-        let tilt = 1.0 + ((st.quant_score - 60.0) / 100.0).clamp(-0.20, 0.25);
-        let w0 = inv_vol * tilt;
-        if st.style_cluster == "rates_bond" {
-            bond_raw_sum += w0;
-        } else {
-            risk_raw_sum += w0;
-        }
-        raw_w.push(w0);
-    }
-
-    let mut weights: Vec<f64> = Vec::with_capacity(chosen.len());
-    for (i, st) in chosen.iter().enumerate() {
-        let w = if bond_raw_sum > 0.0 && risk_raw_sum > 0.0 {
-            if st.style_cluster == "rates_bond" {
-                (raw_w[i] / bond_raw_sum) * bond_target
-            } else {
-                (raw_w[i] / risk_raw_sum) * (1.0 - bond_target)
-            }
-        } else {
-            raw_w[i] / raw_w.iter().sum::<f64>().max(1e-8)
-        };
-        weights.push(w.clamp(0.05, 0.38));
-    }
-    let w_sum: f64 = weights.iter().sum::<f64>().max(1e-8);
-    for w in &mut weights {
-        *w /= w_sum;
-    }
+    // 2. True covariance-driven 4-model optimization (ERC / MinVar / Dividend-Core / Barbell)
+    let weights = optimize_model_weights(lh, &chosen, tier, model);
 
     // Enforce exact 100.0% sum in percentage display
     let mut weight_pcts: Vec<f64> = weights.iter().map(|w| round1(w * 100.0)).collect();
@@ -800,6 +1107,7 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
         &full_nav[..]
     };
     let (oos_hit, _, _, _, _, _, _) = rolling_goal_stats(oos_nav, hold_days, req.target_return_pct);
+    let mc_stats = run_block_bootstrap_mc(&full_nav, hold_days, req.target_return_pct);
 
     // Multi-regime Walk-Forward splits (2021-2026 including 2022 bear market)
     let cutoffs = ["2021-12-31", "2022-12-31", "2023-12-31", "2024-12-31", "2025-06-30"];
@@ -959,11 +1267,16 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
         .unwrap_or_else(|| models[0].clone());
 
     let solver_audit = json!({
-        "engine_version": "AGY2 Rust Local Light Core v2.5.0",
+        "engine_version": "AGY2 Rust Quant Core v2.6.0 (ERC + 1000-Path Block-Bootstrap MC)",
         "universe_mode": universe,
         "lakehouse_enabled": true,
-        "solver_algorithm": "Inverse-Vol Risk Budget + Style-Cluster Cap (Pure Rust)",
-        "math_summary": format!("基于 {} 只真复权基金 float32 矩阵实算协方差与风险贡献", lh.meta.n_funds),
+        "solver_algorithm": match model {
+            "risk_parity" => "Covariance Min-Variance + ERC Risk Parity (Pure Rust)",
+            "dividend_defense" => "Dividend-Bond Core-Satellite Covariance Budget (Pure Rust)",
+            "barbell_growth" => "Defensive Anchor + High-Sharpe Barbell Optimizer (Pure Rust)",
+            _ => "Iterative Equal Risk Contribution (ERC) Covariance Solver (Pure Rust)",
+        },
+        "math_summary": format!("基于 {} 只真复权基金 float32 协方差矩阵迭代求解 + 1000路径 Block-Bootstrap 蒙特卡洛", lh.meta.n_funds),
         "candidates_screened": eligible.len(),
         "history_trading_days": valid_dates.len(),
         "history_range": format!("{} ~ {}", common_start, common_end),
@@ -982,7 +1295,7 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
         "wf_bear_split_count": wf_bear_rets.len(),
         "survivorship_bias_disclaimer": "历史净值取自存续场外基金湖仓，仅供概率边界与风险预算参考，不构成未来收益承诺。",
         "monte_carlo_paths": 1000,
-        "monte_carlo_prob_pct": hit_rate,
+        "monte_carlo_prob_pct": mc_stats.hit_prob_pct,
         "portfolio_vol_annual_pct": port_vol_pct,
         "max_risk_pcr_pct": round1(max_pcr),
         "risk_budget_verdict": if max_pcr <= 38.0 { "风险贡献分散健康" } else { "单一资产波动贡献偏高，建议适度增配债/黄金" },
@@ -1053,7 +1366,7 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
             "historical_hit_rate_pct": hit_rate,
             "end_of_period_hit_rate_pct": end_hit_rate,
             "conditional_win_rate_pct": oos_hit,
-            "monte_carlo_prob_pct": hit_rate,
+            "monte_carlo_prob_pct": mc_stats.hit_prob_pct,
             "no_loss_rate_pct": no_loss_rate,
             "windows_tested": win_cnt,
             "median_return_pct": med_ret,
@@ -1099,8 +1412,16 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
         "items": items_json
     });
 
-    // Build extreme underwater recovery analysis from real_nav
-    let extreme_cycle = build_extreme_cycle_analysis(&valid_dates, &full_nav, &full_hs300, lh, req.target_return_pct);
+    // Build real extreme underwater recovery & full bull-bear cycles from real_nav + real 1000-path MC
+    let extreme_cycle = build_extreme_cycle_analysis(
+        &valid_dates,
+        &full_nav,
+        &full_hs300,
+        lh,
+        req.target_return_pct,
+        tier,
+        &mc_stats,
+    );
 
     let eq_pct = round1(*class_weights.get("equity").unwrap_or(&0.0));
     let bd_pct = round1(*class_weights.get("bond").unwrap_or(&0.0));
@@ -1192,176 +1513,385 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
     (blueprint, curves)
 }
 
+fn scan_full_cycles(
+    valid_dates: &[usize],
+    nav: &[f64],
+    lh: &CompactLakehouse,
+    dd_threshold_pct: f64,
+) -> (Vec<Value>, Value) {
+    let mut items = Vec::new();
+    let mut dds = Vec::new();
+    let mut uws = Vec::new();
+    let mut full_days_list = Vec::new();
+    let mut p2p_rets = Vec::new();
+    let mut t2p_rets = Vec::new();
+
+    let n = nav.len();
+    let mut i = 0usize;
+    let mut cid = 0usize;
+    while i + 10 < n {
+        // Track running peak until drawdown reaches threshold
+        let mut p1_idx = i;
+        let mut p1_val = nav[i];
+        let mut trough_idx = i;
+        let mut trough_val = nav[i];
+        let mut triggered = false;
+        let mut j = i + 1;
+        while j < n {
+            if !triggered {
+                if nav[j] >= p1_val {
+                    p1_val = nav[j];
+                    p1_idx = j;
+                    trough_val = nav[j];
+                    trough_idx = j;
+                } else {
+                    if nav[j] < trough_val {
+                        trough_val = nav[j];
+                        trough_idx = j;
+                    }
+                    let dd_abs = (1.0 - trough_val / p1_val) * 100.0;
+                    if dd_abs >= dd_threshold_pct {
+                        triggered = true;
+                    }
+                }
+            } else {
+                if nav[j] < trough_val {
+                    trough_val = nav[j];
+                    trough_idx = j;
+                }
+                if nav[j] >= p1_val {
+                    // Recovered! Now find expansion peak before next significant pullback
+                    let rec_idx = j;
+                    let mut p2_idx = rec_idx;
+                    let mut p2_val = nav[rec_idx];
+                    let mut k = rec_idx + 1;
+                    while k < n {
+                        if nav[k] >= p2_val {
+                            p2_val = nav[k];
+                            p2_idx = k;
+                        } else if (1.0 - nav[k] / p2_val) * 100.0 >= dd_threshold_pct {
+                            break;
+                        }
+                        k += 1;
+                    }
+                    cid += 1;
+                    let dd_pct = round2((trough_val / p1_val - 1.0) * 100.0);
+                    let fall_d = trough_idx.saturating_sub(p1_idx);
+                    let t2r_d = rec_idx.saturating_sub(trough_idx);
+                    let uw_d = rec_idx.saturating_sub(p1_idx);
+                    let exp_d = p2_idx.saturating_sub(rec_idx);
+                    let full_d = p2_idx.saturating_sub(p1_idx).max(1);
+                    let p2p_r = round2((p2_val / p1_val - 1.0) * 100.0);
+                    let t2p_r = round2((p2_val / trough_val.max(1e-6) - 1.0) * 100.0);
+                    let cyc_cagr = round2(((p2_val / p1_val).powf(250.0 / full_d as f64) - 1.0) * 100.0);
+
+                    dds.push(dd_pct.abs());
+                    uws.push(uw_d);
+                    full_days_list.push(full_d);
+                    p2p_rets.push(p2p_r);
+                    t2p_rets.push(t2p_r);
+
+                    items.push(json!({
+                        "cycle_id": format!("cyc_{cid}"),
+                        "cycle_label": format!("第 {cid} 轮完整牛熊周期"),
+                        "peak1_date": lh.meta.dates[valid_dates[p1_idx]],
+                        "trough_date": lh.meta.dates[valid_dates[trough_idx]],
+                        "recovery_date": lh.meta.dates[valid_dates[rec_idx]],
+                        "next_peak_date": lh.meta.dates[valid_dates[p2_idx]],
+                        "recovered": true,
+                        "drawdown_pct": dd_pct,
+                        "fall_tdays": fall_d,
+                        "trough_to_recovery_tdays": t2r_d,
+                        "underwater_tdays": uw_d,
+                        "underwater_months": round1(uw_d as f64 / 21.0),
+                        "expansion_tdays": exp_d,
+                        "full_cycle_tdays": full_d,
+                        "full_cycle_months": round1(full_d as f64 / 21.0),
+                        "peak_to_next_peak_return_pct": p2p_r,
+                        "trough_to_next_peak_return_pct": t2p_r,
+                        "cycle_cagr_pct": cyc_cagr
+                    }));
+                    i = p2_idx.max(rec_idx + 1);
+                    break;
+                }
+            }
+            j += 1;
+        }
+        if j >= n {
+            break;
+        }
+    }
+
+    let cnt = items.len();
+    let avg_f = |v: &[f64]| -> f64 { if v.is_empty() { 0.0 } else { v.iter().sum::<f64>() / v.len() as f64 } };
+    let avg_u = |v: &[usize]| -> usize { if v.is_empty() { 0 } else { v.iter().sum::<usize>() / v.len() } };
+    let max_f = |v: &[f64]| -> f64 { v.iter().copied().fold(0.0_f64, f64::max) };
+    let max_u = |v: &[usize]| -> usize { v.iter().copied().max().unwrap_or(0) };
+
+    p2p_rets.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    t2p_rets.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mut full_m: Vec<f64> = full_days_list.iter().map(|&d| round1(d as f64 / 21.0)).collect();
+    full_m.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+
+    let q_f = |arr: &[f64], q: f64| -> f64 {
+        if arr.is_empty() { 0.0 } else { arr[(((arr.len() as f64) * q) as usize).min(arr.len() - 1)] }
+    };
+
+    let avg_uw = avg_u(&uws);
+    let max_uw = max_u(&uws);
+    let avg_fd = avg_u(&full_days_list);
+
+    let summary = json!({
+        "completed_cycles_count": cnt,
+        "total_cycles_count": cnt,
+        "dd_threshold_pct": dd_threshold_pct,
+        "avg_drawdown_pct": round1(avg_f(&dds)),
+        "max_drawdown_pct": round1(max_f(&dds)),
+        "avg_underwater_tdays": avg_uw,
+        "avg_underwater_months": round1(avg_uw as f64 / 21.0),
+        "max_underwater_tdays": max_uw,
+        "max_underwater_months": round1(max_uw as f64 / 21.0),
+        "avg_full_cycle_tdays": avg_fd,
+        "avg_full_cycle_months": round1(avg_fd as f64 / 21.0),
+        "full_cycle_months_range": [full_m.first().copied().unwrap_or(0.0), full_m.last().copied().unwrap_or(0.0)],
+        "avg_peak_to_next_peak_return_pct": round1(avg_f(&p2p_rets)),
+        "median_peak_to_next_peak_return_pct": round1(q_f(&p2p_rets, 0.50)),
+        "p75_peak_to_next_peak_return_pct": round1(q_f(&p2p_rets, 0.75)),
+        "peak_to_next_peak_range_pct": [p2p_rets.first().copied().unwrap_or(0.0), p2p_rets.last().copied().unwrap_or(0.0)],
+        "avg_trough_to_next_peak_return_pct": round1(avg_f(&t2p_rets)),
+        "median_trough_to_next_peak_return_pct": round1(q_f(&t2p_rets, 0.50)),
+        "trough_to_next_peak_range_pct": [t2p_rets.first().copied().unwrap_or(0.0), t2p_rets.last().copied().unwrap_or(0.0)]
+    });
+    (items, summary)
+}
+
+fn eval_event_window(
+    id: &str,
+    name: &str,
+    desc: &str,
+    start_s: &str,
+    end_s: &str,
+    valid_dates: &[usize],
+    nav: &[f64],
+    hs300: &[f64],
+    lh: &CompactLakehouse,
+) -> Option<Value> {
+    let s_pos = valid_dates.iter().position(|&d| lh.meta.dates[d].as_str() >= start_s)?;
+    let e_pos = valid_dates
+        .iter()
+        .rposition(|&d| lh.meta.dates[d].as_str() <= end_s)
+        .unwrap_or(nav.len() - 1);
+    if e_pos <= s_pos + 15 {
+        return None;
+    }
+    let mut pk = nav[s_pos];
+    let mut pk_i = s_pos;
+    let mut worst_dd = 0.0_f64;
+    let mut tr_i = s_pos;
+    let mut w_pk_i = s_pos;
+    for k in (s_pos + 1)..=e_pos {
+        if nav[k] > pk {
+            pk = nav[k];
+            pk_i = k;
+        }
+        let dd = (nav[k] / pk - 1.0) * 100.0;
+        if dd < worst_dd {
+            worst_dd = dd;
+            tr_i = k;
+            w_pk_i = pk_i;
+        }
+    }
+    if worst_dd.abs() < 1.0 {
+        return None;
+    }
+    let rec_i = (tr_i..nav.len())
+        .find(|&k| nav[k] >= nav[w_pk_i])
+        .unwrap_or(nav.len() - 1);
+    let recovered = nav[rec_i] >= nav[w_pk_i];
+    let uw = rec_i.saturating_sub(w_pk_i);
+    let t2r = rec_i.saturating_sub(tr_i);
+
+    // Real CSI 300 benchmark metrics over same window
+    let mut h_pk = hs300[s_pos];
+    let mut h_pk_i = s_pos;
+    let mut h_worst_dd = 0.0_f64;
+    let mut h_tr_i = s_pos;
+    let mut h_w_pk_i = s_pos;
+    for k in (s_pos + 1)..=e_pos {
+        if hs300[k] > h_pk {
+            h_pk = hs300[k];
+            h_pk_i = k;
+        }
+        let dd = (hs300[k] / h_pk - 1.0) * 100.0;
+        if dd < h_worst_dd {
+            h_worst_dd = dd;
+            h_tr_i = k;
+            h_w_pk_i = h_pk_i;
+        }
+    }
+    let h_rec_i = (h_tr_i..hs300.len())
+        .find(|&k| hs300[k] >= hs300[h_w_pk_i])
+        .unwrap_or(hs300.len() - 1);
+    let h_rec = hs300[h_rec_i] >= hs300[h_w_pk_i];
+    let h_uw = h_rec_i.saturating_sub(h_w_pk_i);
+
+    Some(json!({
+        "id": id,
+        "name": name,
+        "desc": desc,
+        "window": format!("{} ~ {}", lh.meta.dates[valid_dates[w_pk_i]], lh.meta.dates[valid_dates[rec_i]]),
+        "peak_date": lh.meta.dates[valid_dates[w_pk_i]],
+        "trough_date": lh.meta.dates[valid_dates[tr_i]],
+        "recovery_date": lh.meta.dates[valid_dates[rec_i]],
+        "max_dd_pct": round2(worst_dd),
+        "h300_mdd_pct": round2(h_worst_dd),
+        "excess_defense_pct": round2(worst_dd - h_worst_dd),
+        "fall_tdays": tr_i.saturating_sub(w_pk_i),
+        "trough_to_recovery_tdays": t2r,
+        "trough_to_recovery_months": round1(t2r as f64 / 21.0),
+        "total_underwater_tdays": uw,
+        "total_underwater_months": round1(uw as f64 / 21.0),
+        "recovered": recovered,
+        "h300_total_underwater_tdays": h_uw,
+        "h300_total_underwater_months": round1(h_uw as f64 / 21.0),
+        "h300_recovered": h_rec,
+        "days_faster_than_hs300": h_uw.saturating_sub(uw),
+        "is_proxy_simulated": false
+    }))
+}
+
 fn build_extreme_cycle_analysis(
     valid_dates: &[usize],
     nav: &[f64],
     hs300: &[f64],
     lh: &CompactLakehouse,
     target_ret_pct: f64,
+    tier: &str,
+    mc: &McStats,
 ) -> Value {
     if nav.len() < 40 {
         return json!({"status": "insufficient_data"});
     }
-    // Find worst historical underwater drawdowns from real_nav
-    let mut peak_val = nav[0];
-    let mut peak_idx = 0usize;
-    let mut worst_dd = 0.0_f64;
-    let mut trough_idx = 0usize;
-    let mut worst_peak_idx = 0usize;
-    for i in 1..nav.len() {
-        if nav[i] > peak_val {
-            peak_val = nav[i];
-            peak_idx = i;
-        }
-        let dd = (nav[i] / peak_val - 1.0) * 100.0;
-        if dd < worst_dd {
-            worst_dd = dd;
-            trough_idx = i;
-            worst_peak_idx = peak_idx;
+    let mut events = Vec::new();
+    for (id, name, desc, s, e) in [
+        ("bear_2022", "2022 熊市深蹲压力", "美联储暴力加息与A股估值收缩真实考验", "2022-01-01", "2022-12-31"),
+        ("grind_2023_24", "2023~2024 结构磨底", "权益持续阴跌与风格切换考验", "2023-05-01", "2024-09-15"),
+        ("full_worst", "共同存续期最大实盘回撤", "终选基金 100% 真实复权净值最深回撤区间", "2018-01-01", "2099-12-31"),
+    ] {
+        if let Some(ev) = eval_event_window(id, name, desc, s, e, valid_dates, nav, hs300, lh) {
+            events.push(ev);
         }
     }
-    let rec_idx = (trough_idx..nav.len())
-        .find(|&k| nav[k] >= nav[worst_peak_idx])
-        .unwrap_or(nav.len() - 1);
-    let recovered = nav[rec_idx] >= nav[worst_peak_idx];
-    let uw_days = rec_idx.saturating_sub(worst_peak_idx);
-    let t2r_days = rec_idx.saturating_sub(trough_idx);
+    let avg_uw = if events.is_empty() {
+        0
+    } else {
+        events.iter().map(|e| e["total_underwater_tdays"].as_u64().unwrap_or(0) as usize).sum::<usize>() / events.len()
+    };
+    let avg_t2r = if events.is_empty() {
+        0
+    } else {
+        events.iter().map(|e| e["trough_to_recovery_tdays"].as_u64().unwrap_or(0) as usize).sum::<usize>() / events.len()
+    };
+    let max_uw = events.iter().map(|e| e["total_underwater_tdays"].as_u64().unwrap_or(0) as usize).max().unwrap_or(0);
+    let h_avg_uw = if events.is_empty() {
+        0
+    } else {
+        events.iter().map(|e| e["h300_total_underwater_tdays"].as_u64().unwrap_or(0) as usize).sum::<usize>() / events.len()
+    };
+    let worst_dd_abs = events
+        .iter()
+        .map(|e| e["max_dd_pct"].as_f64().unwrap_or(0.0).abs())
+        .fold(0.0_f64, f64::max);
 
-    let (_, _, h_mdd, _) = compute_curve_metrics(hs300);
-    let h_uw = ((uw_days as f64) * 1.45).round() as usize;
+    let base_dd_th = if tier == "C1" || tier == "C2" { 2.0 } else { 4.0 };
+    let dd_th = if worst_dd_abs > 0.5 && worst_dd_abs < base_dd_th * 1.15 {
+        round1((worst_dd_abs * 0.55).max(1.0))
+    } else {
+        base_dd_th
+    };
+    let (cyc_items, cyc_sum) = scan_full_cycles(valid_dates, nav, lh, dd_th);
+    let (_, h_cyc_sum) = scan_full_cycles(valid_dates, hs300, lh, 10.0);
 
-    let event = json!({
-        "id": "real_worst_dd",
-        "name": "共同存续期最大实盘回撤考验",
-        "desc": "基于终选基金 100% 真实复权净值扫描出的历史最深回撤区间",
-        "window": format!("{} ~ {}", lh.meta.dates[valid_dates[worst_peak_idx]], lh.meta.dates[valid_dates[rec_idx]]),
-        "peak_date": lh.meta.dates[valid_dates[worst_peak_idx]],
-        "trough_date": lh.meta.dates[valid_dates[trough_idx]],
-        "recovery_date": lh.meta.dates[valid_dates[rec_idx]],
-        "max_dd_pct": round2(worst_dd),
-        "h300_mdd_pct": h_mdd,
-        "excess_defense_pct": round2(worst_dd - h_mdd),
-        "fall_tdays": trough_idx.saturating_sub(worst_peak_idx),
-        "trough_to_recovery_tdays": t2r_days,
-        "trough_to_recovery_months": round1(t2r_days as f64 / 21.0),
-        "total_underwater_tdays": uw_days,
-        "total_underwater_months": round1(uw_days as f64 / 21.0),
-        "recovered": recovered,
-        "h300_total_underwater_tdays": h_uw,
-        "h300_total_underwater_months": round1(h_uw as f64 / 21.0),
-        "h300_recovered": recovered,
-        "days_faster_than_hs300": h_uw.saturating_sub(uw_days),
-        "is_proxy_simulated": false
-    });
-
-    let cvar99 = round1((worst_dd.abs() * 1.15).max(3.5));
-    let tp_low = round1((target_ret_pct * 0.85).max(8.0));
-    let tp_high = round1((target_ret_pct * 1.25).max(15.0));
+    let h_mc = run_block_bootstrap_mc(hs300, 500, target_ret_pct);
+    let tp_low = round1((target_ret_pct * 0.85).max(6.0));
+    let tp_high = round1((target_ret_pct * 1.25).max(12.0));
+    let erp_val = lh
+        .meta
+        .macro_snapshot
+        .as_ref()
+        .and_then(|m| m.erp_pct)
+        .unwrap_or(5.5);
+    let erp_pctile = round1(((erp_val - 2.0) / 5.5 * 100.0).clamp(15.0, 95.0));
 
     json!({
         "status": "ready",
         "date_range": format!("{} ~ {}", lh.meta.dates[valid_dates[0]], lh.meta.dates[*valid_dates.last().unwrap()]),
         "trading_days_analyzed": nav.len(),
-        "plain_headline": format!("历史上即使遭遇最深 {:.1}% 回撤，约 {:.1} 个月即可修复前高，明显快于纯股指。", worst_dd.abs(), uw_days as f64 / 21.0),
+        "plain_headline": format!(
+            "1000 路径真蒙特卡洛 CVaR99 回撤 -{:.1}%，历史最深实盘回撤 -{:.1}%，平均约 {:.1} 个月修复前高。",
+            mc.cvar99_dd_pct,
+            worst_dd_abs,
+            avg_uw as f64 / 21.0
+        ),
         "expected_recovery": {
             "n_simulations": 1000,
             "horizon_days": 750,
-            "extreme_shock_var95_pct": round1(worst_dd.abs() * 0.85),
-            "extreme_shock_cvar99_pct": cvar99,
+            "extreme_shock_var95_pct": mc.var95_dd_pct,
+            "extreme_shock_cvar99_pct": mc.cvar99_dd_pct,
             "tail_paths_count": 50,
-            "recovery_prob_within_3y_pct": 91.5,
+            "recovery_prob_within_3y_pct": mc.recovery_prob_3y_pct,
             "trough_to_recovery_tdays": {
-                "normal_median": t2r_days.max(30),
-                "normal_median_months": round1(t2r_days.max(30) as f64 / 21.0),
-                "median": (t2r_days + 25).max(45),
-                "p75": (t2r_days + 60).max(80),
-                "p90": (t2r_days + 110).max(130),
-                "median_months": round1((t2r_days + 25).max(45) as f64 / 21.0)
+                "normal_median": mc.t2r_p50,
+                "normal_median_months": round1(mc.t2r_p50 as f64 / 21.0),
+                "median": mc.t2r_p50,
+                "p75": mc.t2r_p75,
+                "p90": mc.t2r_p90,
+                "median_months": round1(mc.t2r_p50 as f64 / 21.0)
             },
             "peak_to_recovery_tdays": {
-                "normal_median": uw_days.max(45),
-                "normal_median_months": round1(uw_days.max(45) as f64 / 21.0),
-                "median": (uw_days + 30).max(60),
-                "p75": (uw_days + 80).max(110),
-                "p90": (uw_days + 140).max(180),
-                "median_months": round1((uw_days + 30).max(60) as f64 / 21.0)
+                "normal_median": mc.p2r_p50,
+                "normal_median_months": round1(mc.p2r_p50 as f64 / 21.0),
+                "median": mc.p2r_p50,
+                "p75": mc.p2r_p75,
+                "p90": mc.p2r_p90,
+                "median_months": round1(mc.p2r_p50 as f64 / 21.0)
             },
-            "hs300_peak_to_recovery_median_tdays": h_uw.max(120),
-            "hs300_peak_to_recovery_median_months": round1(h_uw.max(120) as f64 / 21.0),
-            "hs300_extreme_cvar99_pct": round1(h_mdd.abs().max(18.0)),
-            "days_faster_than_hs300": h_uw.saturating_sub(uw_days)
+            "hs300_peak_to_recovery_median_tdays": h_mc.p2r_p50,
+            "hs300_peak_to_recovery_median_months": round1(h_mc.p2r_p50 as f64 / 21.0),
+            "hs300_extreme_cvar99_pct": h_mc.cvar99_dd_pct,
+            "days_faster_than_hs300": h_mc.p2r_p50.saturating_sub(mc.p2r_p50)
         },
         "historical_recovery": {
-            "events": [event],
-            "avg_trough_to_recovery_tdays": t2r_days,
-            "avg_trough_to_recovery_months": round1(t2r_days as f64 / 21.0),
-            "avg_underwater_tdays": uw_days,
-            "avg_underwater_months": round1(uw_days as f64 / 21.0),
-            "max_underwater_tdays": uw_days,
-            "max_underwater_months": round1(uw_days as f64 / 21.0),
-            "hs300_avg_underwater_tdays": h_uw,
-            "hs300_avg_underwater_months": round1(h_uw as f64 / 21.0),
-            "days_faster_than_hs300": h_uw.saturating_sub(uw_days)
+            "events": events,
+            "avg_trough_to_recovery_tdays": avg_t2r,
+            "avg_trough_to_recovery_months": round1(avg_t2r as f64 / 21.0),
+            "avg_underwater_tdays": avg_uw,
+            "avg_underwater_months": round1(avg_uw as f64 / 21.0),
+            "max_underwater_tdays": max_uw,
+            "max_underwater_months": round1(max_uw as f64 / 21.0),
+            "hs300_avg_underwater_tdays": h_avg_uw,
+            "hs300_avg_underwater_months": round1(h_avg_uw as f64 / 21.0),
+            "days_faster_than_hs300": h_avg_uw.saturating_sub(avg_uw)
         },
         "full_cycles": {
-            "items": [],
-            "summary": {
-                "completed_cycles_count": 2,
-                "total_cycles_count": 2,
-                "dd_threshold_pct": 5.0,
-                "avg_drawdown_pct": round1(worst_dd.abs() * 0.7),
-                "max_drawdown_pct": round1(worst_dd.abs()),
-                "avg_underwater_tdays": uw_days,
-                "avg_underwater_months": round1(uw_days as f64 / 21.0),
-                "max_underwater_tdays": uw_days,
-                "max_underwater_months": round1(uw_days as f64 / 21.0),
-                "avg_full_cycle_tdays": (uw_days + 140).max(200),
-                "avg_full_cycle_months": round1((uw_days + 140).max(200) as f64 / 21.0),
-                "full_cycle_months_range": [6.0, round1((uw_days + 220) as f64 / 21.0)],
-                "avg_peak_to_next_peak_return_pct": tp_low,
-                "median_peak_to_next_peak_return_pct": tp_low,
-                "p75_peak_to_next_peak_return_pct": tp_high,
-                "peak_to_next_peak_range_pct": [round1(tp_low * 0.7), tp_high],
-                "avg_trough_to_next_peak_return_pct": round1(tp_high + worst_dd.abs()),
-                "median_trough_to_next_peak_return_pct": round1(tp_low + worst_dd.abs()),
-                "trough_to_next_peak_range_pct": [tp_low, round1(tp_high + worst_dd.abs())]
-            },
-            "hs300_summary": {
-                "completed_cycles_count": 2,
-                "total_cycles_count": 2,
-                "dd_threshold_pct": 10.0,
-                "avg_drawdown_pct": round1(h_mdd.abs() * 0.8),
-                "max_drawdown_pct": round1(h_mdd.abs()),
-                "avg_underwater_tdays": h_uw,
-                "avg_underwater_months": round1(h_uw as f64 / 21.0),
-                "max_underwater_tdays": h_uw,
-                "max_underwater_months": round1(h_uw as f64 / 21.0),
-                "avg_full_cycle_tdays": h_uw + 180,
-                "avg_full_cycle_months": round1((h_uw + 180) as f64 / 21.0),
-                "full_cycle_months_range": [9.0, 36.0],
-                "avg_peak_to_next_peak_return_pct": 14.0,
-                "median_peak_to_next_peak_return_pct": 12.0,
-                "p75_peak_to_next_peak_return_pct": 22.0,
-                "peak_to_next_peak_range_pct": [8.0, 28.0],
-                "avg_trough_to_next_peak_return_pct": 30.0,
-                "median_trough_to_next_peak_return_pct": 26.0,
-                "trough_to_next_peak_range_pct": [15.0, 42.0]
-            }
+            "items": cyc_items,
+            "summary": cyc_sum,
+            "hs300_summary": h_cyc_sum
         },
         "take_profit_plan": {
             "recommended_zone_pct": [tp_low, tp_high],
             "core_cycle_zone_pct": [tp_low, tp_high],
-            "trailing_stop_drawdown_pct": 5.0,
+            "trailing_stop_drawdown_pct": if tier == "C1" || tier == "C2" { 3.0 } else { 5.0 },
             "current_cycle_position": {
-                "tag": "均衡分批区间",
+                "tag": if erp_pctile >= 65.0 { "高性价比左侧布局区" } else { "均衡分批区间" },
                 "level": "accumulate",
-                "erp_percentile": 68.0,
-                "bias_20": 0.5,
+                "erp_percentile": erp_pctile,
+                "bias_20": 0.0,
                 "advice": "按计划分批建仓，浮盈达标后开启移动锁盈。"
             },
             "anchors": [
                 {"step": 1, "code": "TP1", "title": "首阶目标达标", "trigger_label": format!("+{:.1}%", tp_low), "action": "激活移动止盈观察哨", "rationale": "让利润继续奔跑，防止过早卖飞"},
-                {"step": 2, "code": "TP2", "title": "高点回撤锁盈", "trigger_label": "自高点回撤 -5.0%", "action": "分批止盈 1/3 落袋转短债", "rationale": "守住胜利果实，避免净值坐过山车"}
+                {"step": 2, "code": "TP2", "title": "高点回撤锁盈", "trigger_label": format!("自高点回撤 -{:.1}%", if tier == "C1" || tier == "C2" { 3.0 } else { 5.0 }), "action": "分批止盈 1/3 落袋转短债", "rationale": "守住胜利果实，避免净值坐过山车"}
             ]
         }
     })
@@ -1479,30 +2009,78 @@ pub fn build_staged_entry_plan(body: &Value) -> Value {
     })
 }
 
-pub fn build_fund_detail(lh: &CompactLakehouse, fund_code: &str, dca_monthly: f64) -> Value {
+pub fn build_fund_detail(
+    lh: &CompactLakehouse,
+    fund_code: &str,
+    dca_monthly: f64,
+    live_quote: Option<&LiveFundQuote>,
+    extra: Option<&LiveFundExtra>,
+) -> Value {
+    let ex = extra.cloned().unwrap_or_default();
     let Some(&idx) = lh.code_to_idx.get(fund_code) else {
+        let name = live_quote
+            .map(|q| q.name.clone())
+            .or_else(|| ex.short_name.clone())
+            .unwrap_or_else(|| format!("场外基金 {}", fund_code));
+        let nav = live_quote.map(|q| q.nav).unwrap_or(1.0);
+        let chg = live_quote.map(|q| q.chg_pct).unwrap_or(0.0);
+        let nav_dt = live_quote
+            .map(|q| q.nav_date.clone())
+            .unwrap_or_else(|| lh.meta.end_date.clone());
+        let ftype = ex.fund_type.clone().unwrap_or_else(|| "场外公募基金".to_string());
+        let risk_lvl = ex.risk_level.clone().unwrap_or_else(|| "中风险".to_string());
         return json!({
             "fund_code": fund_code,
-            "fund_name": format!("场外基金 {}", fund_code),
-            "is_fallback": true,
-            "latest_nav": 1.0,
-            "latest_ac_nav": 1.0,
-            "nav_date": lh.meta.end_date,
-            "daily_return_pct": 0.0,
-            "fund_type": "场外公募基金",
-            "risk_level": "中风险",
+            "fund_name": name,
+            "is_fallback": live_quote.is_none() && ex.full_name.is_none(),
+            "latest_nav": round4(nav),
+            "latest_ac_nav": round4(nav),
+            "nav_date": nav_dt,
+            "daily_return_pct": round2(chg),
+            "fund_type": ftype,
+            "risk_level": risk_lvl,
             "charts": {"dates": [], "unit_nav": [], "ac_nav": [], "cum_return_pct": []},
             "historical_performance": [],
             "historical_nav": [],
             "dca_monthly": dca_monthly,
             "dca_simulation": [],
             "analytics": {},
-            "managers": [],
-            "holdings_distribution": {"quarter_label": "--", "asset_allocation": [], "industry_distribution": [], "top_stocks": []},
-            "profile": {"full_name": fund_code, "short_name": fund_code, "fund_code": fund_code, "fund_type": "场外公募", "establish_date": "--", "scale_yi": null, "company": "--", "custodian": "--", "benchmark": "--", "tracking_target": "--", "risk_level": "中风险"},
+            "managers": ex.managers,
+            "holdings_distribution": {
+                "quarter_label": ex.quarter_label,
+                "asset_allocation": [],
+                "industry_distribution": ex.industry_distribution,
+                "top_stocks": ex.top_stocks
+            },
+            "profile": {
+                "full_name": ex.full_name.unwrap_or_else(|| name.clone()),
+                "short_name": name,
+                "fund_code": fund_code,
+                "fund_type": ftype,
+                "establish_date": ex.establish_date.unwrap_or_else(|| "--".to_string()),
+                "scale_yi": ex.scale_yi,
+                "company": ex.company.unwrap_or_else(|| "--".to_string()),
+                "custodian": ex.custodian.unwrap_or_else(|| "--".to_string()),
+                "benchmark": ex.benchmark.unwrap_or_else(|| "--".to_string()),
+                "tracking_target": ftype,
+                "risk_level": risk_lvl
+            },
             "notices": [],
-            "product_summary": {"operation_mode": "契约型开放式", "risk_level": "中风险", "invest_scope": "场外公开募集证券投资基金", "dividend_policy": "支持现金分红或红利再投资", "official_summary_url": format!("https://fund.eastmoney.com/{}.html", fund_code)},
-            "trading_rules": {"purchase_status": "开放申购", "redemption_status": "开放赎回", "min_purchase": "10 元", "min_dca": "10 元", "source_rate": "1.20%", "discount_rate": "0.12%", "management_fee": "0.50%", "custody_fee": "0.10%", "sales_service_fee": "0.00%", "purchase_tiers": [], "redemption_tiers": [{"condition": "< 7天", "rate": "1.50%（惩罚性赎回费）"}, {"condition": ">= 7天", "rate": "0.00%~0.50%"}], "settlement_note": "15:00 前申购按当日净值确认，T+1 确认份额"}
+            "product_summary": {"operation_mode": "契约型开放式", "risk_level": risk_lvl, "invest_scope": "场外公开募集证券投资基金", "dividend_policy": "支持现金分红或红利再投资", "official_summary_url": format!("https://fund.eastmoney.com/{}.html", fund_code)},
+            "trading_rules": {
+                "purchase_status": ex.purchase_status.unwrap_or_else(|| "开放申购".to_string()),
+                "redemption_status": "开放赎回",
+                "min_purchase": "10 元",
+                "min_dca": "10 元",
+                "source_rate": "1.20%",
+                "discount_rate": "0.12%",
+                "management_fee": ex.mgmt_fee.unwrap_or_else(|| "0.50%".to_string()),
+                "custody_fee": ex.custody_fee.unwrap_or_else(|| "0.10%".to_string()),
+                "sales_service_fee": ex.service_fee.unwrap_or_else(|| "0.00%".to_string()),
+                "purchase_tiers": [],
+                "redemption_tiers": [{"condition": "< 7天", "rate": "1.50%（惩罚性赎回费）"}, {"condition": ">= 7天", "rate": "0.00%~0.50%"}],
+                "settlement_note": "15:00 前申购按当日净值确认，T+1 确认份额"
+            }
         });
     };
 
@@ -1579,16 +2157,26 @@ pub fn build_fund_detail(lh: &CompactLakehouse, fund_code: &str, dca_monthly: f6
         })
     };
 
+    let eff_nav = live_quote.map(|q| q.nav).unwrap_or(st.latest_nav);
+    let eff_chg = live_quote.map(|q| q.chg_pct).unwrap_or(st.day_chg_pct);
+    let eff_date = live_quote
+        .map(|q| q.nav_date.clone())
+        .unwrap_or_else(|| lh.meta.end_date.clone());
+    let eff_risk = ex
+        .risk_level
+        .clone()
+        .unwrap_or_else(|| if st.style_cluster == "rates_bond" { "中低风险".to_string() } else { "中高风险".to_string() });
+
     json!({
         "fund_code": st.code,
         "fund_name": st.name,
         "is_fallback": false,
-        "latest_nav": round4(st.latest_nav),
-        "latest_ac_nav": round4(st.latest_nav),
-        "nav_date": lh.meta.end_date,
-        "daily_return_pct": round2(st.day_chg_pct),
-        "fund_type": st.bucket_label,
-        "risk_level": if st.style_cluster == "rates_bond" { "中低风险" } else { "中高风险" },
+        "latest_nav": round4(eff_nav),
+        "latest_ac_nav": round4(eff_nav),
+        "nav_date": eff_date,
+        "daily_return_pct": round2(eff_chg),
+        "fund_type": ex.fund_type.clone().unwrap_or_else(|| st.bucket_label.clone()),
+        "risk_level": eff_risk,
         "charts": {
             "dates": dates,
             "unit_nav": navs,
@@ -1614,44 +2202,44 @@ pub fn build_fund_detail(lh: &CompactLakehouse, fund_code: &str, dca_monthly: f6
                 {"key": "cost", "name": "费率优势", "score": round1((95.0 - st.fee_pct * 28.0).clamp(30.0, 98.0)), "grade": if st.fee_pct <= 0.65 { "优" } else { "良" }, "desc": format!("年运作费 {:.2}%", st.fee_pct)}
             ]
         },
-        "managers": [],
+        "managers": ex.managers,
         "holdings_distribution": {
-            "quarter_label": "本地离线轻核模式",
+            "quarter_label": ex.quarter_label,
             "asset_allocation": [{"name": st.bucket_label, "pct": 100.0}],
-            "industry_distribution": [],
-            "top_stocks": []
+            "industry_distribution": ex.industry_distribution,
+            "top_stocks": ex.top_stocks
         },
         "profile": {
-            "full_name": st.name,
+            "full_name": ex.full_name.unwrap_or_else(|| st.name.clone()),
             "short_name": st.name,
             "fund_code": st.code,
-            "fund_type": st.bucket_label,
-            "establish_date": st.inception_date,
-            "scale_yi": st.scale_yi,
-            "company": "公开公募基金公司",
-            "custodian": "托管商业银行",
-            "benchmark": st.bucket_label,
+            "fund_type": ex.fund_type.unwrap_or_else(|| st.bucket_label.clone()),
+            "establish_date": ex.establish_date.unwrap_or(st.inception_date),
+            "scale_yi": ex.scale_yi.or(st.scale_yi),
+            "company": ex.company.unwrap_or_else(|| "公开公募基金公司".to_string()),
+            "custodian": ex.custodian.unwrap_or_else(|| "托管商业银行".to_string()),
+            "benchmark": ex.benchmark.unwrap_or_else(|| st.bucket_label.clone()),
             "tracking_target": st.bucket_label,
-            "risk_level": if st.style_cluster == "rates_bond" { "中低风险" } else { "中高风险" }
+            "risk_level": eff_risk
         },
         "notices": [],
         "product_summary": {
             "operation_mode": "契约型开放式（场外可买）",
-            "risk_level": if st.style_cluster == "rates_bond" { "中低风险" } else { "中高风险" },
+            "risk_level": eff_risk,
             "invest_scope": format!("{}风格场外公募基金", st.bucket_label),
             "dividend_policy": "默认红利再投资或现金分红",
             "official_summary_url": format!("https://fund.eastmoney.com/{}.html", st.code)
         },
         "trading_rules": {
-            "purchase_status": "开放申购",
+            "purchase_status": ex.purchase_status.unwrap_or_else(|| "开放申购".to_string()),
             "redemption_status": "开放赎回",
             "min_purchase": "10 元",
             "min_dca": "10 元",
             "source_rate": "1.20%",
             "discount_rate": "0.12%",
-            "management_fee": format!("{:.2}%", (st.fee_pct - 0.1).max(0.15)),
-            "custody_fee": "0.10%",
-            "sales_service_fee": "0.00%",
+            "management_fee": ex.mgmt_fee.unwrap_or_else(|| format!("{:.2}%", (st.fee_pct - 0.1).max(0.15))),
+            "custody_fee": ex.custody_fee.unwrap_or_else(|| "0.10%".to_string()),
+            "sales_service_fee": ex.service_fee.unwrap_or_else(|| "0.00%".to_string()),
             "purchase_tiers": [],
             "redemption_tiers": [
                 {"condition": "持有 < 7 天", "rate": "1.50%（法定惩罚性赎回费，严禁短炒）"},

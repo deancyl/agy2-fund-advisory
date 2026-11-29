@@ -24,7 +24,7 @@ def test_api_v1_health_and_web_dist_env_resolution(tmp_path, monkeypatch):
     assert resp.status_code == 200
     data = resp.json()
     assert data["status"] == "ok"
-    assert data["version"] == "2.5.0"
+    assert data["version"] == "2.6.0"
     assert isinstance(data["pid"], int) and data["pid"] > 0
     assert Path(data["data_dir"]).exists()
 
@@ -80,6 +80,11 @@ def test_tauri2_desktop_scaffold_icons_and_windows_safety_invariants():
     assert "tauri_plugin_single_instance" in main_src
     assert "TrayIconBuilder" in main_src
     assert "WindowEvent::CloseRequested" in main_src
+
+    # Full parity invariant: frozen desktop sidecar must include offline screenshot OCR support
+    sidecar_builder = (ROOT_DIR / "scripts" / "build_desktop_sidecar.py").read_text(encoding="utf-8")
+    assert "--collect-all" in sidecar_builder and "rapidocr_onnxruntime" in sidecar_builder
+    assert '"rapidocr_onnxruntime",\n' not in sidecar_builder.split("exclude_modules")[1].split("]")[0]
 
 
 def test_desktop_resource_staging_zero_private_data(tmp_path):

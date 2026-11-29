@@ -1,5 +1,6 @@
 pub mod compact_bundle;
 pub mod ledger_store;
+pub mod live_net;
 pub mod quant_engine;
 pub mod router;
 
@@ -105,7 +106,7 @@ mod tests {
     fn test_quant_solve_weights_sum_to_100_and_anti_crowding() {
         let raw = build_synthetic_compact_bundle();
         let td = tempfile::tempdir().unwrap();
-        let engine = Agy2Engine::from_tar_gz_bytes(&raw, td.path().to_path_buf()).unwrap();
+        let engine = Agy2Engine::from_tar_gz_bytes(&raw, td.path().to_path_buf()).unwrap().with_network(false);
 
         let resp = engine
             .dispatch(
@@ -131,7 +132,7 @@ mod tests {
     fn test_xirr_precision_opening_guard_and_hwm_take_profit() {
         let raw = build_synthetic_compact_bundle();
         let td = tempfile::tempdir().unwrap();
-        let engine = Agy2Engine::from_tar_gz_bytes(&raw, td.path().to_path_buf()).unwrap();
+        let engine = Agy2Engine::from_tar_gz_bytes(&raw, td.path().to_path_buf()).unwrap().with_network(false);
 
         // 1. Exact XIRR check: -10000 on 2025-01-01 -> +11000 on 2026-01-01 => ~10.0%
         let x = compute_xirr(&[
@@ -188,7 +189,7 @@ mod tests {
     fn test_all_core_routes_dispatch_cleanly() {
         let raw = build_synthetic_compact_bundle();
         let td = tempfile::tempdir().unwrap();
-        let engine = Agy2Engine::from_tar_gz_bytes(&raw, td.path().to_path_buf()).unwrap();
+        let engine = Agy2Engine::from_tar_gz_bytes(&raw, td.path().to_path_buf()).unwrap().with_network(false);
 
         for (m, u) in [
             ("GET", "/api/v1/health"),
@@ -229,7 +230,7 @@ mod tests {
         }
         let raw = std::fs::read(&p).unwrap();
         let td = tempfile::tempdir().unwrap();
-        let engine = Agy2Engine::from_tar_gz_bytes(&raw, td.path().to_path_buf()).unwrap();
+        let engine = Agy2Engine::from_tar_gz_bytes(&raw, td.path().to_path_buf()).unwrap().with_network(false);
         let st = engine.dispatch("GET", "/api/v1/lakehouse/status", None).unwrap();
         assert!(st["elite_fund_count"].as_u64().unwrap() >= 200);
         let solve = engine
@@ -248,5 +249,82 @@ mod tests {
             .as_array()
             .unwrap();
         assert!(splits.len() >= 4, "Expected >=4 multi-regime splits on real lakehouse, got {}", splits.len());
+
+        // Verify real MC CVaR99 >= VaR95 invariant & dynamic full_cycles scan
+        let ec = &solve["result"]["backtest_curves"]["extreme_cycle_analysis"];
+        let var95 = ec["expected_recovery"]["extreme_shock_var95_pct"].as_f64().unwrap();
+        let cvar99 = ec["expected_recovery"]["extreme_shock_cvar99_pct"].as_f64().unwrap();
+        assert!(cvar99 >= var95 && var95 > 0.0, "CVaR99 ({cvar99}) must be >= VaR95 ({var95})");
+        assert!(ec["full_cycles"]["items"].as_array().unwrap().len() >= 1);
+    }
+
+    #[test]
+    fn test_v26_full_parity_dynamic_stress_4models_c_replace_and_shadow() {
+        let raw = build_synthetic_compact_bundle();
+        let td = tempfile::tempdir().unwrap();
+        let engine = Agy2Engine::from_tar_gz_bytes(&raw, td.path().to_path_buf())
+            .unwrap()
+            .with_network(false);
+
+        // 1. Different models (risk_parity vs barbell_growth) produce distinct weights
+        let r_rp = engine
+            .dispatch("POST", "/api/v1/quant/solve", Some(r#"{"risk_level":"C3","model":"risk_parity","fund_count":5,"amount":50000}"#))
+            .unwrap();
+        let r_bg = engine
+            .dispatch("POST", "/api/v1/quant/solve", Some(r#"{"risk_level":"C3","model":"barbell_growth","fund_count":5,"amount":50000}"#))
+            .unwrap();
+        assert_ne!(
+            r_rp["result"]["blueprint"]["portfolio_weights"],
+            r_bg["result"]["blueprint"]["portfolio_weights"],
+            "risk_parity and barbell_growth must produce distinct covariance weights"
+        );
+
+        // 2. Dynamic stress test reacts to pure bond vs high-tech equity (0 hardcoded -3.1% / -11.5%)
+        engine
+            .dispatch("POST", "/api/v1/holdings/reconcile", Some(r#"{"updates":[{"fund_code":"000171","fund_name":"易方达裕丰回报债券A","shares":10000,"cost_price":1.0,"current_nav":1.05}]}"#))
+            .unwrap();
+        let st_bond = engine.dispatch("GET", "/api/v1/diagnose/stress_test", None).unwrap();
+        let bond_shock = st_bond["scenarios"][0]["est_impact_pct"].as_f64().unwrap();
+
+        engine
+            .dispatch("POST", "/api/v1/import/commit", Some(r#"{"mode":"overwrite","items":[{"fund_code":"011612","fund_name":"华夏科创50ETF联接C","shares":10000,"cost_price":1.0,"current_nav":1.10}]}"#))
+            .unwrap();
+        let st_tech = engine.dispatch("GET", "/api/v1/diagnose/stress_test", None).unwrap();
+        let tech_shock = st_tech["scenarios"][0]["est_impact_pct"].as_f64().unwrap();
+        assert!(tech_shock < bond_shock - 3.0, "Tech shock ({tech_shock}) must be much deeper than bond shock ({bond_shock})");
+
+        // 3. Rebalance detects C->A replacement & computes real Before/After goal_comparison
+        let reb = engine.dispatch("GET", "/api/v1/rebalance?tier=C3&target_return_pct=12&horizon_months=24", None).unwrap();
+        assert_eq!(reb["c_replace"]["count"].as_u64().unwrap(), 1);
+        assert!(reb["goal_comparison"].is_object());
+
+        // 4. Shadow baseline freezes & persists in audit/trackers
+        let frz = engine.dispatch("POST", "/api/v1/shadow/freeze", Some(r#"{"baseline_name":"测试基线"}"#)).unwrap();
+        assert_eq!(frz["frozen"], true);
+        let trk = engine.dispatch("GET", "/api/v1/audit/trackers", None).unwrap();
+        assert_eq!(trk["shadow_tracker"]["status"], "active");
+        assert!(trk["recent_logs_count"].as_u64().unwrap() >= 2);
+    }
+
+    #[test]
+    #[ignore = "Live network parity probe against EastMoney & GitHub data-latest"]
+    fn test_live_network_parity_probe() {
+        let q = live_net::fetch_batch_fund_quotes(&["110020".into(), "002351".into(), "000058".into()]);
+        assert!(q.len() >= 2, "Expected >=2 live quotes, got {:?}", q);
+        let search = live_net::search_eastmoney_funds("hldb", 5);
+        assert!(!search.is_empty(), "Expected pinyin search hits for hldb");
+        let etfs = live_net::fetch_live_etf_premiums().unwrap();
+        assert!(etfs.len() >= 3, "Expected >=3 live ETF premiums, got {}", etfs.len());
+        let extra = live_net::fetch_live_fund_extra("110020");
+        assert!(!extra.managers.is_empty(), "Expected live managers for 110020");
+        assert!(!extra.top_stocks.is_empty(), "Expected live top_stocks for 110020");
+        println!(
+            "[LIVE OK] quotes={} search={} etfs={} managers={} top_stocks={}",
+            q.len(),
+            search.len(),
+            etfs.len(),
+            extra.managers.len(),
+            extra.top_stocks.len()
+        );
     }
 }

@@ -1,8 +1,8 @@
 [package]
 name = "agy2-core"
-version = "2.5.0"
+version = "2.6.0"
 edition = "2021"
-description = "AGY2 Pure-Rust Local Quantitative Mutual Fund Core (Zero Python / Zero C-Deps)"
+description = "AGY2 Pure-Rust Local Quantitative Mutual Fund Core (Full Desktop/Mobile Parity)"
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
@@ -12,6 +12,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tar = "0.4"
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
 url = "2"
 
 [dev-dependencies]

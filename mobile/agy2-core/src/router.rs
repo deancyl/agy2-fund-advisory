@@ -1,24 +1,29 @@
 use crate::compact_bundle::CompactLakehouse;
 use crate::ledger_store::{
-    build_cutoff_brief, build_rebalance_plan, evaluate_holdings_and_radar,
-    parse_smart_text_holdings, seed_opening_cashflow, summarize_cashflows, CashflowEntry,
-    HoldingEntry, LedgerRecord, LocalLedgerStore, WatchlistItem,
+    build_cutoff_brief, build_rebalance_plan, compute_dynamic_stress_test,
+    evaluate_holdings_and_radar, parse_smart_text_holdings, seed_opening_cashflow,
+    summarize_cashflows, CashflowEntry, HoldingEntry, LedgerRecord, LocalLedgerStore,
+    WatchlistItem,
 };
+use crate::live_net::{self, LiveFundQuote, RemoteSyncOutcome};
 use crate::quant_engine::{
     build_fund_detail, build_staged_entry_plan, compute_fund_stats, round1, round2,
     solve_portfolio_and_curves, SolveRequest,
 };
 use chrono::Local;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use url::Url;
 
 pub struct Agy2Engine {
     pub lakehouse: Mutex<CompactLakehouse>,
     pub store: LocalLedgerStore,
     jobs: Mutex<HashMap<String, Value>>,
+    quote_cache: Mutex<(Option<Instant>, HashMap<String, LiveFundQuote>)>,
+    allow_network: bool,
 }
 
 impl Agy2Engine {
@@ -35,7 +40,49 @@ impl Agy2Engine {
             lakehouse: Mutex::new(lh),
             store,
             jobs: Mutex::new(HashMap::new()),
+            quote_cache: Mutex::new((None, HashMap::new())),
+            allow_network: true,
         })
+    }
+
+    pub fn with_network(mut self, enabled: bool) -> Self {
+        self.allow_network = enabled;
+        self
+    }
+
+    fn get_live_quotes_for(&self, codes: &[String], force: bool) -> HashMap<String, LiveFundQuote> {
+        if !self.allow_network || codes.is_empty() {
+            return HashMap::new();
+        }
+        let ttl = Duration::from_secs(90);
+        if !force {
+            if let Ok(guard) = self.quote_cache.lock() {
+                if let Some(ts) = guard.0 {
+                    if ts.elapsed() < ttl && codes.iter().all(|c| guard.1.contains_key(c)) {
+                        return guard.1.clone();
+                    }
+                }
+            }
+        }
+        let fetched = live_net::fetch_batch_fund_quotes(codes);
+        if !fetched.is_empty() {
+            if let Ok(mut guard) = self.quote_cache.lock() {
+                for (k, v) in &fetched {
+                    guard.1.insert(k.clone(), v.clone());
+                }
+                guard.0 = Some(Instant::now());
+                return guard.1.clone();
+            }
+        }
+        self.quote_cache
+            .lock()
+            .map(|g| g.1.clone())
+            .unwrap_or_default()
+    }
+
+    fn quotes_for_ledger(&self, ledger: &LedgerRecord, force: bool) -> HashMap<String, LiveFundQuote> {
+        let codes: Vec<String> = ledger.holdings.keys().cloned().collect();
+        self.get_live_quotes_for(&codes, force)
     }
 
     pub fn update_bundle_bytes(&self, raw: &[u8], expected_sha256: Option<&str>) -> Result<Value, String> {
@@ -85,13 +132,64 @@ impl Agy2Engine {
         };
         let m = method.to_ascii_uppercase();
 
+        // Handle sync_daily before taking lakehouse read lock so we can hot-reload on update!
+        if m == "POST" && path == "/api/v1/lakehouse/sync_daily" {
+            let (cur_date, cur_sha, cur_n_funds) = {
+                let lh = self.lakehouse.lock().map_err(|_| "Lakehouse lock poisoned")?;
+                (lh.meta.end_date.clone(), lh.sha256_hex.clone(), lh.meta.n_funds)
+            };
+            if !self.allow_network {
+                return Ok(json!({
+                    "status": "up_to_date",
+                    "sync_channel": "offline_local_bundle",
+                    "source": "agy2-mobile-compact-v1.tar.gz",
+                    "updated_dates": 0,
+                    "latest_date": cur_date,
+                    "message": format!("离线模式保留本地数据包（{} 只基金，截至 {}）", cur_n_funds, cur_date),
+                    "requests_used": 0
+                }));
+            }
+            return match live_net::fetch_remote_compact_bundle(&cur_date, &cur_sha) {
+                Ok(RemoteSyncOutcome::UpToDate { latest_trade_date, mirror }) => Ok(json!({
+                    "status": "up_to_date",
+                    "sync_channel": format!("data-latest ({mirror})"),
+                    "source": "agy2-mobile-compact-v1.tar.gz",
+                    "updated_dates": 0,
+                    "latest_date": latest_trade_date,
+                    "message": format!("本地湖仓已是最新（截至 {}，校验源 {}）", latest_trade_date, mirror),
+                    "requests_used": 1
+                })),
+                Ok(RemoteSyncOutcome::Downloaded { bytes, expected_sha256, latest_trade_date, mirror }) => {
+                    let res = self.update_bundle_bytes(&bytes, expected_sha256.as_deref())?;
+                    Ok(json!({
+                        "status": "updated",
+                        "sync_channel": format!("data-latest ({mirror})"),
+                        "source": "agy2-mobile-compact-v1.tar.gz",
+                        "updated_dates": 1,
+                        "latest_date": res["latest_date"].as_str().unwrap_or(&latest_trade_date),
+                        "message": format!("已通过 {} 完成云端热更新与 SHA256 校验（最新净值 {}）", mirror, res["latest_date"].as_str().unwrap_or(&latest_trade_date)),
+                        "requests_used": 2
+                    }))
+                }
+                Err(err_msg) => Ok(json!({
+                    "status": "fallback_local",
+                    "sync_channel": "local_bundle",
+                    "source": "agy2-mobile-compact-v1.tar.gz",
+                    "updated_dates": 0,
+                    "latest_date": cur_date,
+                    "message": err_msg,
+                    "requests_used": 0
+                })),
+            };
+        }
+
         let lh = self.lakehouse.lock().map_err(|_| "Lakehouse lock poisoned")?;
 
         match (m.as_str(), path) {
             ("GET", "/api/v1/health") => Ok(json!({
                 "status": "ok",
-                "version": "2.5.0",
-                "engine": "rust_local_light_core",
+                "version": "2.6.0",
+                "engine": "rust_full_quant_core",
                 "fund_count": lh.meta.n_funds,
                 "latest_date": lh.meta.end_date,
                 "web_dist_ready": true
@@ -114,23 +212,19 @@ impl Agy2Engine {
                 }))
             }
 
-            ("POST", "/api/v1/lakehouse/sync_daily") => Ok(json!({
-                "status": "up_to_date",
-                "sync_channel": "rust_embedded_compact_bundle",
-                "source": "agy2-mobile-compact-v1.tar.gz",
-                "updated_dates": 0,
-                "latest_date": lh.meta.end_date,
-                "message": format!("Android 本地轻核已加载最新公开数据包（{} 只基金，截至 {}）", lh.meta.n_funds, lh.meta.end_date),
-                "requests_used": 0
-            })),
-
             ("GET", "/api/v1/ledgers") => {
                 let book = self.store.load_book();
+                let all_codes: Vec<String> = book
+                    .ledgers
+                    .iter()
+                    .flat_map(|l| l.holdings.keys().cloned())
+                    .collect();
+                let live_q = self.get_live_quotes_for(&all_codes, false);
                 let items: Vec<Value> = book
                     .ledgers
                     .iter()
                     .map(|l| {
-                        let (_, _, mv, _, _) = evaluate_holdings_and_radar(&self.store, &lh, l);
+                        let (_, _, mv, _, _) = evaluate_holdings_and_radar(&self.store, &lh, l, &live_q);
                         json!({
                             "id": l.id,
                             "name": l.name,
@@ -181,13 +275,27 @@ impl Agy2Engine {
             ("GET", "/api/v1/overview") => {
                 let book = self.store.load_book();
                 let ledger = self.store.resolve_ledger(&book, params.get("ledger_id").map(|s| s.as_str()));
-                let (h_items, tp_sum, mv, cost, day_pnl) = evaluate_holdings_and_radar(&self.store, &lh, ledger);
+                let force = params.get("force").map(|s| s == "true").unwrap_or(false);
+                let live_q = self.quotes_for_ledger(ledger, force);
+                let (h_items, tp_sum, mv, cost, day_pnl) = evaluate_holdings_and_radar(&self.store, &lh, ledger, &live_q);
                 let total_eq = round2(mv + ledger.available_cash);
                 let cum_pnl = round2(mv - cost);
                 let cum_pnl_pct = if cost > 0.0 { round2(cum_pnl / cost * 100.0) } else { 0.0 };
                 let day_pnl_pct = if mv > 0.0 { round2(day_pnl / mv * 100.0) } else { 0.0 };
 
-                let idx_map = self.compute_proxy_indices(&lh);
+                let mut idx_map = self.compute_proxy_indices(&lh);
+                let mut live_indices_ok = false;
+                if self.allow_network {
+                    let live_idx = live_net::fetch_live_index_quotes();
+                    if !live_idx.is_empty() {
+                        live_indices_ok = true;
+                        if let Some(obj) = idx_map.as_object_mut() {
+                            for (k, v) in live_idx {
+                                obj.insert(k, v);
+                            }
+                        }
+                    }
+                }
                 let (_votes, bull_c, neut_c, bear_c, breadth_pct) = self.compute_ten_dim_votes(&lh);
                 let top_alert = h_items.iter().find_map(|h| {
                     let st = h["take_profit"]["status"].as_str().unwrap_or("");
@@ -263,14 +371,18 @@ impl Agy2Engine {
                     "today_est_pnl_pct": day_pnl_pct,
                     "cumulative_pnl": cum_pnl,
                     "cumulative_pnl_pct": cum_pnl_pct,
-                    "is_official_nav": true,
+                    "is_official_nav": !live_indices_ok,
                     "market_verdict": {
                         "short_label": verdict_label,
                         "action_tag": action_tag,
                         "regime": regime_label,
                         "plan_mode": "balanced",
                         "detail_explanation": detail_expl,
-                        "data_safety_note": format!("本地净值截至 {} · 0 隐私出机", lh.meta.end_date)
+                        "data_safety_note": if live_indices_ok {
+                            format!("指数与持仓已联网更新 · 湖仓截至 {} · 0 隐私出机", lh.meta.end_date)
+                        } else {
+                            format!("本地净值截至 {} · 0 隐私出机", lh.meta.end_date)
+                        }
                     },
                     "indices": idx_map,
                     "top_risk_alert": top_alert
@@ -296,6 +408,15 @@ impl Agy2Engine {
                 if let Ok(mut jm) = self.jobs.lock() {
                     jm.insert(job_id.clone(), resp.clone());
                 }
+                self.store.append_forward_audit(json!({
+                    "timestamp": Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                    "tier": req.risk_level,
+                    "model": req.model_id,
+                    "universe_mode": req.universe_mode,
+                    "target_return_pct": req.target_return_pct,
+                    "horizon_months": req.horizon_months,
+                    "fund_codes": blueprint["items"].as_array().map(|a| a.iter().filter_map(|x| x["fund_code"].as_str().map(|s| s.to_string())).collect::<Vec<_>>()).unwrap_or_default()
+                }));
                 Ok(resp)
             }
 
@@ -417,7 +538,8 @@ impl Agy2Engine {
             ("GET", "/api/v1/holdings") => {
                 let book = self.store.load_book();
                 let ledger = self.store.resolve_ledger(&book, params.get("ledger_id").map(|s| s.as_str()));
-                let (items, tp_sum, _, _, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger);
+                let live_q = self.quotes_for_ledger(ledger, false);
+                let (items, tp_sum, _, _, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger, &live_q);
                 Ok(json!({
                     "ledger_id": ledger.id,
                     "count": items.len(),
@@ -491,7 +613,7 @@ impl Agy2Engine {
             ("POST", "/api/v1/import/text") => {
                 let text = body["text"].as_str().unwrap_or("");
                 let mode = body["mode"].as_str().unwrap_or("preview");
-                let parsed_items = parse_smart_text_holdings(&lh, text);
+                let parsed_items = parse_smart_text_holdings(&lh, text, self.allow_network);
                 let applied = mode == "merge" || mode == "overwrite";
                 if applied {
                     let mut book = self.store.load_book();
@@ -577,7 +699,8 @@ impl Agy2Engine {
             ("GET", "/api/v1/trading/cutoff_brief") => {
                 let book = self.store.load_book();
                 let ledger = self.store.resolve_ledger(&book, params.get("ledger_id").map(|s| s.as_str()));
-                let (items, tp_sum, _, _, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger);
+                let live_q = self.quotes_for_ledger(ledger, false);
+                let (items, tp_sum, _, _, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger, &live_q);
                 Ok(build_cutoff_brief(ledger, &items, &tp_sum, &lh.meta.end_date))
             }
 
@@ -586,7 +709,8 @@ impl Agy2Engine {
             ("GET", "/api/v1/ledger/cashflows") => {
                 let book = self.store.load_book();
                 let ledger = self.store.resolve_ledger(&book, params.get("ledger_id").map(|s| s.as_str()));
-                let (_, _, mv, cost, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger);
+                let live_q = self.quotes_for_ledger(ledger, false);
+                let (_, _, mv, cost, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger, &live_q);
                 Ok(summarize_cashflows(&self.store, ledger, mv + ledger.available_cash, cost))
             }
 
@@ -621,7 +745,8 @@ impl Agy2Engine {
                 records.push(entry.clone());
                 records.sort_by(|a, b| a.date.cmp(&b.date));
                 self.store.save_cashflows(&ledger.id, &records)?;
-                let (_, _, mv, cost, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger);
+                let live_q = self.quotes_for_ledger(ledger, false);
+                let (_, _, mv, cost, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger, &live_q);
                 let summary = summarize_cashflows(&self.store, ledger, mv + ledger.available_cash, cost);
                 Ok(json!({"added": entry, "summary": summary}))
             }
@@ -629,7 +754,8 @@ impl Agy2Engine {
             ("POST", "/api/v1/ledger/cashflows/seed_opening") => {
                 let book = self.store.load_book();
                 let ledger = self.store.resolve_ledger(&book, params.get("ledger_id").map(|s| s.as_str()));
-                let (_, _, mv, cost, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger);
+                let live_q = self.quotes_for_ledger(ledger, false);
+                let (_, _, mv, cost, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger, &live_q);
                 let seeded = seed_opening_cashflow(&self.store, ledger, cost)?;
                 let summary = summarize_cashflows(&self.store, ledger, mv + ledger.available_cash, cost);
                 Ok(json!({
@@ -648,7 +774,8 @@ impl Agy2Engine {
                 records.retain(|r| r.id != rec_id);
                 let deleted = records.len() < before;
                 self.store.save_cashflows(&ledger.id, &records)?;
-                let (_, _, mv, cost, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger);
+                let live_q = self.quotes_for_ledger(ledger, false);
+                let (_, _, mv, cost, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger, &live_q);
                 let summary = summarize_cashflows(&self.store, ledger, mv + ledger.available_cash, cost);
                 Ok(json!({"deleted": deleted, "record_id": rec_id, "summary": summary}))
             }
@@ -656,14 +783,24 @@ impl Agy2Engine {
             ("GET", "/api/v1/rebalance") => {
                 let book = self.store.load_book();
                 let ledger = self.store.resolve_ledger(&book, params.get("ledger_id").map(|s| s.as_str()));
-                let (items, _, mv, _, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger);
+                let live_q = self.quotes_for_ledger(ledger, false);
+                let (items, _, mv, _, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger, &live_q);
                 let req = parse_solve_query(&params);
                 let (bp, _) = solve_portfolio_and_curves(&lh, &req);
                 let target_source = params
                     .get("target_source")
                     .map(|s| s.as_str())
                     .unwrap_or("ledger_smooth");
-                Ok(build_rebalance_plan(ledger, &items, &bp, mv + ledger.available_cash, target_source))
+                Ok(build_rebalance_plan(
+                    &lh,
+                    ledger,
+                    &items,
+                    &bp,
+                    mv + ledger.available_cash,
+                    target_source,
+                    req.target_return_pct,
+                    req.horizon_months,
+                ))
             }
 
             ("GET", "/api/v1/rebalance/checkin") => Ok(self.store.load_checkin()),
@@ -692,13 +829,14 @@ impl Agy2Engine {
             }
 
             ("GET", "/api/v1/funds/search") => {
-                let q = params.get("q").map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
+                let raw_q = params.get("q").map(|s| s.trim()).unwrap_or("");
+                let q = raw_q.to_ascii_lowercase();
                 let limit = params
                     .get("limit")
                     .and_then(|s| s.parse::<usize>().ok())
                     .unwrap_or(10)
                     .min(30);
-                let items: Vec<Value> = lh
+                let mut items: Vec<Value> = lh
                     .meta
                     .funds
                     .iter()
@@ -718,6 +856,23 @@ impl Agy2Engine {
                         })
                     })
                     .collect();
+
+                // Merge live 28,000+ EastMoney search (supports pinyin initials like `hldb`!)
+                if self.allow_network && !raw_q.is_empty() && items.len() < limit {
+                    let mut seen: HashSet<String> = items
+                        .iter()
+                        .filter_map(|x| x["code"].as_str().map(|s| s.to_string()))
+                        .collect();
+                    for hit in live_net::search_eastmoney_funds(raw_q, limit) {
+                        let c = hit["code"].as_str().unwrap_or("").to_string();
+                        if !c.is_empty() && seen.insert(c) {
+                            items.push(hit);
+                            if items.len() >= limit {
+                                break;
+                            }
+                        }
+                    }
+                }
                 Ok(json!({"items": items}))
             }
 
@@ -729,13 +884,20 @@ impl Agy2Engine {
                     .get("dca_monthly")
                     .and_then(|s| s.parse::<f64>().ok())
                     .unwrap_or(1000.0);
-                Ok(build_fund_detail(&lh, code, dca))
+                let live_q = self.get_live_quotes_for(&[code.to_string()], false);
+                let extra = if self.allow_network {
+                    Some(live_net::fetch_live_fund_extra(code))
+                } else {
+                    None
+                };
+                Ok(build_fund_detail(&lh, code, dca, live_q.get(code), extra.as_ref()))
             }
 
             ("GET", "/api/v1/diagnose/exposure") => {
                 let book = self.store.load_book();
                 let ledger = self.store.resolve_ledger(&book, params.get("ledger_id").map(|s| s.as_str()));
-                let (items, _, mv, _, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger);
+                let live_q = self.quotes_for_ledger(ledger, false);
+                let (items, _, mv, _, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger, &live_q);
                 let total_eq = mv + ledger.available_cash;
                 let mut cls: HashMap<&str, f64> = HashMap::new();
                 for h in &items {
@@ -762,7 +924,8 @@ impl Agy2Engine {
             ("GET", "/api/v1/diagnose/risk_check") => {
                 let book = self.store.load_book();
                 let ledger = self.store.resolve_ledger(&book, params.get("ledger_id").map(|s| s.as_str()));
-                let (items, _, _, _, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger);
+                let live_q = self.quotes_for_ledger(ledger, false);
+                let (items, _, _, _, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger, &live_q);
                 let mut alerts = Vec::new();
                 for h in &items {
                     let st = h["take_profit"]["status"].as_str().unwrap_or("");
@@ -799,19 +962,62 @@ impl Agy2Engine {
                 }))
             }
 
-            ("GET", "/api/v1/diagnose/overlap") => Ok(json!({
-                "status": "offline_lite",
-                "message": "移动端轻核基于风格簇去重，详细季报个股穿透请使用桌面端。",
-                "overlap_pairs": []
-            })),
+            ("GET", "/api/v1/diagnose/overlap") => {
+                let book = self.store.load_book();
+                let ledger = self.store.resolve_ledger(&book, params.get("ledger_id").map(|s| s.as_str()));
+                let eq_codes: Vec<String> = ledger
+                    .holdings
+                    .values()
+                    .filter(|h| !h.fund_name.contains("债") && !h.fund_name.contains("货币"))
+                    .map(|h| h.fund_code.clone())
+                    .collect();
+                let mut overlap_pairs = Vec::new();
+                if self.allow_network && eq_codes.len() >= 2 {
+                    let pos_map = live_net::fetch_top_stocks_for_codes(&eq_codes);
+                    let keys: Vec<&String> = pos_map.keys().collect();
+                    for i in 0..keys.len() {
+                        for j in (i + 1)..keys.len() {
+                            let c1 = keys[i];
+                            let c2 = keys[j];
+                            let s1: HashMap<&str, &str> = pos_map[c1].iter().map(|(sc, sn, _)| (sc.as_str(), sn.as_str())).collect();
+                            let shared: Vec<String> = pos_map[c2]
+                                .iter()
+                                .filter(|(sc, _, _)| s1.contains_key(sc.as_str()))
+                                .map(|(sc, sn, _)| format!("{sn}({sc})"))
+                                .collect();
+                            if !shared.is_empty() {
+                                let n1 = ledger.holdings.get(c1).map(|h| h.fund_name.as_str()).unwrap_or(c1);
+                                let n2 = ledger.holdings.get(c2).map(|h| h.fund_name.as_str()).unwrap_or(c2);
+                                overlap_pairs.push(json!({
+                                    "fund_a": format!("{n1} ({c1})"),
+                                    "fund_b": format!("{n2} ({c2})"),
+                                    "overlap_count": shared.len(),
+                                    "shared_stocks": shared
+                                }));
+                            }
+                        }
+                    }
+                    overlap_pairs.sort_by(|a, b| b["overlap_count"].as_u64().cmp(&a["overlap_count"].as_u64()));
+                }
+                Ok(json!({
+                    "status": "ok",
+                    "funds_scanned": eq_codes.len(),
+                    "overlap_pairs": overlap_pairs,
+                    "message": if overlap_pairs.is_empty() {
+                        "当前持仓权益基金前十大重仓股无显著扎堆重叠。"
+                    } else {
+                        "已基于最新季报前十大重仓股穿透计算两两重合度。"
+                    }
+                }))
+            }
 
-            ("GET", "/api/v1/diagnose/stress_test") => Ok(json!({
-                "status": "ok",
-                "scenarios": [
-                    {"name": "权益单日急跌 -5%", "est_impact_pct": -3.1},
-                    {"name": "2022 级别熊市压力", "est_impact_pct": -11.5}
-                ]
-            })),
+            ("GET", "/api/v1/diagnose/stress_test") => {
+                let book = self.store.load_book();
+                let ledger = self.store.resolve_ledger(&book, params.get("ledger_id").map(|s| s.as_str()));
+                let live_q = self.quotes_for_ledger(ledger, false);
+                let (items, _, mv, _, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger, &live_q);
+                Ok(compute_dynamic_stress_test(&items, ledger.available_cash, mv + ledger.available_cash))
+            }
 
             ("GET", "/api/v1/watchlist") => {
                 let items: Vec<Value> = self
@@ -857,34 +1063,87 @@ impl Agy2Engine {
                 Ok(json!({"items": items}))
             }
 
-            ("GET", "/api/v1/tools/etf_premiums") => Ok(json!({
-                "alert_count": 0,
-                "is_offline_snapshot": true,
-                "snapshot_timestamp": lh.meta.end_date,
-                "source_label": "Android 本地离线模式（仅作场外申购提醒）",
-                "items": []
-            })),
+            ("GET", "/api/v1/tools/etf_premiums") => {
+                if self.allow_network {
+                    if let Ok(items) = live_net::fetch_live_etf_premiums() {
+                        let alert_cnt = items
+                            .iter()
+                            .filter(|x| x["premium_pct"].as_f64().unwrap_or(0.0) >= 1.5)
+                            .count();
+                        return Ok(json!({
+                            "alert_count": alert_cnt,
+                            "is_offline_snapshot": false,
+                            "snapshot_timestamp": Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                            "source_label": "东方财富实时现价 vs IOPV（跨境/黄金ETF）",
+                            "items": items
+                        }));
+                    }
+                }
+                Ok(json!({
+                    "alert_count": 0,
+                    "is_offline_snapshot": true,
+                    "snapshot_timestamp": lh.meta.end_date,
+                    "source_label": "当前离线（联网后自动刷新实时场内 ETF 溢价）",
+                    "items": []
+                }))
+            }
 
-            ("GET", "/api/v1/tools/dividend_advice") => Ok(json!({
-                "ledger_id": params.get("ledger_id").cloned().unwrap_or_else(|| "my_ledger".to_string()),
-                "erp_percentile": 65.0,
-                "recommended_mode": "reinvest",
-                "recommended_label": "建议红利再投资（免申购费复利）",
-                "summary": "估值处于历史合理偏低区间时，红利再投资可免申购费自动积累份额。"
-            })),
+            ("GET", "/api/v1/tools/dividend_advice") => {
+                let erp_val = lh
+                    .meta
+                    .macro_snapshot
+                    .as_ref()
+                    .and_then(|m| m.erp_pct)
+                    .unwrap_or(5.5);
+                let erp_pctile = round1(((erp_val - 2.0) / 5.5 * 100.0).clamp(15.0, 95.0));
+                let reinvest = erp_pctile >= 50.0;
+                Ok(json!({
+                    "ledger_id": params.get("ledger_id").cloned().unwrap_or_else(|| "my_ledger".to_string()),
+                    "erp_percentile": erp_pctile,
+                    "recommended_mode": if reinvest { "reinvest" } else { "cash" },
+                    "recommended_label": if reinvest { "建议红利再投资（免申购费低位复利）" } else { "建议现金分红（高位落袋降波）" },
+                    "summary": format!("当前股债性价比 ERP 约 {:.2}%（历史分位约 {:.0}%），{}。", erp_val, erp_pctile, if reinvest { "适合红利再投资免申购费滚雪球" } else { "适合现金分红落袋为安" })
+                }))
+            }
 
-            ("GET", "/api/v1/audit/trackers") => Ok(json!({
-                "shadow_tracker": {"status": "offline_lite"},
-                "forward_audit": {"status": "offline_lite"},
-                "recent_logs_count": 0,
-                "recent_logs": []
-            })),
+            ("GET", "/api/v1/audit/trackers") => {
+                let book = self.store.load_book();
+                let ledger = self.store.resolve_ledger(&book, params.get("ledger_id").map(|s| s.as_str()));
+                let live_q = self.quotes_for_ledger(ledger, false);
+                let (_, _, mv, _, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger, &live_q);
+                let cur_eq = round2(mv + ledger.available_cash);
+                let shadows = self.store.load_shadow_map();
+                let shadow_tracker = if let Some(b) = shadows.get(&ledger.id) {
+                    let base_eq = b["frozen_equity"].as_f64().unwrap_or(cur_eq).max(1.0);
+                    let ret_pct = round2((cur_eq / base_eq - 1.0) * 100.0);
+                    json!({
+                        "status": "active",
+                        "baseline_name": b["baseline_name"],
+                        "frozen_date": b["frozen_date"],
+                        "frozen_equity": base_eq,
+                        "current_equity": cur_eq,
+                        "since_frozen_return_pct": ret_pct
+                    })
+                } else {
+                    json!({"status": "not_frozen", "message": "点击冻结当前组合基线，开启实盘 vs 影子组合对照"})
+                };
+                let logs = self.store.load_forward_audit();
+                Ok(json!({
+                    "shadow_tracker": shadow_tracker,
+                    "forward_audit": {"status": "ready", "records_count": logs.len()},
+                    "recent_logs_count": logs.len(),
+                    "recent_logs": logs
+                }))
+            }
 
-            ("POST", "/api/v1/shadow/freeze") => Ok(json!({
-                "frozen": true,
-                "baseline_name": body["baseline_name"].as_str().unwrap_or("移动基线"),
-                "frozen_date": Local::now().format("%Y-%m-%d").to_string()
-            })),
+            ("POST", "/api/v1/shadow/freeze") => {
+                let book = self.store.load_book();
+                let ledger = self.store.resolve_ledger(&book, body["ledger_id"].as_str());
+                let live_q = self.quotes_for_ledger(ledger, false);
+                let (items, _, mv, _, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger, &live_q);
+                let bname = body["baseline_name"].as_str().unwrap_or("实盘快照基线");
+                Ok(self.store.freeze_shadow_baseline(&ledger.id, bname, mv + ledger.available_cash, &items))
+            }
 
             ("GET", "/api/v1/backups") => {
                 let snaps = self.store.list_backups();

@@ -19,6 +19,7 @@ def test_phase4_android_rust_core_scaffold_and_dual_transport():
         core_dir / "Cargo.toml",
         core_dir / "src" / "lib.rs",
         core_dir / "src" / "compact_bundle.rs",
+        core_dir / "src" / "live_net.rs",
         core_dir / "src" / "quant_engine.rs",
         core_dir / "src" / "ledger_store.rs",
         core_dir / "src" / "router.rs",

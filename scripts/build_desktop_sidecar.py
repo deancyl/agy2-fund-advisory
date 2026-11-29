@@ -81,6 +81,12 @@ def _build_pyinstaller_sidecar(dst_sidecar: Path) -> None:
         "multipart",
         "pypinyin",
     ] + local_hidden
+    import importlib.util
+
+    has_rapidocr = importlib.util.find_spec("rapidocr_onnxruntime") is not None
+    if has_rapidocr:
+        hidden_imports.extend(["rapidocr_onnxruntime", "onnxruntime", "cv2"])
+
     exclude_modules = [
         "streamlit",
         "tkinter",
@@ -92,9 +98,6 @@ def _build_pyinstaller_sidecar(dst_sidecar: Path) -> None:
         "notebook",
         "torch",
         "tensorflow",
-        "cv2",
-        "onnxruntime",
-        "rapidocr_onnxruntime",
         "shapely",
         "playwright",
         "selenium",
@@ -126,6 +129,8 @@ def _build_pyinstaller_sidecar(dst_sidecar: Path) -> None:
         "--specpath",
         str(work_dir),
     ]
+    if has_rapidocr:
+        cmd.extend(["--collect-all", "rapidocr_onnxruntime", "--collect-binaries", "onnxruntime"])
     for hi in hidden_imports:
         cmd.extend(["--hidden-import", hi])
     for ex in exclude_modules:
