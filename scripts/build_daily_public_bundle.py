@@ -230,6 +230,22 @@ def build_daily_public_bundle(output_dir: Path, skip_network: bool = False) -> D
         network_report["trading_rules"] = _refresh_trading_rules_preserving_fees(data_dir)
         network_report["reclassify"] = reclassify_and_clean_existing_lakehouse()
         network_report["lakehouse_sync"] = incremental_daily_sync(cooldown_minutes=0)
+        try:
+            from data_loader import DataLoader
+
+            dl = DataLoader()
+            aligned_df = dl.sync_latest_market_data()
+            aligned_latest = ""
+            if aligned_df is not None and not aligned_df.empty and "date" in aligned_df.columns:
+                aligned_latest = str(pd.to_datetime(aligned_df["date"]).max())[:10]
+            network_report["aligned_matrix"] = {
+                "status": "ok",
+                "rows": int(len(aligned_df)) if aligned_df is not None else 0,
+                "latest_date": aligned_latest,
+            }
+        except Exception as exc:
+            print(f"[WARN] Aligned total-return matrix refresh skipped (kept existing): {exc}", file=sys.stderr)
+            network_report["aligned_matrix"] = {"status": "error_kept_existing", "error": str(exc)}
 
     # 校验白名单 6 个纯公开文件全部就绪
     missing: List[str] = []

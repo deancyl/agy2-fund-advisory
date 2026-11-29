@@ -167,3 +167,11 @@ def spot_hist_sge(symbol: str = "Au99.99", ak_module: Any = None) -> pd.DataFram
     ak = _get_ak(ak_module)
     fn = _resolve_callable(ak, ("spot_hist_sge",))
     return fn(symbol=symbol)
+
+
+def fund_purchase_em(ak_module: Any = None) -> pd.DataFrame:
+    """获取全市场开放式公募基金申购/赎回状态及单日限额表（兼容 AkShare 1.14~1.20+）。"""
+    with _AKSHARE_V8_LOCK:
+        ak = _get_ak(ak_module)
+        fn = _resolve_callable(ak, ("fund_purchase_em",))
+        return fn()

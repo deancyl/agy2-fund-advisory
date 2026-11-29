@@ -200,7 +200,7 @@ def sync_public_bundle_with_fallback(
             bundle_name = str(manifest.get("bundle_file") or DEFAULT_BUNDLE_FILENAME)
             bundle_url = f"{base_url}/{bundle_name}"
             expected_sha = str(manifest.get("sha256") or "").strip()
-            bundle_bytes = http_get(bundle_url, max(eff_timeout, 5.0))
+            bundle_bytes = http_get(bundle_url, max(eff_timeout, 20.0))
 
             with tempfile.TemporaryDirectory(prefix="agy2_bundle_") as td:
                 tmp_tar = Path(td) / bundle_name
@@ -211,14 +211,22 @@ def sync_public_bundle_with_fallback(
                     expected_sha256=expected_sha or None,
                 )
 
+            try:
+                import market_lakehouse
+                with market_lakehouse._LAKEHOUSE_MEM_LOCK:
+                    market_lakehouse._LAKEHOUSE_MEM_CACHE["mtime"] = 0.0
+            except Exception:
+                pass
+
             return {
                 "status": "updated",
                 "sync_channel": "remote_bundle",
                 "source": base_url,
                 "latest_date": remote_date or _read_local_latest_date(target_dir),
                 "updated_dates": 1,
+                "requests_used": 2,
                 "files_updated": ext["files_updated"],
-                "message": f"已通过公共数据包快速同步至 {remote_date or '最新截面'}",
+                "message": f"已通过 GitHub 公共数据包同步至 {remote_date or '最新截面'}",
             }
         except Exception as exc:
             errors.append(f"{base_url}: {type(exc).__name__}({exc})")
@@ -231,6 +239,15 @@ def sync_public_bundle_with_fallback(
         from market_lakehouse import incremental_daily_sync
         fb_res = dict(incremental_daily_sync(cooldown_minutes=max(0, min(1440, int(cooldown_minutes)))) or {})
 
+    appended = int(fb_res.get("updated_dates", fb_res.get("appended_days", 0)) or 0)
+    fb_res["updated_dates"] = appended
+    if "requests_used" not in fb_res and "requests_sent" in fb_res:
+        fb_res["requests_used"] = int(fb_res.get("requests_sent") or 0)
+    if not fb_res.get("latest_date"):
+        lk = fb_res.get("lakehouse") if isinstance(fb_res.get("lakehouse"), dict) else {}
+        fb_res["latest_date"] = str(lk.get("latest_date") or _read_local_latest_date(target_dir))
+    if fb_res.get("status") == "ok":
+        fb_res["status"] = "updated" if appended > 0 else "up_to_date"
     fb_res["sync_channel"] = "direct_eastmoney_fallback"
     fb_res["remote_errors"] = errors
     return fb_res

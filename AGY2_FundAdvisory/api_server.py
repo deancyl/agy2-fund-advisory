@@ -2190,7 +2190,7 @@ class QuantSolveRequest(BaseModel):
 
 class LakehouseSyncRequest(BaseModel):
     cooldown_minutes: int = 30
-    prefer_bundle: bool = False
+    prefer_bundle: bool = True
 
 
 def _build_blueprint_payload(
@@ -2707,12 +2707,22 @@ def api_v1_lakehouse_sync_daily(req: Optional[LakehouseSyncRequest] = None) -> D
     from market_lakehouse import incremental_daily_sync
 
     cd = int(req.cooldown_minutes) if req is not None else 30
-    if req is not None and bool(getattr(req, "prefer_bundle", False)):
+    prefer_bundle = True if req is None else bool(getattr(req, "prefer_bundle", True))
+    if prefer_bundle:
         from remote_bundle_sync import sync_public_bundle_with_fallback
         res = sync_public_bundle_with_fallback(cooldown_minutes=max(0, min(1440, cd)))
     else:
         res = incremental_daily_sync(cooldown_minutes=max(0, min(1440, cd)))
-    if res.get("updated_dates", 0) > 0:
+        appended = int(res.get("updated_dates", res.get("appended_days", 0)) or 0)
+        res["updated_dates"] = appended
+        if "requests_used" not in res and "requests_sent" in res:
+            res["requests_used"] = int(res.get("requests_sent") or 0)
+        if not res.get("latest_date") and isinstance(res.get("lakehouse"), dict):
+            res["latest_date"] = res["lakehouse"].get("latest_date")
+        if res.get("status") == "ok":
+            res["status"] = "updated" if appended > 0 else "up_to_date"
+        res.setdefault("sync_channel", "direct_eastmoney")
+    if int(res.get("updated_dates", res.get("appended_days", 0)) or 0) > 0:
         clear_goal_solver_cache()
         with _BACKTEST_CURVES_LOCK:
             _BACKTEST_CURVES_CACHE.clear()

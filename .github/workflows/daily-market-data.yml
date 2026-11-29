@@ -32,6 +32,31 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pytest
 
+      - name: Seed rolling state from previous data-latest release (prevent trading-day gaps)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view data-latest >/dev/null 2>&1; then
+            mkdir -p /tmp/prev_bundle
+            if gh release download data-latest -p agy2-market-bundle-latest.tar.gz -p manifest.json -D /tmp/prev_bundle --clobber; then
+              python -c "
+          import json, sys
+          from pathlib import Path
+          sys.path.insert(0, 'AGY2_FundAdvisory')
+          import remote_bundle_sync
+          m = json.loads(Path('/tmp/prev_bundle/manifest.json').read_text(encoding='utf-8'))
+          res = remote_bundle_sync.extract_public_bundle_atomic(
+              Path('/tmp/prev_bundle/agy2-market-bundle-latest.tar.gz'),
+              Path('data'),
+              expected_sha256=m.get('sha256'),
+          )
+          print('[OK] Seeded rolling base from data-latest:', m.get('latest_trade_date'), res)
+          "
+            fi
+          else
+            echo "[INFO] No prior data-latest release found; starting from repository seed."
+          fi
+
       - name: Refresh public market lakehouse & build public/mobile bundles
         run: |
           python scripts/build_daily_public_bundle.py --output-dir dist_bundle

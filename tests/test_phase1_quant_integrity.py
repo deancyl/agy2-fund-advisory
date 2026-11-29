@@ -450,4 +450,11 @@ def test_remote_bundle_sync_proxy_free_fallback_and_atomic_extract(tmp_path):
     with pytest.raises(ValueError):
         remote_bundle_sync.extract_public_bundle_atomic(evil_tar, tmp_path / "out_data")
 
+    # 3. Verify akshare_compat exposes fund_purchase_em and API defaults to prefer_bundle=True
+    import akshare_compat
+    import api_server
+
+    assert hasattr(akshare_compat, "fund_purchase_em") and callable(akshare_compat.fund_purchase_em)
+    assert api_server.LakehouseSyncRequest().prefer_bundle is True
+
 

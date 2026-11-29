@@ -538,12 +538,17 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     try {
       const res = await api.syncLakehouseDaily(30);
       if (!mountedRef.current) return;
-      if (res.status === 'cooldown_skipped') {
+      if (res.status === 'cooldown' || res.status === 'cooldown_skipped') {
         pushToast(res.message || '冷却期内无需重复同步', 'default');
       } else if (res.status === 'up_to_date') {
-        pushToast(`本地湖仓已是最新交易日（${res.latest_date || lakehouse?.latest_date || ''}）`, 'success');
+        const ch = res.sync_channel === 'remote_bundle_manifest' ? 'GitHub 云端包' : '本地湖仓';
+        pushToast(`${ch}已是最新交易日（${res.latest_date || lakehouse?.latest_date || ''}）`, 'success');
       } else if (res.status === 'updated') {
-        pushToast(`安全日更完成：追加至 ${res.latest_date || ''}（仅 ${res.requests_used || 6} 次批量请求）`, 'success');
+        const ch =
+          res.sync_channel === 'remote_bundle'
+            ? 'GitHub 云端包 data-latest'
+            : `本机直连东财（${res.requests_used || 6} 次批量请求）`;
+        pushToast(`同步完成：更新至 ${res.latest_date || ''} · 来源：${ch}`, 'success');
         const st = await api.getLakehouseStatus();
         if (mountedRef.current) setLakehouse(st);
       } else {

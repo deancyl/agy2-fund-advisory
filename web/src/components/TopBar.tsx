@@ -200,7 +200,7 @@ export function TopBar() {
               type="button"
               onClick={() => void syncLakehouseDaily()}
               disabled={syncingDaily}
-              title="仅用 6~8 次批量请求安全追加最新盘后官方复权净值（30 分钟冷却防封禁）"
+              title="优先同步 GitHub Actions 每日校验数据包 (data-latest)，不可达时自动无感回退至本机东财增量日更"
               className="px-2 py-0.5 rounded bg-slate-100 hover:bg-blue-50 hover:text-blue-700 border border-slate-200 text-[10px] font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-2.5 h-2.5 ${syncingDaily ? 'animate-spin text-blue-600' : ''}`} />

@@ -1015,16 +1015,18 @@ export const api = {
   pollQuantSolve: (jobId: string) =>
     requestJson<QuantSolveJobResponse>(`/api/v1/quant/solve/${encodeURIComponent(jobId)}`),
   getLakehouseStatus: () => requestJson<LakehouseStatus>('/api/v1/lakehouse/status'),
-  syncLakehouseDaily: (cooldownMinutes = 30) =>
+  syncLakehouseDaily: (cooldownMinutes = 30, preferBundle = true) =>
     requestJson<{
       status: string;
+      sync_channel?: string;
+      source?: string;
       updated_dates?: number;
       latest_date?: string;
       message?: string;
       requests_used?: number;
     }>('/api/v1/lakehouse/sync_daily', {
       method: 'POST',
-      body: JSON.stringify({ cooldown_minutes: cooldownMinutes }),
+      body: JSON.stringify({ cooldown_minutes: cooldownMinutes, prefer_bundle: preferBundle }),
     }),
   getBacktestSummary: (ledgerId?: string) =>
     requestJson<BacktestSummaryResponse>(`/api/v1/backtest/summary${ledgerId ? `?ledger_id=${encodeURIComponent(ledgerId)}` : ''}`),
