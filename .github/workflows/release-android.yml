@@ -1,0 +1,201 @@
+name: Build Android Multi-ABI APKs (Tauri 2 + Rust Core)
+
+on:
+  workflow_dispatch:
+    inputs:
+      attach_release_tag:
+        description: 'Optional existing GitHub Release tag to attach Android APKs (e.g. v2.5.0)'
+        required: false
+        default: ''
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  TZ: Asia/Shanghai
+  PYTHONUTF8: '1'
+
+jobs:
+  build-android-apks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11 (for compact float32 bundle staging)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Rust stable with all 4 official Android NDK targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            mobile/agy2-core -> target
+            mobile/src-tauri -> target
+
+      - name: Configure Android SDK & NDK environment
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          NDK_ROOT=$(ls -d "$SDK_ROOT/ndk/"* 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$NDK_ROOT" ]; then
+            echo "Installing Android NDK via sdkmanager..."
+            yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018"
+            NDK_ROOT="$SDK_ROOT/ndk/27.2.12479018"
+          fi
+          BUILD_TOOLS=$(ls -d "$SDK_ROOT/build-tools/"* 2>/dev/null | sort -V | tail -n 1)
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$NDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK_ROOT" >> "$GITHUB_ENV"
+          echo "$BUILD_TOOLS" >> "$GITHUB_PATH"
+          echo "Detected ANDROID_HOME=$SDK_ROOT"
+          echo "Detected NDK_HOME=$NDK_ROOT"
+          echo "Detected BUILD_TOOLS=$BUILD_TOOLS"
+
+      - name: Stage pure-public compact float32 fund bundle (0 personal data)
+        run: |
+          pip install numpy pandas pyarrow
+          mkdir -p mobile/src-tauri/resources
+          python scripts/build_daily_public_bundle.py --skip-network --output-dir mobile/src-tauri/resources
+          rm -f mobile/src-tauri/resources/agy2-market-bundle-latest.tar.gz mobile/src-tauri/resources/manifest.json
+          ls -lh mobile/src-tauri/resources/agy2-mobile-compact-v1.tar.gz
+
+      - name: Run pure-Rust agy2-core quantitative unit tests (including real 269-fund bundle)
+        working-directory: mobile/agy2-core
+        run: cargo test -- --nocapture
+
+      - name: Build React 19 Android-First Frontend
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Initialize Tauri 2 Android Gradle project
+        working-directory: mobile
+        run: |
+          npx -y "@tauri-apps/cli@^2" android init --ci --skip-targets-install
+
+      - name: Build Universal APK (bundles arm64-v8a + armeabi-v7a + x86_64 + x86)
+        working-directory: mobile
+        run: |
+          npx -y "@tauri-apps/cli@^2" android build --apk --target aarch64 --target armv7 --target x86_64 --target i686
+
+      - name: Build Split-per-ABI APKs (arm64-v8a, armeabi-v7a, x86_64, x86)
+        working-directory: mobile
+        run: |
+          npx -y "@tauri-apps/cli@^2" android build --apk --split-per-abi --target aarch64 --target armv7 --target x86_64 --target i686
+
+      - name: Zipalign, Sign (v2/v3) & Package All 5 Android APKs
+        id: pack
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          VER=$(python -c "import json; print(json.load(open('mobile/src-tauri/tauri.conf.json'))['version'])")
+          OUT_DIR="$PWD/dist-android"
+          mkdir -p "$OUT_DIR"
+
+          KS_PATH="/tmp/agy2-release.keystore"
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KS_PATH"
+            KS_PASS="${ANDROID_KEYSTORE_PASSWORD}"
+            KEY_ALIAS="${ANDROID_KEY_ALIAS}"
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-$KS_PASS}"
+          else
+            echo "No release keystore secret configured; generating deterministic self-signed APK signing key..."
+            KS_PASS="agy2fundadvisory"
+            KEY_ALIAS="agy2release"
+            KEY_PASS="agy2fundadvisory"
+            keytool -genkeypair -v -keystore "$KS_PATH" -alias "$KEY_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+              -dname "CN=AGY2-FundAdvisory, OU=OpenSource, O=AGY2, L=Shanghai, ST=Shanghai, C=CN"
+          fi
+
+          APK_ROOT="mobile/src-tauri/gen/android/app/build/outputs/apk"
+          echo "=== Discovered raw APKs ==="
+          find "$APK_ROOT" -name "*.apk" -ls
+
+          sign_apk() {
+            local src="$1"
+            local abi_tag="$2"
+            local aligned="/tmp/aligned_${abi_tag}.apk"
+            local final_apk="$OUT_DIR/AGY2-FundAdvisory_${VER}_android-${abi_tag}.apk"
+            zipalign -f -p 4 "$src" "$aligned"
+            apksigner sign --ks "$KS_PATH" --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass "pass:$KS_PASS" --key-pass "pass:$KEY_PASS" \
+              --out "$final_apk" "$aligned"
+            apksigner verify --verbose "$final_apk" | head -n 5
+          }
+
+          declare -A ABI_MAP=(
+            ["universal"]="universal"
+            ["arm64"]="arm64-v8a"
+            ["arm"]="armeabi-v7a"
+            ["x86_64"]="x86_64"
+            ["x86"]="x86"
+          )
+
+          BUILT_COUNT=0
+          for flavor in universal arm64 arm x86_64 x86; do
+            RAW_APK=$(find "$APK_ROOT/$flavor/release" -maxdepth 1 -name "*.apk" 2>/dev/null | head -n 1 || true)
+            if [ -n "$RAW_APK" ]; then
+              sign_apk "$RAW_APK" "${ABI_MAP[$flavor]}"
+              BUILT_COUNT=$((BUILT_COUNT + 1))
+            else
+              echo "::error::Expected APK for flavor '$flavor' not found under $APK_ROOT/$flavor/release"
+              exit 1
+            fi
+          done
+
+          echo "Built & signed $BUILT_COUNT APKs!"
+          (cd "$OUT_DIR" && sha256sum *.apk > SHA256SUMS-android.txt && cat SHA256SUMS-android.txt)
+          ls -lh "$OUT_DIR"
+
+      - name: Upload Multi-ABI Android APK Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: agy2-android-apks-all-abis
+          path: dist-android/*
+
+      - name: Attach All 5 Android APKs to GitHub Release (on tag push or manual input)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.attach_release_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ inputs.attach_release_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="${{ github.ref_name }}"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist-android/*.apk dist-android/SHA256SUMS-android.txt --clobber
+          else
+            echo "Release $TAG does not exist yet; APKs available in workflow artifacts."
+          fi

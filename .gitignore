@@ -138,8 +138,12 @@ release_notes_v1.0.*.md
 web/tsconfig.tsbuildinfo
 scripts/dump_*.html
 
-# Tauri 2 Desktop build artifacts & staged sidecar bundles
+# Tauri 2 Desktop & Android build artifacts & staged bundles
 desktop/src-tauri/target/
 desktop/src-tauri/resources/
 desktop/src-tauri/gen/
+mobile/agy2-core/target/
+mobile/src-tauri/target/
+mobile/src-tauri/resources/
+mobile/src-tauri/gen/
 *.spec

@@ -935,7 +935,40 @@ export interface FundDetailResponse {
 
 const API_BASE = '';
 
+type TauriInvokeFn = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+
+function getTauriLocalCoreInvoke(): TauriInvokeFn | null {
+  if (typeof window === 'undefined') return null;
+  const host = window.location?.hostname || '';
+  const proto = window.location?.protocol || '';
+  // Desktop Tauri navigates to http://127.0.0.1:<port> (FastAPI sidecar),
+  // whereas Android/Standalone Tauri serves web/dist from tauri://localhost or https://tauri.localhost.
+  const isTauriAssetOrigin =
+    proto === 'tauri:' || host === 'tauri.localhost' || host.endsWith('.tauri.localhost');
+  if (!isTauriAssetOrigin) return null;
+  const w = window as unknown as {
+    __TAURI__?: { core?: { invoke?: TauriInvokeFn } };
+    __TAURI_INTERNALS__?: { invoke?: TauriInvokeFn };
+  };
+  return w.__TAURI__?.core?.invoke || w.__TAURI_INTERNALS__?.invoke || null;
+}
+
+export function isMobileLocalCore(): boolean {
+  return getTauriLocalCoreInvoke() !== null;
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const tauriInvoke = getTauriLocalCoreInvoke();
+  if (tauriInvoke) {
+    const method = (init?.method || 'GET').toUpperCase();
+    const body = typeof init?.body === 'string' ? init.body : null;
+    try {
+      const data = await tauriInvoke('agy2_api', { method, url, body });
+      return data as T;
+    } catch (err) {
+      throw new Error(typeof err === 'string' ? err : err instanceof Error ? err.message : '本地轻核调用失败');
+    }
+  }
   const res = await fetch(`${API_BASE}${url}`, {
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
     ...init,
@@ -1221,6 +1254,9 @@ export const api = {
       body: JSON.stringify({ ledger_id, text, mode }),
     }),
   importOcr: async (file: File, mode: 'preview' | 'merge' | 'overwrite', ledger_id?: string) => {
+    if (isMobileLocalCore()) {
+      throw new Error('Android 离线轻核暂不支持本地截图 OCR，请使用「文本粘贴导入」或「手工录入」。');
+    }
     const fd = new FormData();
     fd.append('file', file);
     fd.append('mode', mode);

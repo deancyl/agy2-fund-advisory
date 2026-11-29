@@ -7,6 +7,7 @@
 [![Release](https://img.shields.io/badge/Release-v2.5.0-brightgreen.svg)](https://github.com/deancyl/agy2-fund-advisory/releases/tag/v2.5.0)
 [![CI Gate](https://github.com/deancyl/agy2-fund-advisory/actions/workflows/ci-quality-gate.yml/badge.svg)](https://github.com/deancyl/agy2-fund-advisory/actions/workflows/ci-quality-gate.yml)
 [![Windows Desktop](https://img.shields.io/badge/Desktop-Tauri%202%20Windows%20NSIS-0A1628.svg)](.github/workflows/release-desktop-windows.yml)
+[![Android Multi-ABI](https://img.shields.io/badge/Android-Tauri%202%20%2B%20Rust%20Core%20(All%20ABIs)-15803D.svg)](.github/workflows/release-android.yml)
 [![Daily Data](https://img.shields.io/badge/Data_Bundle-data--latest-0284C7.svg)](https://github.com/deancyl/agy2-fund-advisory/releases/tag/data-latest)
 [![Frontend](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TypeScript%20%2B%20Tailwind%20v4%20%2B%20ECharts-0A192F.svg)](web/)
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20Python%203.10%2B-059669.svg)](AGY2_FundAdvisory/api_server.py)

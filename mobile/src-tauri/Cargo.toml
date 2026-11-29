@@ -1,0 +1,26 @@
+[package]
+name = "agy2-mobile"
+version = "2.5.0"
+description = "AGY2 智投工作台 · Android 纯本地量化投研与止盈调仓客户端"
+authors = ["AGY2-FundAdvisory Contributors"]
+edition = "2021"
+
+[lib]
+name = "agy2_mobile_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+agy2-core = { path = "../agy2-core" }
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
