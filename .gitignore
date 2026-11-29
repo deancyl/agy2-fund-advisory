@@ -142,6 +142,7 @@ scripts/dump_*.html
 desktop/src-tauri/target/
 desktop/src-tauri/resources/
 desktop/src-tauri/gen/
+mobile/node_modules/
 mobile/agy2-core/target/
 mobile/src-tauri/target/
 mobile/src-tauri/resources/

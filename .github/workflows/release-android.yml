@@ -94,20 +94,24 @@ jobs:
           npm ci
           npm run build
 
+      - name: Install Tauri 2 CLI in mobile workspace
+        working-directory: mobile
+        run: npm install
+
       - name: Initialize Tauri 2 Android Gradle project
         working-directory: mobile
         run: |
-          npx -y "@tauri-apps/cli@^2" android init --ci --skip-targets-install
+          npm run tauri -- android init --ci --skip-targets-install
 
       - name: Build Universal APK (bundles arm64-v8a + armeabi-v7a + x86_64 + x86)
         working-directory: mobile
         run: |
-          npx -y "@tauri-apps/cli@^2" android build --apk --target aarch64 --target armv7 --target x86_64 --target i686
+          npm run tauri -- android build --apk --target aarch64 --target armv7 --target x86_64 --target i686
 
       - name: Build Split-per-ABI APKs (arm64-v8a, armeabi-v7a, x86_64, x86)
         working-directory: mobile
         run: |
-          npx -y "@tauri-apps/cli@^2" android build --apk --split-per-abi --target aarch64 --target armv7 --target x86_64 --target i686
+          npm run tauri -- android build --apk --split-per-abi --target aarch64 --target armv7 --target x86_64 --target i686
 
       - name: Zipalign, Sign (v2/v3) & Package All 5 Android APKs
         id: pack
