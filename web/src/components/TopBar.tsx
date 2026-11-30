@@ -8,9 +8,9 @@ import {
 } from '../utils/humanisticCare';
 
 const TABS: Array<{ id: MainTab; label: string; shortLabel: string; icon: typeof FlaskConical }> = [
-  { id: 'quant_lab', label: '量化实验室', shortLabel: '实验室', icon: FlaskConical },
-  { id: 'market', label: '市场与信号', shortLabel: '市场信号', icon: Activity },
-  { id: 'holdings', label: '实盘与风控', shortLabel: '实盘风控', icon: PieChart },
+  { id: 'quant_lab', label: '量化方案', shortLabel: '量化方案', icon: FlaskConical },
+  { id: 'market', label: '市场信号', shortLabel: '市场信号', icon: Activity },
+  { id: 'holdings', label: '持仓风控', shortLabel: '持仓风控', icon: PieChart },
   { id: 'rebalance', label: '调仓执行', shortLabel: '调仓执行', icon: ClipboardCheck },
 ];
 

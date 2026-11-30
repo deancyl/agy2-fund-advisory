@@ -746,17 +746,17 @@ export function QuantLabPage() {
                     {blueprint?.goal_analysis ? `${blueprint.goal_analysis.historical_hit_rate_pct.toFixed(1)}%` : '--'}
                   </div>
                   <div className="text-[11px] text-slate-500 mt-1">
-                    相似行情胜率 {(blueprint?.goal_analysis?.conditional_win_rate_pct ?? 0).toFixed(1)}%
+                    相似宏观胜率 {(blueprint?.goal_analysis?.conditional_win_rate_pct ?? 0).toFixed(1)}%
                     <MetricTooltip specKey="cond_winrate" />
                     <span className="mx-1 text-slate-300">·</span>
-                    模拟达标 {(blueprint?.goal_analysis?.monte_carlo_prob_pct ?? 0).toFixed(1)}%
+                    模拟概率 {(blueprint?.goal_analysis?.monte_carlo_prob_pct ?? 0).toFixed(1)}%
                     <MetricTooltip specKey="mc_prob" align="right" />
                   </div>
                 </div>
 
                 <div className="p-4">
                   <div className="text-[11px] font-medium text-slate-500">
-                    性价比评分 / 盲测胜率
+                    夏普比率 / 样本外胜率
                     <MetricTooltip specKey="sharpe" align="right" />
                   </div>
                   <div className="inst-kpi-val mt-1.5 text-slate-900">
@@ -767,7 +767,7 @@ export function QuantLabPage() {
                     </span>
                   </div>
                   <div className="text-[11px] text-slate-500 mt-1">
-                    历史盲测核验
+                    样本外核验
                     <MetricTooltip specKey="oos_winrate" align="right" />
                     <span className="mx-1 text-slate-300">·</span>
                     单基最大风险 {solverAudit?.max_risk_pcr_pct?.toFixed(1) ?? '--'}%
@@ -856,13 +856,13 @@ export function QuantLabPage() {
 
                             <div className="grid grid-cols-3 gap-2 rounded-md bg-slate-50 px-2.5 py-1.5 text-[11px] tabular-nums">
                               <div>
-                                <div className="text-[10px] text-slate-400">风险占比</div>
+                                <div className="text-[10px] text-slate-400">风险贡献</div>
                                 <div className={`font-semibold ${pcr < 0 ? 'text-emerald-700' : 'text-slate-800'}`}>
                                   {pcr < 0 ? `${pcr.toFixed(1)}% 对冲` : `${pcr.toFixed(1)}%`}
                                 </div>
                               </div>
                               <div>
-                                <div className="text-[10px] text-slate-400">短期冷热</div>
+                                <div className="text-[10px] text-slate-400">均线偏离</div>
                                 <div
                                   className={`font-semibold ${
                                     hot ? 'text-red-600' : cool ? 'text-emerald-700' : 'text-slate-700'
@@ -937,7 +937,7 @@ export function QuantLabPage() {
                           </th>
                           <th scope="col" className="py-2.5 px-2.5 font-semibold text-right whitespace-nowrap">
                             <button type="button" onClick={() => handleSort('risk_contribution_pcr_pct')} className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer">
-                              <span>风险占比</span>
+                              <span>风险贡献</span>
                               <ArrowUpDown className="w-3 h-3" />
                             </button>
                             <MetricTooltip specKey="pcr" align="right" />
@@ -950,7 +950,7 @@ export function QuantLabPage() {
                           </th>
                           <th scope="col" className="py-2.5 px-2.5 font-semibold text-right whitespace-nowrap">
                             <button type="button" onClick={() => handleSort('bias_20')} className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer">
-                              <span>短期冷热</span>
+                              <span>均线偏离</span>
                               <ArrowUpDown className="w-3 h-3" />
                             </button>
                             <MetricTooltip specKey="bias20" align="right" />
@@ -1141,7 +1141,7 @@ export function QuantLabPage() {
                     </div>
                     <span className="text-[11px] font-mono text-slate-400">
                       {solverAudit?.from_cache ? `缓存 (${solverAudit.compute_ms}ms)` : `实算 ${solverAudit?.compute_ms ?? '--'}ms`} ·{' '}
-                      {showAuditDetail ? '收起详情' : '查看为什么这样配仓 & 历史盲测详情'}
+                      {showAuditDetail ? '收起详情' : '查看配权逻辑与样本外验证'}
                     </span>
                   </button>
 
@@ -1191,7 +1191,7 @@ export function QuantLabPage() {
                         <div className="space-y-1.5 pt-2 border-t border-slate-200 text-[11px] text-slate-600">
                           {blueprint?.walk_forward_audit?.splits && blueprint.walk_forward_audit.splits.length > 0 && (
                             <div className="flex flex-wrap items-center gap-3 tabular-nums">
-                              <span className="font-bold text-slate-800">3. 跨牛熊历史盲测（不看未来数据）：</span>
+                              <span className="font-bold text-slate-800">3. 跨牛熊样本外盲测（零未来数据）：</span>
                               <span>
                                 正收益窗口占比 <strong className="text-slate-900">{blueprint.walk_forward_audit.wf_oos_positive_rate_pct.toFixed(0)}%</strong>
                               </span>

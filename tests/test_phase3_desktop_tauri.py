@@ -24,7 +24,7 @@ def test_api_v1_health_and_web_dist_env_resolution(tmp_path, monkeypatch):
     assert resp.status_code == 200
     data = resp.json()
     assert data["status"] == "ok"
-    assert data["version"] == "2.7.1"
+    assert data["version"] == "2.7.2"
     assert isinstance(data["pid"], int) and data["pid"] > 0
     assert Path(data["data_dir"]).exists()
 

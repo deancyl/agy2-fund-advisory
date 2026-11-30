@@ -409,7 +409,7 @@ export function HoldingsPage() {
         <div className="p-4">
           <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
             <span className="inline-flex items-center">
-              累计盈亏 / 真实年化
+              累计盈亏 / 资金加权年化 (XIRR)
               <MetricTooltip specKey="xirr" />
             </span>
             <button
@@ -456,7 +456,7 @@ export function HoldingsPage() {
 
         <div className="p-4">
           <div className="text-[11px] font-medium text-slate-500">
-            抗跌底线 / 极端预估回撤
+            极端风险底线 (CVaR 99%)
             <MetricTooltip specKey="cvar99" align="right" />
           </div>
           <div className="inst-kpi-val text-slate-900 mt-1.5">
@@ -485,9 +485,9 @@ export function HoldingsPage() {
       <div className="inst-panel rounded-lg px-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200">
         <div className="flex items-center gap-5 overflow-x-auto no-scrollbar" role="tablist" aria-label="实盘与风控子视图">
           {[
-            { id: 'list', label: `持仓明细与净值对账 (${holdings.length})` },
-            { id: 'exposure', label: '资产配比 · 行业分布 · 重仓重叠' },
-            { id: 'stress', label: '收益体检与抗跌测试' },
+            { id: 'list', label: `持仓明细与对账 (${holdings.length})` },
+            { id: 'exposure', label: '资产配比 · 行业穿透 · 重仓重叠' },
+            { id: 'stress', label: '收益归因与压力测试' },
           ].map((t) => (
             <button
               key={t.id}
@@ -1107,87 +1107,95 @@ export function HoldingsPage() {
       {/* ==================== 子视图 3：极端行情压力测试 + 收益三归因 + 估值自检 + 调仓影子追踪 ==================== */}
       {subTab === 'stress' && (
         <div className="space-y-4 fade-in">
-          {/* 深入浅出双卡：钱是怎么赚的（收益三归因） + 盘中估值准不准（近60日自检） */}
+          {/* 私行级专业双卡：收益归因拆解 + 盘中估值偏差监测 */}
           <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="inst-panel rounded-xl p-4 sm:p-5 space-y-3" data-testid="three-way-attribution-card">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <Scale className="w-4 h-4 text-blue-700" />
-                  <h3 className="text-xs font-bold text-slate-900">钱是怎么赚的？（大盘行情 + 选基超额 + 买卖操作）</h3>
-                  <MetricTooltip specKey="three_way" />
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <Scale className="w-4 h-4 text-blue-700 shrink-0" />
+                    <h3 className="text-[13px] font-bold text-slate-900">收益归因拆解</h3>
+                    <MetricTooltip specKey="three_way" />
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">拆分市场行情、选基超额与择时操作三项贡献</p>
                 </div>
-                <span className="text-[10px] font-mono text-slate-400">自动平账</span>
+                <span className="px-2 py-0.5 rounded bg-slate-100 text-[10px] font-mono font-semibold text-slate-500 shrink-0">
+                  恒等式平账
+                </span>
               </div>
               {threeWayAttr && threeWayAttr.has_holdings ? (
                 <>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 border border-slate-200 rounded-md divide-y sm:divide-y-0 sm:divide-x divide-slate-200 text-xs tabular-nums">
-                    <div className="p-2.5">
-                      <div className="text-[10px] text-slate-500">大盘行情</div>
-                      <div className={`text-sm font-bold mt-0.5 ${threeWayAttr.market_beta_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 border border-slate-200 rounded-lg divide-y sm:divide-y-0 sm:divide-x divide-slate-200 text-xs tabular-nums">
+                    <div className="p-3">
+                      <div className="text-[10.5px] text-slate-500">市场行情 (Beta)</div>
+                      <div className={`text-sm font-bold font-mono mt-1 ${threeWayAttr.market_beta_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
                         {threeWayAttr.market_beta_pct >= 0 ? '+' : ''}
                         {threeWayAttr.market_beta_pct.toFixed(2)}%
                       </div>
                     </div>
-                    <div className="p-2.5">
-                      <div className="text-[10px] text-slate-500">选基超额</div>
-                      <div className={`text-sm font-bold mt-0.5 ${threeWayAttr.selection_alpha_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                    <div className="p-3">
+                      <div className="text-[10.5px] text-slate-500">选基超额 (Alpha)</div>
+                      <div className={`text-sm font-bold font-mono mt-1 ${threeWayAttr.selection_alpha_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
                         {threeWayAttr.selection_alpha_pct >= 0 ? '+' : ''}
                         {threeWayAttr.selection_alpha_pct.toFixed(2)}%
                       </div>
                     </div>
-                    <div className="p-2.5">
-                      <div className="text-[10px] text-slate-500">买卖操作</div>
-                      <div className={`text-sm font-bold mt-0.5 ${threeWayAttr.timing_discipline_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                    <div className="p-3">
+                      <div className="text-[10.5px] text-slate-500">择时与纪律</div>
+                      <div className={`text-sm font-bold font-mono mt-1 ${threeWayAttr.timing_discipline_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
                         {threeWayAttr.timing_discipline_pct >= 0 ? '+' : ''}
                         {threeWayAttr.timing_discipline_pct.toFixed(2)}%
                       </div>
                     </div>
-                    <div className="p-2.5 bg-slate-50/80">
-                      <div className="text-[10px] text-slate-600 font-semibold">组合总收益</div>
-                      <div className={`text-sm font-extrabold mt-0.5 ${threeWayAttr.total_return_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                    <div className="p-3 bg-slate-50/80">
+                      <div className="text-[10.5px] text-slate-600 font-semibold">组合总收益</div>
+                      <div className={`text-sm font-extrabold font-mono mt-1 ${threeWayAttr.total_return_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
                         {threeWayAttr.total_return_pct >= 0 ? '+' : ''}
                         {threeWayAttr.total_return_pct.toFixed(2)}%
                       </div>
                     </div>
                   </div>
-                  <p className="text-[11px] text-slate-600 leading-relaxed">{threeWayAttr.verdict}</p>
+                  <p className="text-[11.5px] text-slate-600 leading-relaxed">{threeWayAttr.verdict}</p>
                 </>
               ) : (
-                <div className="p-3 rounded-md bg-slate-50 border border-dashed border-slate-300 text-xs text-slate-500">
-                  导入真实持仓后，系统将自动帮你拆清楚：赚亏里有多少是“大盘行情给的”、多少是“基金挑得好不好”、多少是“自己加减仓操作带来的”。
+                <div className="p-3.5 rounded-lg bg-slate-50 border border-dashed border-slate-300 text-xs text-slate-500 leading-relaxed">
+                  导入实盘持仓后，系统将按实际持有期自动拆解「市场行情 (Beta)」「选基超额 (Alpha)」与「择时及交易纪律」三项贡献。
                 </div>
               )}
             </div>
 
             <div className="inst-panel rounded-xl p-4 sm:p-5 space-y-3" data-testid="valuation-calibration-card">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <FileCheck2 className="w-4 h-4 text-emerald-700" />
-                  <h3 className="text-xs font-bold text-slate-900">盘中估值准不准？（近 60 日自动对账）</h3>
-                  <MetricTooltip specKey="val_calibration" align="right" />
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <FileCheck2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <h3 className="text-[13px] font-bold text-slate-900">盘中估值偏差监测</h3>
+                    <MetricTooltip specKey="val_calibration" align="right" />
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">近 60 日自动比对盘中估算与盘后官方净值</p>
                 </div>
-                <span className="text-[10px] font-mono text-slate-500 tabular-nums">
-                  {valCalSummary?.calibrated_funds ?? 0}/{valCalSummary?.total_funds ?? holdings.length} 只已采样
+                <span className="px-2 py-0.5 rounded bg-slate-100 text-[10px] font-mono font-semibold text-slate-500 tabular-nums shrink-0">
+                  {valCalSummary?.calibrated_funds ?? 0}/{valCalSummary?.total_funds ?? holdings.length} 已采样
                 </span>
               </div>
-              <div className="grid grid-cols-3 border border-slate-200 rounded-md divide-x divide-slate-200 text-xs tabular-nums">
-                <div className="p-2.5">
-                  <div className="text-[10px] text-slate-500">平均误差</div>
-                  <div className="text-sm font-bold text-slate-900 mt-0.5">
+              <div className="grid grid-cols-3 border border-slate-200 rounded-lg divide-x divide-slate-200 text-xs tabular-nums">
+                <div className="p-3">
+                  <div className="text-[10.5px] text-slate-500">平均误差 (MAE)</div>
+                  <div className="text-sm font-bold font-mono text-slate-900 mt-1">
                     {valCalSummary?.portfolio_avg_mae_pct !== null && valCalSummary?.portfolio_avg_mae_pct !== undefined
                       ? `±${valCalSummary.portfolio_avg_mae_pct.toFixed(2)}%`
                       : '累计中'}
                   </div>
                 </div>
-                <div className="p-2.5">
-                  <div className="text-[10px] text-slate-500">已自动纠偏</div>
-                  <div className="text-sm font-bold text-blue-700 mt-0.5">
+                <div className="p-3">
+                  <div className="text-[10.5px] text-slate-500">动态校准标的</div>
+                  <div className="text-sm font-bold font-mono text-blue-700 mt-1">
                     {valCalSummary?.self_repaired_count ?? 0} 只
                   </div>
                 </div>
-                <div className="p-2.5">
-                  <div className="text-[10px] text-slate-500">偏差较大预警</div>
-                  <div className={`text-sm font-bold mt-0.5 ${(valCalSummary?.drift_alert_count ?? 0) > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                <div className="p-3">
+                  <div className="text-[10.5px] text-slate-500">显著偏离预警</div>
+                  <div className={`text-sm font-bold font-mono mt-1 ${(valCalSummary?.drift_alert_count ?? 0) > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
                     {valCalSummary?.drift_alert_count ?? 0} 只
                   </div>
                 </div>
@@ -1195,15 +1203,15 @@ export function HoldingsPage() {
               {valCalSummary && valCalSummary.drift_alerts && valCalSummary.drift_alerts.length > 0 ? (
                 <div className="space-y-1.5">
                   {valCalSummary.drift_alerts.slice(0, 3).map((da) => (
-                    <div key={da.fund_code} className="px-2.5 py-1.5 rounded bg-amber-50/70 border border-amber-200/80 text-[11px] text-amber-900 flex items-center justify-between gap-2">
+                    <div key={da.fund_code} className="px-3 py-1.5 rounded-md bg-amber-50/70 border border-amber-200/80 text-[11px] text-amber-900 flex items-center justify-between gap-2">
                       <span className="font-semibold truncate">{da.fund_name} ({da.fund_code})</span>
                       <span className="shrink-0 font-mono text-[10px] font-bold">{da.attribution_label}</span>
                     </div>
                   ))}
                 </div>
               ) : (
-                <p className="text-[11px] text-slate-500 leading-relaxed">
-                  系统每天自动比对“下午 3 点估值”与“晚间官方净值”，绝不篡改官方净值；攒够 5 天数据后自动识别哪些基金估值偏准、哪些容易跑偏。
+                <p className="text-[11.5px] text-slate-500 leading-relaxed">
+                  晚间官方净值原样展示绝不覆盖；配对样本满 5 个交易日后，自动识别仓位漂移、风格漂移与 QDII 汇率时差偏差。
                 </p>
               )}
             </div>
@@ -1211,67 +1219,70 @@ export function HoldingsPage() {
 
           <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <div className="inst-panel rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-4">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Scale className="w-4 h-4 text-blue-700" />
-                  <h3 className="text-xs font-bold text-slate-900">调仓对比（调仓前躺平 vs 调仓后实盘）</h3>
+            <div className="space-y-1.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <Scale className="w-4 h-4 text-blue-700 shrink-0" />
+                    <h3 className="text-[13px] font-bold text-slate-900">调仓前后基准对照</h3>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">冻结调仓前持仓快照，持续检验调仓真实超额收益</p>
                 </div>
                 <button
                   type="button"
                   disabled={freezing}
                   onClick={() => void handleFreezeShadow()}
-                  className="px-2.5 py-1 rounded text-[11px] font-semibold bg-[#0A1628] text-white hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                  className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-[#0A1628] text-white hover:bg-slate-800 cursor-pointer disabled:opacity-50 shrink-0"
                 >
-                  {hasShadow ? '重新记录基准' : '保存调仓前快照'}
+                  {hasShadow ? '更新对照基准' : '冻结调仓前基准'}
                 </button>
               </div>
-              <p className="text-xs text-slate-500">
-                在调仓前先存一份快照，之后每天对比“如果当初原地不动”和“调仓后的实盘”，直观检验调仓到底值不值。
-              </p>
             </div>
 
             {hasShadow ? (
-              <div className="grid grid-cols-3 border border-slate-200 rounded-md divide-x divide-slate-200 text-xs tabular-nums">
+              <div className="grid grid-cols-3 border border-slate-200 rounded-lg divide-x divide-slate-200 text-xs tabular-nums">
                 <div className="p-3">
-                  <div className="text-[11px] text-slate-500">原地不动基准</div>
-                  <div className="text-base font-bold text-slate-800 mt-1">
+                  <div className="text-[10.5px] text-slate-500">原持仓基准</div>
+                  <div className="text-base font-bold font-mono text-slate-800 mt-1">
                     {Number(shadowComp.shadow_return_pct ?? 0) >= 0 ? '+' : ''}
                     {Number(shadowComp.shadow_return_pct ?? 0).toFixed(2)}%
                   </div>
                 </div>
                 <div className="p-3">
-                  <div className="text-[11px] text-slate-500">调仓后实盘</div>
-                  <div className="text-base font-bold text-slate-800 mt-1">
+                  <div className="text-[10.5px] text-slate-500">当前实盘</div>
+                  <div className="text-base font-bold font-mono text-slate-800 mt-1">
                     {Number(shadowComp.live_return_pct ?? 0) >= 0 ? '+' : ''}
                     {Number(shadowComp.live_return_pct ?? 0).toFixed(2)}%
                   </div>
                 </div>
                 <div className="p-3 bg-slate-50/70">
-                  <div className="text-[11px] text-slate-600 font-semibold">调仓多赚 / 少亏</div>
-                  <div className={`text-base font-extrabold mt-1 ${shadowExcessPct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                  <div className="text-[10.5px] text-slate-600 font-semibold">调仓超额收益</div>
+                  <div className={`text-base font-extrabold font-mono mt-1 ${shadowExcessPct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
                     {shadowExcessPct >= 0 ? '+' : ''}
                     {shadowExcessPct.toFixed(2)}%
                   </div>
                 </div>
               </div>
             ) : (
-              <div className="p-3.5 rounded-md bg-slate-50 border border-dashed border-slate-300 text-xs text-slate-500">
-                尚未保存对比快照。建议在按「调仓清单」操作前，先点右上角按钮存一份调仓前快照。
+              <div className="p-3.5 rounded-lg bg-slate-50 border border-dashed border-slate-300 text-xs text-slate-500 leading-relaxed">
+                尚未建立对照基准。建议在执行「调仓执行」前先冻结当前快照，后续系统将自动按日比对实盘与原持仓的收益差值。
               </div>
             )}
           </div>
 
-          <div className="inst-panel rounded-lg p-4 sm:p-5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <ShieldAlert className="w-4 h-4 text-red-600" />
-                <h3 className="text-xs font-bold text-slate-900">历史大跌抗压测试（如果重演股灾会亏多少）</h3>
-                <MetricTooltip specKey="cvar99" align="right" />
+          <div className="inst-panel rounded-xl p-4 sm:p-5 space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <ShieldAlert className="w-4 h-4 text-red-600 shrink-0" />
+                  <h3 className="text-[13px] font-bold text-slate-900">极端情景压力测试</h3>
+                  <MetricTooltip specKey="cvar99" align="right" />
+                </div>
+                <p className="text-[11px] text-slate-500 mt-0.5">基于历史危机区间测算组合潜在最大回撤</p>
               </div>
               {cvar99 !== null && (
-                <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 tabular-nums">
-                  极端预估最大跌 -{Math.abs(cvar99).toFixed(1)}%
+                <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-md bg-red-50 text-red-700 border border-red-200 tabular-nums shrink-0">
+                  CVaR 99% -{Math.abs(cvar99).toFixed(1)}%
                 </span>
               )}
             </div>
@@ -1303,21 +1314,24 @@ export function HoldingsPage() {
           </div>
           </section>
 
-          {/* 历史建议记分牌（每日只读冻结验真） */}
+          {/* 前瞻决策留档记录（每日只读冻结验真） */}
           <section className="inst-panel rounded-xl overflow-hidden" data-testid="forward-audit-card">
-            <div className="px-4 py-3 inst-panel-header flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <FileCheck2 className="w-4 h-4 text-blue-700" />
-                <h3 className="text-xs font-bold text-slate-900">历史建议记分牌（每日自动留档 · 检验系统准不准）</h3>
+            <div className="px-4 py-3 inst-panel-header flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <FileCheck2 className="w-4 h-4 text-blue-700 shrink-0" />
+                  <h3 className="text-[13px] font-bold text-slate-900">前瞻决策留档记录</h3>
+                </div>
+                <p className="text-[11px] text-slate-500 mt-0.5">每日只读归档历史配置建议，满 30/90/180 日对照沪深 300 验真</p>
               </div>
-              <span className="text-[11px] font-mono text-slate-500 tabular-nums">
-                已留档 {recentAuditLogs.length} 条记录
+              <span className="text-[11px] font-mono text-slate-500 tabular-nums shrink-0">
+                已归档 {recentAuditLogs.length} 条
                 {forwardAudit?.status ? ` · ${String(forwardAudit.status)}` : ''}
               </span>
             </div>
             {recentAuditLogs.length === 0 ? (
-              <div className="p-4 text-xs text-slate-500">
-                系统已自动开启每日建议留档（每天最多存 1 条不可篡改记录），满 30/90/180 天后自动对照沪深 300 给系统打分。
+              <div className="p-4 text-xs text-slate-500 leading-relaxed">
+                系统已自动启用前瞻审计（每个交易日最多留存 1 条不可篡改快照），后续将按 30/90/180 天自动对照基准检验胜率。
               </div>
             ) : (
               <div className="overflow-x-auto">

@@ -1,17 +1,18 @@
 import { Activity, ClipboardCheck, FlaskConical, PieChart } from 'lucide-react';
 import { useWorkbench, type MainTab } from '../context/WorkbenchContext';
+import { triggerNativeHaptic } from '../utils/androidNative';
 
 const MOBILE_TABS: Array<{ id: MainTab; label: string; icon: typeof Activity }> = [
-  { id: 'market', label: '市场速决', icon: Activity },
-  { id: 'holdings', label: '持仓止盈', icon: PieChart },
-  { id: 'rebalance', label: '调仓清单', icon: ClipboardCheck },
+  { id: 'market', label: '市场信号', icon: Activity },
+  { id: 'holdings', label: '持仓风控', icon: PieChart },
+  { id: 'rebalance', label: '调仓执行', icon: ClipboardCheck },
   { id: 'quant_lab', label: '量化方案', icon: FlaskConical },
 ];
 
 /**
  * Android / 移动端专属拇指热区底部导航栏（仅 <1024px 展示）：
  * 严格满足 >= 48dp 触控高度与 env(safe-area-inset-bottom) 全面屏手势区适配，
- * 将手机最高频的「市场速决 / 持仓止盈 / 调仓清单」置于单手自然触达区。
+ * 命名与桌面端 100% 统一为「市场信号 / 持仓风控 / 调仓执行 / 量化方案」。
  */
 export function MobileBottomNav() {
   const { activeTab, setActiveTab } = useWorkbench();
@@ -29,7 +30,10 @@ export function MobileBottomNav() {
             <button
               key={id}
               type="button"
-              onClick={() => setActiveTab(id)}
+              onClick={() => {
+                triggerNativeHaptic('tap');
+                setActiveTab(id);
+              }}
               aria-current={active ? 'page' : undefined}
               className={`min-h-[50px] py-1.5 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
                 active

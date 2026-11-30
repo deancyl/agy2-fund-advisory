@@ -128,20 +128,26 @@ jobs:
           mkdir -p "$OUT_DIR"
 
           KS_PATH="/tmp/agy2-release.keystore"
+          trap 'rm -f "$KS_PATH" /tmp/aligned_*.apk' EXIT
           if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
             echo "Using persistent repository release keystore (seamless in-place overwrite upgrades enabled)..."
             echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KS_PATH"
-            KS_PASS="${ANDROID_KEYSTORE_PASSWORD}"
+            chmod 600 "$KS_PATH"
+            export KS_PASS_ENV="${ANDROID_KEYSTORE_PASSWORD}"
+            export KEY_PASS_ENV="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
             KEY_ALIAS="${ANDROID_KEY_ALIAS}"
-            KEY_PASS="${ANDROID_KEY_PASSWORD:-$KS_PASS}"
           else
-            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; generating ephemeral key (will require uninstall before update)."
-            KS_PASS="agy2fundadvisory"
+            if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+              echo "::error::FATAL: ANDROID_KEYSTORE_BASE64 secret is missing on a tagged release build! Refusing to sign with ephemeral key (fail-closed)."
+              exit 1
+            fi
+            echo "::warning::ANDROID_KEYSTORE_BASE64 not set on non-tag dispatch; generating ephemeral test key."
+            export KS_PASS_ENV="agy2ephemeraltest"
+            export KEY_PASS_ENV="agy2ephemeraltest"
             KEY_ALIAS="agy2release"
-            KEY_PASS="agy2fundadvisory"
-            keytool -genkeypair -v -keystore "$KS_PATH" -alias "$KEY_ALIAS" \
+            keytool -genkeypair -storetype PKCS12 -keystore "$KS_PATH" -alias "$KEY_ALIAS" \
               -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+              -storepass:env KS_PASS_ENV -keypass:env KEY_PASS_ENV \
               -dname "CN=AGY2-FundAdvisory, OU=OpenSource, O=AGY2, L=Shanghai, ST=Shanghai, C=CN"
           fi
 
@@ -156,9 +162,12 @@ jobs:
             local final_apk="$OUT_DIR/AGY2-FundAdvisory_${VER}_android-${abi_tag}.apk"
             zipalign -f -p 4 "$src" "$aligned"
             apksigner sign --ks "$KS_PATH" --ks-key-alias "$KEY_ALIAS" \
-              --ks-pass "pass:$KS_PASS" --key-pass "pass:$KEY_PASS" \
+              --ks-pass env:KS_PASS_ENV --key-pass env:KEY_PASS_ENV \
               --out "$final_apk" "$aligned"
-            apksigner verify --verbose "$final_apk" | head -n 5
+            apksigner verify --verbose --print-certs "$final_apk" | grep -E "Verified using|Signer #1 certificate SHA-256"
+            if command -v aapt2 >/dev/null 2>&1; then
+              aapt2 dump badging "$final_apk" | head -n 1
+            fi
           }
 
           declare -A ABI_MAP=(

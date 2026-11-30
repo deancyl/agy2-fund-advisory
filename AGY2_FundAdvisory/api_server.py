@@ -239,15 +239,51 @@ except Exception:
     pass
 
 
-app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.7.1", lifespan=_lifespan)
+app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.7.2", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_ALLOWED_CORS_ORIGINS,
     allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$",
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization", "X-AGY2-Client"],
+    allow_headers=["Content-Type", "Authorization", "X-AGY2-Client", "X-AGY2-Token"],
 )
+
+
+def _get_required_auth_token() -> str:
+    return os.environ.get("AGY2_AUTH_TOKEN", "").strip()
+
+
+_ALLOWED_LOCAL_HOST_RE = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\]|testserver)(:\d+)?$", re.IGNORECASE)
+
+
+@app.middleware("http")
+async def _local_security_middleware(request: Request, call_next):
+    import hmac
+    from fastapi.responses import JSONResponse
+
+    # 1. DNS-Rebinding 防御：仅接受本机回环 Host 头（支持 TestClient 默认 testserver）
+    host_hdr = str(request.headers.get("host") or "").strip()
+    if host_hdr and not _ALLOWED_LOCAL_HOST_RE.match(host_hdr):
+        return JSONResponse(status_code=403, content={"detail": "Forbidden Host header"})
+
+    # 2. 桌面端每次启动随机 Token 鉴权（AGY2_AUTH_TOKEN 存在时激活，放行健康探针与静态首页）
+    expected_token = _get_required_auth_token()
+    path = request.url.path or "/"
+    if expected_token and request.method != "OPTIONS" and path.startswith("/api/"):
+        if path not in ("/api/v1/health", "/api/health"):
+            provided = str(request.headers.get("x-agy2-token") or "").strip()
+            if not provided:
+                auth_hdr = str(request.headers.get("authorization") or "").strip()
+                if auth_hdr.lower().startswith("bearer "):
+                    provided = auth_hdr[7:].strip()
+            if not provided or not hmac.compare_digest(provided, expected_token):
+                return JSONResponse(status_code=401, content={"detail": "Unauthorized local API request"})
+
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    return response
 
 _OVERVIEW_CACHE: Dict[str, Any] = {}
 _OVERVIEW_CACHE_LOCK = threading.Lock()
@@ -474,7 +510,7 @@ class RebalanceExecuteRequest(BaseModel):
 @app.get("/api/health", deprecated=True)
 def api_health() -> Dict[str, Any]:
     health = data_resilience_guard.DataSourceHealthRegistry.get_health_summary()
-    return {"status": "ok", "version": "2.7.1", "data_sources": health}
+    return {"status": "ok", "version": "2.7.2", "data_sources": health}
 
 
 @app.get("/api/v1/health")
@@ -482,7 +518,7 @@ async def api_v1_health() -> Dict[str, Any]:
     """轻量级本地探针（供 Tauri 2 桌面客户端 Sidecar 启动检测，< 2ms 响应）。"""
     return {
         "status": "ok",
-        "version": "2.7.1",
+        "version": "2.7.2",
         "pid": os.getpid(),
         "data_dir": str(runtime_paths.get_data_dir()),
         "web_dist_ready": bool((_WEB_DIST_DIR / "index.html").exists()),
@@ -3501,16 +3537,33 @@ def _resolve_web_dist_dir() -> Path:
 
 _WEB_DIST_DIR = _resolve_web_dist_dir()
 if (_WEB_DIST_DIR / "index.html").exists():
-    from fastapi.responses import FileResponse
+    from fastapi.responses import FileResponse, HTMLResponse
     from fastapi.staticfiles import StaticFiles
 
     _assets_dir = _WEB_DIST_DIR / "assets"
     if _assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=str(_assets_dir)), name="web_assets")
 
+    def _build_spa_index_response():
+        index_path = _WEB_DIST_DIR / "index.html"
+        tok = _get_required_auth_token()
+        if not tok:
+            return FileResponse(str(index_path))
+        html_raw = index_path.read_text(encoding="utf-8")
+        meta_tag = f'<meta name="agy2-session-token" content="{tok}" />'
+        if "</head>" in html_raw:
+            html_raw = html_raw.replace("</head>", f"  {meta_tag}\n  </head>", 1)
+        else:
+            html_raw = meta_tag + html_raw
+        return HTMLResponse(
+            content=html_raw,
+            status_code=200,
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+        )
+
     @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
     def _serve_spa_root():
-        return FileResponse(str(_WEB_DIST_DIR / "index.html"))
+        return _build_spa_index_response()
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def _serve_spa_fallback(full_path: str):
@@ -3519,7 +3572,7 @@ if (_WEB_DIST_DIR / "index.html").exists():
         candidate = _WEB_DIST_DIR / full_path
         if candidate.is_file():
             return FileResponse(str(candidate))
-        return FileResponse(str(_WEB_DIST_DIR / "index.html"))
+        return _build_spa_index_response()
 else:
     from fastapi.responses import HTMLResponse
 

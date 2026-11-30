@@ -120,11 +120,54 @@ mod win_job {
     }
 }
 
+#[cfg(windows)]
+fn generate_csprng_hex_32() -> String {
+    #[link(name = "bcrypt")]
+    extern "system" {
+        fn BCryptGenRandom(
+            h_algorithm: *mut std::ffi::c_void,
+            pb_buffer: *mut u8,
+            cb_buffer: u32,
+            dw_flags: u32,
+        ) -> i32;
+    }
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+    let mut buf = [0u8; 32];
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status != 0 {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = ((now >> ((i % 16) * 4)) ^ (std::process::id() as u128) ^ (i as u128 * 37)) as u8;
+        }
+    }
+    buf.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+#[cfg(not(windows))]
+fn generate_csprng_hex_32() -> String {
+    let mut buf = [0u8; 32];
+    if let Ok(mut f) = fs::File::open("/dev/urandom") {
+        let _ = f.read_exact(&mut buf);
+    }
+    buf.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
 pub struct SidecarManager {
     child: Option<Child>,
     #[cfg(windows)]
     job: Option<win_job::KillOnCloseJob>,
     pub port: u16,
+    pub auth_token: String,
     pub data_dir: PathBuf,
     pub log_file: PathBuf,
     pub mode_label: String,
@@ -140,6 +183,7 @@ impl SidecarManager {
             #[cfg(windows)]
             job: None,
             port: 0,
+            auth_token: String::new(),
             data_dir,
             log_file: log_dir.join("sidecar.log"),
             mode_label: String::new(),
@@ -162,6 +206,8 @@ impl SidecarManager {
 
         let port = pick_free_loopback_port()?;
         self.port = port;
+        let token = generate_csprng_hex_32();
+        self.auth_token = token.clone();
         let _ = fs::create_dir_all(&self.data_dir);
 
         let log_out = OpenOptions::new()
@@ -176,6 +222,7 @@ impl SidecarManager {
         cmd.env("PYTHONUTF8", "1")
             .env("PYTHONIOENCODING", "utf-8")
             .env("AGY2_DATA_DIR", &self.data_dir)
+            .env("AGY2_AUTH_TOKEN", &token)
             .stdin(Stdio::null());
 
         if let Some(f) = log_out {

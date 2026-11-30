@@ -246,12 +246,12 @@ def _score_macro_credit_dimensions(merged: Dict[str, Any]) -> Dict[str, Any]:
         sig = "偏多进攻" if erp >= 5.2 else ("偏空防御" if erp <= 3.0 else "中性均衡")
         dims.append({
             "key": "erp",
-            "name": "股票相对债券便宜吗 (ERP)",
+            "name": "股债性价比 (ERP)",
             "value_str": f"{erp:.2f}%" + (f" (PE {pe:.1f}x)" if pe else ""),
             "signal": sig,
             "score": round(erp_score, 1),
             "is_fallback": False,
-            "note": "越大说明买股票比买国债更划算；>5.2% 属于历史偏便宜区间",
+            "note": "沪深300盈利收益率减10Y国债；高于 5.2% 处于历史高赔率区间",
         })
         scores.append((erp_score, 0.35))
 
@@ -262,21 +262,21 @@ def _score_macro_credit_dimensions(merged: Dict[str, Any]) -> Dict[str, Any]:
     if sc is not None and m1 is not None and m2 is not None:
         # 剪刀差 -8% -> 25分, -3% -> 55分, +2% -> 85分
         cr_score = float(np.clip(55.0 + (sc + 3.0) * 6.0, 15.0, 92.0))
-        sig = "资金活跃" if sc >= -1.5 else ("资金偏冷" if sc <= -5.5 else "温和回暖")
+        sig = "信用扩张" if sc >= -1.5 else ("信用偏弱" if sc <= -5.5 else "温和修复")
         dims.append({
             "key": "m1_m2_scissors",
-            "name": "市场资金活不活跃 (M1-M2)",
+            "name": "货币活化度 (M1-M2)",
             "value_str": f"{sc:+.2f}% (M1 {m1:.1f}% / M2 {m2:.1f}%)",
             "signal": sig,
             "score": round(cr_score, 1),
             "is_fallback": False,
-            "note": f"央行公开统计 ({merged.get('money_date') or '最新期'})；差值收窄或转正说明企业愿意把钱拿出来投资消费",
+            "note": f"央行统计 ({merged.get('money_date') or '最新期'})；差值收窄或转正表明企业活期资金趋于活跃",
         })
         scores.append((cr_score, 0.25))
     else:
         dims.append({
             "key": "m1_m2_scissors",
-            "name": "市场资金活不活跃 (M1-M2)",
+            "name": "货币活化度 (M1-M2)",
             "value_str": "离线待同步",
             "signal": "中性观望",
             "score": 50.0,
@@ -290,22 +290,22 @@ def _score_macro_credit_dimensions(merged: Dict[str, Any]) -> Dict[str, Any]:
     if pmi is not None:
         # PMI 48 -> 25分, 50 -> 55分, 52 -> 85分
         pmi_score = float(np.clip(55.0 + (pmi - 50.0) * 15.0, 15.0, 92.0))
-        sig = "订单扩张" if pmi >= 50.3 else ("景气偏弱" if pmi <= 49.4 else "荣枯线附近")
+        sig = "景气扩张" if pmi >= 50.3 else ("景气收缩" if pmi <= 49.4 else "荣枯线附近")
         delta_s = f" ({pmi - pmi_prev:+.1f})" if pmi_prev is not None else ""
         dims.append({
             "key": "pmi",
-            "name": "实体工厂忙不忙 (制造业PMI)",
+            "name": "制造业景气 (PMI)",
             "value_str": f"{pmi:.1f}{delta_s}",
             "signal": sig,
             "score": round(pmi_score, 1),
             "is_fallback": False,
-            "note": f"国家统计局 ({merged.get('pmi_date') or '最新月'})；高于 50 说明实体经济在扩张，低于 50 说明偏冷",
+            "note": f"国家统计局 ({merged.get('pmi_date') or '最新月'})；50 为经济扩张与收缩分水岭",
         })
         scores.append((pmi_score, 0.20))
     else:
         dims.append({
             "key": "pmi",
-            "name": "实体工厂忙不忙 (制造业PMI)",
+            "name": "制造业景气 (PMI)",
             "value_str": "离线待同步",
             "signal": "中性观望",
             "score": 50.0,
@@ -331,16 +331,16 @@ def _score_macro_credit_dimensions(merged: Dict[str, Any]) -> Dict[str, Any]:
         if spread_bp is not None:
             parts.append(f"中美利差 {spread_bp:+.0f}bp")
         if usdcnh is not None:
-            parts.append(f"汇率 {usdcnh:.3f}")
+            parts.append(f"离岸汇率 {usdcnh:.3f}")
         sig = "外资友好" if ext_score >= 62.0 else ("汇率承压" if ext_score <= 40.0 else "跨境平稳")
         dims.append({
             "key": "fx_and_rates",
-            "name": "外汇储备与中美利率",
+            "name": "外汇储备与中美利差",
             "value_str": " · ".join(parts) if parts else "--",
             "signal": sig,
             "score": round(ext_score, 1),
             "is_fallback": False,
-            "note": "外储稳增且中美利差收窄，通常更有利于外资回流 A 股",
+            "note": "外储稳健且中美利差收窄通常有利于跨境资金回流与风险偏好改善",
         })
         scores.append((ext_score, 0.20))
 

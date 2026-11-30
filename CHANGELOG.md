@@ -1,5 +1,21 @@
 # Changelog
 
+## [v2.7.2] - 2026-11-30
+
+### 端到端安全与覆盖升级加固 × Android 原生能力补齐（方案 A）× 私行级专业排版重构
+- **安全与无缝覆盖升级全面加固（Android × Windows）**：
+  - **Windows 本地 API 零信任防护**：桌面 Sidecar 每次启动经 OS CSPRNG 生成 32 字节随机 `AGY2_AUTH_TOKEN`（环境变量传入），`api_server.py` 启用 `Host` 白名单防 DNS-Rebinding + `X-AGY2-Token` 常量时间鉴权（仅内存 `<meta>` 注入同源页面并设 `Cache-Control: no-store`），彻底防本机越权与跨页窃取；
+  - **Windows NSIS 覆盖升级防文件锁**：新增 `desktop/src-tauri/nsis/hooks.nsh`（`NSIS_HOOK_PREINSTALL`）覆盖安装前安全终止托盘旧进程，配合 Win32 Job Object 零文件锁无缝升级；收紧桌面端 CSP，CI 自动发布 `SHA256SUMS-windows.txt`；
+  - **Android 签名与清单元安全加固**：移除本机明文密码文件；CI 改用 `env:` 传参 + `trap` 退出清理 + Tag 正式发布缺失 Secret 强制 fail-closed + 公钥 SHA-256 指纹与 `versionCode` 校验；`AndroidManifest.xml` 强制 `allowBackup="false"` 与 `usesCleartextTraffic="false"`，启用严格同源 CSP。
+- **Android 原生平台能力深度补齐（方案 A · `window.AGY2Native`）**：
+  - 在「数据与账本 → 湖仓与客户端」新增原生隐私与提醒控制区：**防截屏与后台遮蔽（`FLAG_SECURE`，严格默认关闭）**、**系统指纹/锁屏验证（默认关闭）**、**工作日 14:25 尾盘本地定时提醒（`AlarmManager`，默认关闭、零后台常驻）**；
+  - 调仓清单接入原生系统分享面板（`Intent.ACTION_SEND`），账本备份导出接入系统 SAF 文件选择器（`ACTION_CREATE_DOCUMENT`），底部导航与操作确认接入原生触感反馈（`HapticFeedback`）。
+- **私行级专业 UI/UX 与排版重构**：
+  - 收回 `v2.7.1` 过于口语化的问句，确立「专业克制主标题 + 精炼业务副标题 + 定性状态徽标 + ? 专业公式弹窗」四层排版体系；
+  - **桌面端与移动端统一 4 大主导航命名**：`量化方案` / `市场信号` / `持仓风控` / `调仓执行`，优化卡片头部与指标字号梯度。
+- **独立原生 Android（Jetpack Compose）开发文档**：
+  - 新增 `docs/ANDROID_NATIVE_COMPOSE_DEV_GUIDE.md`，提供独立仓库架构、Rust `agy2-core` 复用方案、主仓库路由/能力自动同步协议及同包名同密钥无缝迁移契约。
+
 ## [v2.7.1] - 2026-11-30
 
 ### 签名升级彻底修复 × 量化防来回换基优化 × Android 原生返回体验 × 全站通俗白话重构

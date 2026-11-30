@@ -68,7 +68,7 @@ export function CrowdingQuadrantChart({
       grid: { top: 48, left: 50, right: 24, bottom: 42 },
       xAxis: {
         type: 'value',
-        name: '偏离20日均线幅度（负值偏冷便宜，正值偏热）%',
+        name: '20日均线偏离度（负值偏低估，正值偏过热）%',
         nameLocation: 'middle',
         nameGap: 25,
         nameTextStyle: { color: '#64748B', fontSize: 11 },
@@ -78,7 +78,7 @@ export function CrowdingQuadrantChart({
       },
       yAxis: {
         type: 'value',
-        name: '短期跟风热度 (0~100)',
+        name: '交易拥挤热度 (0~100)',
         nameGap: 14,
         nameTextStyle: { color: '#64748B', fontSize: 11 },
         min: 10,

@@ -11,9 +11,22 @@ import {
   Database,
   RefreshCw,
   Trash2,
+  Download,
+  Shield,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useWorkbench, type DataCenterTab, type MainTab } from '../context/WorkbenchContext';
+import {
+  exportJsonNativeOrWeb,
+  getNativeBiometricLock,
+  getNativeCutoffReminder,
+  getNativePrivacyShield,
+  isAndroidNativeBridgeAvailable,
+  setNativeBiometricLock,
+  setNativeCutoffReminder,
+  setNativePrivacyShield,
+  triggerNativeHaptic,
+} from '../utils/androidNative';
 
 interface EditableImportRow {
   uid: string;
@@ -91,6 +104,38 @@ export function DataCenterModal() {
   // 冷备快照
   const [backups, setBackups] = useState<Array<{ snapshot_id: string; timestamp?: string; created_at?: string; reason?: string }>>([]);
   const [loadingBackups, setLoadingBackups] = useState(false);
+
+  // Android 原生隐私与提醒设置（均默认关闭，用户按需开启）
+  const hasAndroidNative = isAndroidNativeBridgeAvailable();
+  const [privacyShield, setPrivacyShieldState] = useState<boolean>(() => getNativePrivacyShield());
+  const [biometricLock, setBiometricLockState] = useState<boolean>(() => getNativeBiometricLock());
+  const [cutoffReminder, setCutoffReminderState] = useState<boolean>(() => getNativeCutoffReminder());
+  const [exportingLedger, setExportingLedger] = useState(false);
+
+  const handleExportCurrentLedger = async () => {
+    setExportingLedger(true);
+    try {
+      const hRes = await api.getHoldings(activeLedgerId);
+      const cfRes = await api.getLedgerCashflows(activeLedgerId).catch(() => null);
+      const payload = {
+        exported_at: new Date().toISOString(),
+        ledger_id: activeLedgerId,
+        holdings: hRes.items || [],
+        cashflows: cfRes?.records || [],
+      };
+      const fname = `agy2_${activeLedgerId}_${new Date().toISOString().slice(0, 10)}.json`;
+      const mode = exportJsonNativeOrWeb(fname, payload);
+      triggerNativeHaptic('confirm');
+      pushToast(
+        mode === 'native_saf' ? '已调起系统文件选择器，请选择保存目录' : `已导出账本备份 ${fname}`,
+        'success'
+      );
+    } catch (e) {
+      pushToast(e instanceof Error ? e.message : '导出账本备份失败', 'error');
+    } finally {
+      setExportingLedger(false);
+    }
+  };
 
   useEffect(() => {
     const dlg = dialogRef.current;
@@ -637,7 +682,19 @@ export function DataCenterModal() {
           {/* ==================== Tab 3：冷备快照还原 ==================== */}
           {activeTab === 'backups' && (
             <div className="space-y-3">
-              <p className="text-slate-500">每次导入、编辑或删除持仓前系统都会自动留存不可变冷备快照，可随时一键可逆还原。</p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-slate-500">每次导入、编辑或删除持仓前系统都会自动留存不可变冷备快照，可随时一键还原或导出备份文件。</p>
+                <button
+                  type="button"
+                  disabled={exportingLedger}
+                  onClick={() => void handleExportCurrentLedger()}
+                  data-testid="btn-export-ledger-backup"
+                  className="px-3 py-1.5 rounded-md bg-[#0A1628] text-white font-semibold hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{exportingLedger ? '导出中...' : '导出当前账本 (JSON)'}</span>
+                </button>
+              </div>
               {loadingBackups ? (
                 <div className="py-8 text-center text-slate-400">正在加载本机冷备快照...</div>
               ) : backups.length === 0 ? (
@@ -719,16 +776,16 @@ export function DataCenterModal() {
                 <div className="space-y-0.5">
                   <div className="font-bold text-slate-900">手机端默认首屏（可自定义）</div>
                   <p className="text-[11px] text-slate-500">
-                    在手机或 Android 端（窄屏 &lt;768px）打开应用时优先展示的工作台；桌面端仍默认进入「量化实验室」。
+                    在手机或 Android 端（窄屏 &lt;768px）打开应用时优先展示的工作台；桌面端仍默认进入「量化方案」。
                   </p>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                   {(
                     [
-                      { id: 'market', label: '14:30 信号（默认）' },
-                      { id: 'holdings', label: '持仓止盈' },
-                      { id: 'rebalance', label: '调仓建议' },
-                      { id: 'quant_lab', label: '量化实验室' },
+                      { id: 'market', label: '市场信号（默认）' },
+                      { id: 'holdings', label: '持仓风控' },
+                      { id: 'rebalance', label: '调仓执行' },
+                      { id: 'quant_lab', label: '量化方案' },
                     ] as Array<{ id: MainTab; label: string }>
                   ).map((opt) => (
                     <button
@@ -736,6 +793,7 @@ export function DataCenterModal() {
                       type="button"
                       onClick={() => {
                         setMobileDefaultTab(opt.id);
+                        triggerNativeHaptic('tap');
                         pushToast(`手机端默认首屏已设为「${opt.label}」`, 'success');
                       }}
                       className={`py-2 px-2 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
@@ -747,6 +805,89 @@ export function DataCenterModal() {
                       {opt.label}
                     </button>
                   ))}
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-md bg-white border border-slate-200 space-y-2.5" data-testid="android-native-settings">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-bold text-slate-900 inline-flex items-center gap-1.5">
+                    <Shield className="w-4 h-4 text-blue-700" />
+                    <span>Android 客户端隐私与原生提醒</span>
+                  </div>
+                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px] font-semibold">
+                    {hasAndroidNative ? '原生通道已连接' : '仅 Android 安装包生效'}
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-100 text-[11px]">
+                  <div className="py-2 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="font-semibold text-slate-800">防截屏与切后台遮蔽（FLAG_SECURE）</div>
+                      <div className="text-slate-500">默认关闭；开启后切至多任务视图自动隐藏持仓画面并禁止截屏</div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!hasAndroidNative}
+                      onClick={() => {
+                        const next = setNativePrivacyShield(!privacyShield);
+                        setPrivacyShieldState(next);
+                        triggerNativeHaptic('confirm');
+                        pushToast(next ? '已开启防截屏与后台隐私遮蔽' : '已关闭防截屏遮蔽', 'default');
+                      }}
+                      className={`px-2.5 py-1 rounded text-[11px] font-semibold border shrink-0 cursor-pointer disabled:opacity-45 ${
+                        privacyShield
+                          ? 'bg-[#0A1628] text-white border-[#0A1628]'
+                          : 'bg-slate-50 text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      {privacyShield ? '已开启' : '已关闭'}
+                    </button>
+                  </div>
+                  <div className="py-2 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="font-semibold text-slate-800">指纹 / 锁屏身份验证</div>
+                      <div className="text-slate-500">默认关闭；开启后冷启动或切回后台超 3 分钟需系统验证解锁</div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!hasAndroidNative}
+                      onClick={() => {
+                        const next = setNativeBiometricLock(!biometricLock);
+                        setBiometricLockState(next);
+                        triggerNativeHaptic('confirm');
+                        pushToast(next ? '已开启本地账本身份锁' : '已关闭本地账本身份锁', 'default');
+                      }}
+                      className={`px-2.5 py-1 rounded text-[11px] font-semibold border shrink-0 cursor-pointer disabled:opacity-45 ${
+                        biometricLock
+                          ? 'bg-[#0A1628] text-white border-[#0A1628]'
+                          : 'bg-slate-50 text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      {biometricLock ? '已开启' : '已关闭'}
+                    </button>
+                  </div>
+                  <div className="py-2 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="font-semibold text-slate-800">工作日 14:25 尾盘决策本地提醒</div>
+                      <div className="text-slate-500">默认关闭；通过系统定时闹钟本地通知，零后台常驻耗电</div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!hasAndroidNative}
+                      onClick={() => {
+                        const next = setNativeCutoffReminder(!cutoffReminder);
+                        setCutoffReminderState(next);
+                        triggerNativeHaptic('confirm');
+                        pushToast(next ? '已开启工作日 14:25 本地提醒' : '已关闭 14:25 本地提醒', 'default');
+                      }}
+                      className={`px-2.5 py-1 rounded text-[11px] font-semibold border shrink-0 cursor-pointer disabled:opacity-45 ${
+                        cutoffReminder
+                          ? 'bg-[#0A1628] text-white border-[#0A1628]'
+                          : 'bg-slate-50 text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      {cutoffReminder ? '已开启' : '已关闭'}
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>

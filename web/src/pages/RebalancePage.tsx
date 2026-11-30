@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Copy, Check, RefreshCw, ChevronDown, ChevronRight, CalendarClock, Coins, Calculator, Clock, ShieldCheck } from 'lucide-react';
+import { Copy, Check, RefreshCw, ChevronDown, ChevronRight, CalendarClock, Coins, Calculator, Clock, ShieldCheck, Share2 } from 'lucide-react';
 import { api, type CutoffQuickBriefResponse, type DividendAdviceResponse, type RebalanceItem, type RebalanceResponse } from '../api/client';
 import { useWorkbench } from '../context/WorkbenchContext';
 import { HumanisticQuote } from '../components/HumanisticQuote';
+import { shareTextNativeOrCopy, triggerNativeHaptic } from '../utils/androidNative';
 
 export function RebalancePage() {
   const {
@@ -345,7 +346,23 @@ export function RebalancePage() {
             className="h-8 px-3 rounded-md text-xs font-semibold bg-amber-500 text-[#0A1628] hover:bg-amber-400 inline-flex items-center gap-1.5 cursor-pointer"
           >
             {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-            <span>{copied ? '已复制清单' : '复制参考清单'}</span>
+            <span>{copied ? '已复制清单' : '复制清单'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const txt = data?.cheat_sheet_text || '';
+              if (!txt) return;
+              triggerNativeHaptic('confirm');
+              void shareTextNativeOrCopy('AGY2 智投 · 调仓参考清单', txt).then((m) => {
+                if (m === 'copied') pushToast('已复制调仓参考清单至剪贴板', 'success');
+              });
+            }}
+            data-testid="btn-share-rebalance-list"
+            className="h-8 px-2.5 rounded-md text-xs font-medium bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Share2 className="w-3.5 h-3.5" />
+            <span>分享</span>
           </button>
           <button
             type="button"
@@ -353,7 +370,7 @@ export function RebalancePage() {
             className="h-8 px-3 rounded-md text-xs font-medium bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            <span>次日更新持仓</span>
+            <span>更新持仓</span>
           </button>
         </div>
       </section>
@@ -401,7 +418,7 @@ export function RebalancePage() {
                 {data.goal_comparison.before.historical_hit_rate_pct.toFixed(1)}%
               </div>
               <div className="text-[11px] text-slate-400 mt-0.5">
-                历史极差情况 (前5%最差)：{data.goal_comparison.before.p05_worst_return_pct.toFixed(2)}%
+                极差情景 (前5%分位)：{data.goal_comparison.before.p05_worst_return_pct.toFixed(2)}%
               </div>
             </div>
             <div className="p-4">
@@ -410,7 +427,7 @@ export function RebalancePage() {
                 {data.goal_comparison.after.historical_hit_rate_pct.toFixed(1)}%
               </div>
               <div className="text-[11px] text-slate-500 mt-0.5">
-                历史极差情况 (前5%最差)：{data.goal_comparison.after.p05_worst_return_pct.toFixed(2)}%
+                极差情景 (前5%分位)：{data.goal_comparison.after.p05_worst_return_pct.toFixed(2)}%
               </div>
             </div>
             <div className="p-4 bg-slate-50/40">

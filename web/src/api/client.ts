@@ -1070,6 +1070,12 @@ export function isMobileLocalCore(): boolean {
   return getTauriLocalCoreInvoke() !== null;
 }
 
+function getLocalSessionAuthToken(): string {
+  if (typeof document === 'undefined') return '';
+  const meta = document.querySelector('meta[name="agy2-session-token"]');
+  return meta?.getAttribute('content')?.trim() || '';
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const tauriInvoke = getTauriLocalCoreInvoke();
   if (tauriInvoke) {
@@ -1082,9 +1088,12 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
       throw new Error(typeof err === 'string' ? err : err instanceof Error ? err.message : '本地轻核调用失败');
     }
   }
+  const token = getLocalSessionAuthToken();
+  const baseHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) baseHeaders['X-AGY2-Token'] = token;
   const res = await fetch(`${API_BASE}${url}`, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
     ...init,
+    headers: { ...baseHeaders, ...(init?.headers as Record<string, string> | undefined) },
   });
   if (!res.ok) {
     let detail = `请求失败 (${res.status})`;
@@ -1429,7 +1438,12 @@ export const api = {
     fd.append('file', file);
     fd.append('mode', mode);
     if (ledger_id) fd.append('ledger_id', ledger_id);
-    const res = await fetch('/api/v1/import/ocr', { method: 'POST', body: fd });
+    const token = getLocalSessionAuthToken();
+    const res = await fetch('/api/v1/import/ocr', {
+      method: 'POST',
+      body: fd,
+      headers: token ? { 'X-AGY2-Token': token } : undefined,
+    });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err?.detail || `OCR 请求失败 (${res.status})`);
