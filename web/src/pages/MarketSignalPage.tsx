@@ -28,6 +28,8 @@ export function MarketSignalPage() {
     overview,
     activeLedgerId,
     refreshTick,
+    refreshing,
+    refreshAll,
     solvedContext,
     openInspector,
     pushToast,
@@ -35,6 +37,7 @@ export function MarketSignalPage() {
 
   const [loading, setLoading] = useState(true);
   const [votes, setVotes] = useState<Array<Record<string, unknown>>>([]);
+  const [validDimCount, setValidDimCount] = useState<number | null>(null);
   const [watchlist, setWatchlist] = useState<Array<{ code: string; name: string; change_pct: number }>>([]);
   const [etfPremiums, setEtfPremiums] = useState<EtfPremiumItem[]>([]);
   const [etfMeta, setEtfMeta] = useState<{ isOffline: boolean; timestamp: string; sourceLabel: string }>({
@@ -63,7 +66,10 @@ export function MarketSignalPage() {
       api.getPaperTrading(),
     ]).then(([v, w, ep, mf, pt]) => {
       if (!alive) return;
-      if (v.status === 'fulfilled') setVotes(v.value.votes || []);
+      if (v.status === 'fulfilled') {
+        setVotes(v.value.votes || []);
+        setValidDimCount(typeof v.value.valid_count === 'number' ? v.value.valid_count : null);
+      }
       if (w.status === 'fulfilled') setWatchlist(w.value.items || []);
       if (ep.status === 'fulfilled') {
         setEtfPremiums(ep.value.items || []);
@@ -147,10 +153,20 @@ export function MarketSignalPage() {
     { key: 'sh000688', name: '科创 50', role: '硬核科技弹性' },
     { key: 'sh000922', name: '中证红利', role: '高股息底仓锚' },
   ];
+  const allIndicesOffline =
+    Boolean(overview) &&
+    (overview?.index_feed_status === 'offline' ||
+      indexSpecs.every(({ key }) => !indices[key]?.point || Number(indices[key]?.point) <= 0));
 
-  const bullCount = votes.filter((v) => localizeSignal(v.signal ?? v.vote).tone === 'bull').length;
-  const bearCount = votes.filter((v) => localizeSignal(v.signal ?? v.vote).tone === 'bear').length;
-  const neutralCount = Math.max(0, votes.length - bullCount - bearCount);
+  const isVoteMissing = (v: Record<string, unknown>) =>
+    v.data_status === 'missing' || v.data_status === 'stale' || String(v.signal ?? v.vote ?? '').includes('缺失');
+  const activeVotes = votes.filter((v) => !isVoteMissing(v));
+  const effectiveValidCount = validDimCount !== null ? validDimCount : activeVotes.length;
+  const bullCount = activeVotes.filter((v) => localizeSignal(v.signal ?? v.vote).tone === 'bull').length;
+  const bearCount = activeVotes.filter((v) => localizeSignal(v.signal ?? v.vote).tone === 'bear').length;
+  const neutralCount = Math.max(0, activeVotes.length - bullCount - bearCount);
+  const showActionTag = Boolean(verdict?.action_tag && !(verdict?.short_label || '').includes(verdict.action_tag));
+  const hasHoldings = (overview?.holding_count ?? 0) > 0;
 
   return (
     <div className="space-y-4 fade-in" data-testid="market-signal-page">
@@ -162,13 +178,15 @@ export function MarketSignalPage() {
               <span className="px-2.5 py-0.5 rounded-md bg-[#0B192C] text-white text-[11px] font-bold">
                 {verdict?.short_label || '大势信号研判中'}
               </span>
-              {verdict?.action_tag && (
+              {showActionTag && (
                 <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 border border-blue-200 text-[11px] font-semibold">
-                  {verdict.action_tag}
+                  {verdict?.action_tag}
                 </span>
               )}
               <span className="text-[11px] text-slate-500">
-                {verdict?.data_safety_note
+                {!hasHoldings
+                  ? verdict?.data_safety_note || '当前空仓 · 暂未同步持仓净值'
+                  : verdict?.data_safety_note
                   ? verdict.data_safety_note
                   : overview?.is_official_nav
                   ? '已同步盘后官方净值'
@@ -196,29 +214,46 @@ export function MarketSignalPage() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 bg-slate-50/40 tabular-nums">
-          {indexSpecs.map(({ key, name, role }) => {
-            const q = indices[key];
-            const chg = q?.change_pct ?? null;
-            const up = chg !== null && chg >= 0;
-            return (
-              <div key={key} className="px-4 sm:px-5 py-3 flex items-center justify-between gap-2">
-                <div>
-                  <div className="text-xs font-bold text-slate-800">{q?.name || name}</div>
-                  <div className="text-[11px] text-slate-400">{role}</div>
-                </div>
-                <div className="text-right">
-                  <div className="text-sm font-extrabold font-mono text-slate-900">
-                    {q?.point ? Number(q.point).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '--'}
+        {allIndicesOffline ? (
+          <div
+            data-testid="index-offline-banner"
+            className="px-4 sm:px-5 py-3 bg-slate-50/60 border-t border-slate-200 flex items-center justify-between gap-3 text-xs"
+          >
+            <span className="text-slate-500">指数行情暂不可用（离线或未授权联网）</span>
+            <button
+              type="button"
+              onClick={() => void refreshAll()}
+              disabled={refreshing}
+              className="px-3 py-1 rounded-md border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-100 disabled:opacity-50 cursor-pointer shrink-0"
+            >
+              {refreshing ? '重试中...' : '重试'}
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 bg-slate-50/40 tabular-nums">
+            {indexSpecs.map(({ key, name, role }) => {
+              const q = indices[key];
+              const chg = q?.change_pct ?? null;
+              const up = chg !== null && chg >= 0;
+              return (
+                <div key={key} className="px-4 sm:px-5 py-3 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-slate-800">{q?.name || name}</div>
+                    <div className="text-[11px] text-slate-400">{role}</div>
                   </div>
-                  <div className={`text-xs font-bold font-mono ${chg === null ? 'text-slate-400' : up ? 'text-red-600' : 'text-emerald-600'}`}>
-                    {chg === null ? '--' : `${up ? '+' : ''}${Number(chg).toFixed(2)}%`}
+                  <div className="text-right">
+                    <div className="text-sm font-extrabold font-mono text-slate-900">
+                      {q?.point ? Number(q.point).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '--'}
+                    </div>
+                    <div className={`text-xs font-bold font-mono ${chg === null ? 'text-slate-400' : up ? 'text-red-600' : 'text-emerald-600'}`}>
+                      {chg === null ? '--' : `${up ? '+' : ''}${Number(chg).toFixed(2)}%`}
+                    </div>
                   </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* 2. 主双栏：左十维量化投票矩阵 | 右自选观察 + 场内 ETF 溢价监控 */}
@@ -231,9 +266,11 @@ export function MarketSignalPage() {
                 <Activity className="w-4 h-4 text-blue-700 shrink-0" />
                 <h2 className="text-[13px] font-bold text-slate-900">十维量化市场监测</h2>
               </div>
-              <p className="text-[11px] text-slate-500 mt-0.5">覆盖估值水位、利率利差、趋势动量与市场宽度</p>
+              <p className="text-[11px] text-slate-500 mt-0.5">覆盖估值水位、利率利差、趋势动量与市场宽度（估值类合并计票）</p>
             </div>
-            <span className="text-[11px] font-mono text-slate-400 tabular-nums whitespace-nowrap shrink-0">{votes.length} 维实算</span>
+            <span className="text-[11px] font-mono text-slate-500 tabular-nums whitespace-nowrap shrink-0">
+              有效 {effectiveValidCount}/{votes.length || 10} 维
+            </span>
           </div>
 
           {loading ? (
@@ -253,26 +290,36 @@ export function MarketSignalPage() {
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {votes.map((v, idx) => {
+                    const missingRow = isVoteMissing(v);
+                    const staleRow = v.data_status === 'stale';
                     const sig = localizeSignal(v.signal ?? v.vote);
                     const name = String(v.dimension || v.name || `维度 ${idx + 1}`);
                     const reason = String(v.reason || v.detail || v.indicator || '--');
                     return (
-                      <tr key={idx} className="hover:bg-slate-50/70">
-                        <td className="py-2 px-4 font-semibold text-slate-900 whitespace-nowrap">{name}</td>
-                        <td className="py-2 px-3 whitespace-nowrap">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[11px] font-bold ${
-                              sig.tone === 'bull'
-                                ? 'bg-red-50 text-red-700 border border-red-200'
-                                : sig.tone === 'bear'
-                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                : 'bg-slate-100 text-slate-600 border border-slate-200'
-                            }`}
-                          >
-                            {sig.label}
-                          </span>
+                      <tr key={idx} className={missingRow ? 'bg-slate-50/70 opacity-60' : 'hover:bg-slate-50/70'}>
+                        <td className={`py-2 px-4 font-semibold whitespace-nowrap ${missingRow ? 'text-slate-500' : 'text-slate-900'}`}>
+                          {name}
                         </td>
-                        <td className="py-2 px-4 text-slate-600 leading-relaxed">{reason}</td>
+                        <td className="py-2 px-3 whitespace-nowrap">
+                          {missingRow ? (
+                            <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-slate-100 text-slate-500 border border-slate-200">
+                              {staleRow ? '数据陈旧' : '数据缺失'}
+                            </span>
+                          ) : (
+                            <span
+                              className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                                sig.tone === 'bull'
+                                  ? 'bg-red-50 text-red-700 border border-red-200'
+                                  : sig.tone === 'bear'
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  : 'bg-slate-100 text-slate-600 border border-slate-200'
+                              }`}
+                            >
+                              {sig.label}
+                            </span>
+                          )}
+                        </td>
+                        <td className={`py-2 px-4 leading-relaxed ${missingRow ? 'text-slate-400' : 'text-slate-600'}`}>{reason}</td>
                       </tr>
                     );
                   })}
@@ -493,64 +540,156 @@ export function MarketSignalPage() {
           </div>
         </div>
 
-        {/* 右 6 列：模型组合实盘追踪 (C1~C5) */}
+        {/* 右 6 列：双轨模型实盘追踪 (C1~C5) */}
         <div className="lg:col-span-6 inst-panel rounded-xl overflow-hidden" data-testid="paper-trading-card">
           <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <Trophy className="w-4 h-4 text-amber-600 shrink-0" />
-                <h2 className="text-[13px] font-bold text-slate-900">模型组合实盘追踪（C1~C5）</h2>
+                <h2 className="text-[13px] font-bold text-slate-900">模型组合双轨验真（C1~C5）</h2>
                 <MetricTooltip specKey="paper_ledger" align="right" />
               </div>
-              <p className="text-[11px] text-slate-500 mt-0.5">样本外逐日按官方收盘净值记账 · 实扣申赎费率</p>
+              <p className="text-[11px] text-slate-500 mt-0.5">生产策略前向实盘跟踪 + 历史时点回测（含 90% 自助法置信区间）</p>
             </div>
             {paperTrading?.inception_date && (
               <span className="text-[10.5px] font-mono text-slate-500 tabular-nums whitespace-nowrap shrink-0">
-                起点 {paperTrading.inception_date}
+                回测起点 {paperTrading.inception_date}
               </span>
             )}
           </div>
-          {paperTrading && paperTrading.tiers && paperTrading.tiers.length > 0 ? (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left tabular-nums">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-white text-slate-500 text-[11px]">
-                    <th className="py-2.5 px-3.5 font-semibold whitespace-nowrap">风险档位</th>
-                    <th className="py-2.5 px-2 font-semibold text-right whitespace-nowrap">区间收益</th>
-                    <th className="py-2.5 px-2 font-semibold text-right whitespace-nowrap">超额沪深300</th>
-                    <th className="py-2.5 px-2 sm:px-3 font-semibold text-right whitespace-nowrap">最大回撤</th>
-                    <th className="hidden sm:table-cell py-2.5 px-3.5 font-semibold text-right whitespace-nowrap">摩擦 / 调仓</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {paperTrading.tiers.map((t) => (
-                    <tr key={t.tier} className="hover:bg-slate-50/70">
-                      <td className="py-2.5 px-3.5 whitespace-nowrap">
-                        <div className="font-bold text-slate-900">{t.label}</div>
-                        <div className="text-[10.5px] font-mono text-slate-400">
-                          净值 {t.latest_nav.toFixed(4)} · {t.total_days}日
+
+          {paperTrading ? (
+            <div className="divide-y divide-slate-200">
+              {/* 轨道 B：生产策略纯前向实盘 */}
+              <div className="p-3.5 sm:px-4 space-y-2 bg-white" data-testid="paper-track-production">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="text-xs font-bold text-slate-900">
+                    生产策略实盘跟踪
+                    <span className="ml-1.5 font-normal text-[11px] text-slate-500 tabular-nums">
+                      （自 {paperTrading.production_live?.started_at || '今日'} ·{' '}
+                      {paperTrading.production_live?.live_forward_days ?? 0} 个交易日）
+                    </span>
+                  </div>
+                  <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[10px] font-semibold">
+                    T+1 实盘前向
+                  </span>
+                </div>
+                {paperTrading.production_live?.tiers && paperTrading.production_live.tiers.length > 0 ? (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-[11.5px] text-left tabular-nums">
+                      <thead>
+                        <tr className="border-b border-slate-100 text-slate-500 text-[10.5px]">
+                          <th className="py-1.5 pr-2 font-semibold whitespace-nowrap">档位</th>
+                          <th className="py-1.5 px-2 font-semibold text-right whitespace-nowrap">累计收益</th>
+                          <th className="py-1.5 px-2 font-semibold text-right whitespace-nowrap">超额沪深300</th>
+                          <th className="py-1.5 pl-2 font-semibold text-right whitespace-nowrap">90% 置信区间</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {paperTrading.production_live.tiers.map((t) => {
+                          const ci = t.ci_vs_hs300;
+                          return (
+                            <tr key={`live-${t.tier}`}>
+                              <td className="py-1.5 pr-2 font-semibold text-slate-900 whitespace-nowrap">{t.tier} · {t.latest_nav.toFixed(4)}</td>
+                              <td className={`py-1.5 px-2 text-right font-mono font-bold ${t.total_return_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                                {t.total_return_pct >= 0 ? '+' : ''}
+                                {t.total_return_pct.toFixed(2)}%
+                              </td>
+                              <td className={`py-1.5 px-2 text-right font-mono font-semibold ${t.excess_vs_hs300_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                                {t.excess_vs_hs300_pct >= 0 ? '+' : ''}
+                                {t.excess_vs_hs300_pct.toFixed(2)}%
+                              </td>
+                              <td className="py-1.5 pl-2 text-right font-mono text-[10.5px] text-slate-500 whitespace-nowrap">
+                                {!ci || ci.status === 'insufficient'
+                                  ? `样本积累中 ${ci?.n_days ?? t.total_days}/20 日`
+                                  : `[${Number(ci.ci90_low_pct).toFixed(1)}%, ${Number(ci.ci90_high_pct).toFixed(1)}%]`}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-slate-500 py-1.5">
+                    已就绪：每日收盘后生成 C1~C5 推荐并自下一交易日 T+1 起只增不改累计实盘样本。
+                  </div>
+                )}
+              </div>
+
+              {/* 轨道 A：历史时点回测（含残余幸存者偏差） */}
+              <div data-testid="paper-track-backtest">
+                <div className="px-4 py-2 bg-slate-50/70 border-b border-slate-100 flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800">历史时点回测（含残余幸存者偏差）</span>
+                  <span className="text-[10.5px] font-mono text-slate-400">T-1 PIT 选池</span>
+                </div>
+                {paperTrading.tiers && paperTrading.tiers.length > 0 ? (
+                  <>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs text-left tabular-nums">
+                        <thead>
+                          <tr className="border-b border-slate-200 bg-white text-slate-500 text-[11px]">
+                            <th className="py-2 px-3.5 font-semibold whitespace-nowrap">风险档位</th>
+                            <th className="py-2 px-2 font-semibold text-right whitespace-nowrap">区间收益</th>
+                            <th className="py-2 px-2 font-semibold text-right whitespace-nowrap">超额 / 90% CI</th>
+                            <th className="py-2 px-2 sm:px-3 font-semibold text-right whitespace-nowrap">最大回撤</th>
+                            <th className="hidden sm:table-cell py-2 px-3.5 font-semibold text-right whitespace-nowrap">摩擦 / 调仓</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {paperTrading.tiers.map((t) => {
+                            const ci = t.ci_vs_hs300;
+                            const ciNotSig = Boolean(ci && ci.status === 'ok' && ci.significant === false);
+                            return (
+                              <tr key={t.tier} className="hover:bg-slate-50/70">
+                                <td className="py-2 px-3.5 whitespace-nowrap">
+                                  <div className="font-bold text-slate-900">{t.label}</div>
+                                  <div className="text-[10.5px] font-mono text-slate-400">
+                                    净值 {t.latest_nav.toFixed(4)} · {t.total_days}日
+                                  </div>
+                                </td>
+                                <td className={`py-2 px-2 text-right font-mono font-bold ${t.total_return_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                                  {t.total_return_pct >= 0 ? '+' : ''}
+                                  {t.total_return_pct.toFixed(2)}%
+                                </td>
+                                <td className="py-2 px-2 text-right">
+                                  <div className={`font-mono font-bold ${t.excess_vs_hs300_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                                    {t.excess_vs_hs300_pct >= 0 ? '+' : ''}
+                                    {t.excess_vs_hs300_pct.toFixed(2)}%
+                                  </div>
+                                  {ci && ci.status === 'ok' && (
+                                    <div className="text-[10px] font-mono text-slate-500">
+                                      [{Number(ci.ci90_low_pct).toFixed(1)}%, {Number(ci.ci90_high_pct).toFixed(1)}%]
+                                      {ciNotSig && <span className="ml-1 text-amber-700 font-sans">超额不显著</span>}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-2 px-2 sm:px-3 text-right font-mono text-slate-700">
+                                  {t.max_drawdown_pct.toFixed(2)}%
+                                </td>
+                                <td className="hidden sm:table-cell py-2 px-3.5 text-right font-mono text-[11px] text-slate-500">
+                                  -{t.cumulative_fee_pct.toFixed(2)}% / {t.rebalance_count}次
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="px-4 py-2.5 bg-slate-50/70 border-t border-slate-100 text-[11px] text-slate-500 leading-relaxed space-y-1">
+                      <div>
+                        同期沪深300全收益：<strong className="font-mono text-slate-700">{paperTrading.tiers[0].bench_hs300_return_pct >= 0 ? '+' : ''}{paperTrading.tiers[0].bench_hs300_return_pct.toFixed(2)}%</strong> · 严格采用截至前一日 PIT 选池与 T-1 锁定权重，实扣申购 0.12% / 赎回 0.50%（&lt;7天 1.50%）及国内 T+1 / QDII T+3 在途空仓期。
+                      </div>
+                      {(paperTrading.survivorship_note || paperTrading.tiers[0].survivorship_note) && (
+                        <div className="text-amber-800/90">
+                          {paperTrading.survivorship_note || paperTrading.tiers[0].survivorship_note}
                         </div>
-                      </td>
-                      <td className={`py-2.5 px-2 text-right font-mono font-bold ${t.total_return_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
-                        {t.total_return_pct >= 0 ? '+' : ''}
-                        {t.total_return_pct.toFixed(2)}%
-                      </td>
-                      <td className={`py-2.5 px-2 text-right font-mono font-bold ${t.excess_vs_hs300_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
-                        {t.excess_vs_hs300_pct >= 0 ? '+' : ''}
-                        {t.excess_vs_hs300_pct.toFixed(2)}%
-                      </td>
-                      <td className="py-2.5 px-2 sm:px-3 text-right font-mono text-slate-700">
-                        {t.max_drawdown_pct.toFixed(2)}%
-                      </td>
-                      <td className="hidden sm:table-cell py-2.5 px-3.5 text-right font-mono text-[11px] text-slate-500">
-                        -{t.cumulative_fee_pct.toFixed(2)}% / {t.rebalance_count}次
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <div className="px-4 py-2.5 bg-slate-50/70 border-t border-slate-100 text-[11px] text-slate-500 leading-relaxed">
-                同期沪深300全收益：<strong className="font-mono text-slate-700">{paperTrading.tiers[0].bench_hs300_return_pct >= 0 ? '+' : ''}{paperTrading.tiers[0].bench_hs300_return_pct.toFixed(2)}%</strong> · 严格采用 T-1 锁定权重 × T 日官方收盘净值逐日验证，季度迟滞调仓实扣申购 0.12% / 赎回 0.50%。
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <div className="p-4 text-xs text-slate-400 text-center">历史时点回测数据加载中...</div>
+                )}
               </div>
             </div>
           ) : (

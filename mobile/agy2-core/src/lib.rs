@@ -211,10 +211,11 @@ mod tests {
             assert!(res.is_ok(), "Route {m} {u} failed: {:?}", res.err());
         }
 
-        // Verify exact overview.indices keys expected by TopBar & MarketSignalPage (no '--'!)
+        // Verify exact overview.indices keys expected by TopBar & MarketSignalPage
         let ov = engine.dispatch("GET", "/api/v1/overview", None).unwrap();
         for k in ["sh000300", "sh000688", "sh000922"] {
-            assert!(ov["indices"][k]["point"].as_f64().unwrap_or(0.0) > 0.0, "Missing index {k}");
+            assert!(ov["indices"][k].is_object(), "Missing index key {k}");
+            assert!(ov["indices"][k]["point"].is_null(), "Offline index {k} must not fabricate fund NAV");
         }
         // Verify full 10-dimension real votes
         let tdv = engine.dispatch("GET", "/api/v1/diagnose/ten_dim_votes", None).unwrap();
@@ -323,15 +324,16 @@ mod tests {
             )
             .unwrap();
 
-        // 1. Direction 1: Record 8 paired intraday vs official days with 0.80 scale drift -> verify OLS & self-repair
+        // 1. Direction 1: Record 10 paired intraday vs official days with 0.80 scale drift -> verify OLS & self-repair
         let mut book = engine.store.load_valuation_error_book();
         let mut days = std::collections::HashMap::new();
-        for (i, e) in [1.2_f64, -0.9, 2.0, -1.5, 0.8, 1.6, -1.1, 1.4].iter().enumerate() {
+        for (i, e) in [1.2_f64, -0.9, 2.0, -1.5, 0.8, 1.6, -1.1, 1.4, -0.6, 1.8].iter().enumerate() {
             days.insert(
                 format!("2026-10-{:02}", i + 10),
                 ledger_store::ValDayPair {
                     est_chg_pct: Some(*e),
                     official_chg_pct: Some((*e) * 0.80),
+                    est_captured_at: Some(format!("2026-10-{:02} 14:52:00", i + 10)),
                 },
             );
         }
@@ -393,5 +395,59 @@ mod tests {
             extra.managers.len(),
             extra.top_stocks.len()
         );
+    }
+
+    #[test]
+    fn test_v273_rust_correctness_invariants() {
+        let raw = build_synthetic_compact_bundle();
+        let td = tempfile::tempdir().unwrap();
+        let engine = Agy2Engine::from_tar_gz_bytes(&raw, td.path().to_path_buf())
+            .unwrap()
+            .with_network(false);
+
+        // 1. Offline 0 holdings: indices must NOT fabricate fund NAV as index point; is_official_nav must be false
+        let ov = engine.dispatch("GET", "/api/v1/overview", None).unwrap();
+        assert_eq!(ov["holding_count"].as_u64().unwrap(), 0);
+        assert_eq!(ov["is_official_nav"].as_bool().unwrap(), false);
+        assert_eq!(ov["index_feed_status"], "offline");
+        for sym in ["sh000300", "sh000688", "sh000922"] {
+            assert!(ov["indices"][sym]["point"].is_null(), "index {sym} point must be null when offline");
+            assert_eq!(ov["indices"][sym]["unavailable_reason"], "offline");
+        }
+
+        // 2. ERP & spread missing in synthetic bundle: dimensions 4 & 5 must have data_status=="missing"
+        let votes = engine.dispatch("GET", "/api/v1/diagnose/ten_dim_votes", None).unwrap();
+        let arr = votes["votes"].as_array().unwrap();
+        let d4 = arr.iter().find(|v| v["dimension"] == "股债性价比(ERP)").unwrap();
+        let d5 = arr.iter().find(|v| v["dimension"] == "中美10Y利差").unwrap();
+        assert_eq!(d4["data_status"], "missing");
+        assert_eq!(d5["data_status"], "missing");
+        assert_eq!(d4["signal"], "数据缺失");
+        assert_eq!(votes["valid_count"].as_u64().unwrap(), 8);
+
+        // 3. Valuation capture window filter: 10:30 AM write ignored, 14:50 write recorded
+        use chrono::{FixedOffset, TimeZone};
+        let tz = FixedOffset::east_opt(8 * 3600).unwrap();
+        let mut qmap = std::collections::HashMap::new();
+        qmap.insert(
+            "110020".to_string(),
+            live_net::LiveFundQuote {
+                code: "110020".into(),
+                name: "易方达沪深300ETF联接A".into(),
+                nav: 1.32,
+                chg_pct: 1.5,
+                nav_date: "2026-11-30".into(),
+                is_official_nav: false,
+            },
+        );
+        engine.store.ingest_valuation_quotes_at(&qmap, tz.with_ymd_and_hms(2026, 11, 30, 10, 30, 0).unwrap());
+        let b1 = engine.store.load_valuation_error_book();
+        assert!(b1.funds.get("110020").is_none());
+
+        engine.store.ingest_valuation_quotes_at(&qmap, tz.with_ymd_and_hms(2026, 11, 30, 14, 50, 0).unwrap());
+        let b2 = engine.store.load_valuation_error_book();
+        let pair = &b2.funds["110020"].days["2026-11-30"];
+        assert!(pair.est_chg_pct.is_some());
+        assert!(pair.est_captured_at.as_deref().unwrap().contains("14:50"));
     }
 }

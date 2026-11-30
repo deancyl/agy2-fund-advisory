@@ -4170,6 +4170,31 @@ class SmartExecutionDCAEngine:
 
 
 
+CB_DERISK_PCT = 10.0
+_EQUITY_TARGET_STATE_PATH = runtime_paths.get_cache_dir() / "equity_target_state.json"
+
+
+def _load_equity_target_state(state_path: Path) -> Dict[str, int]:
+    try:
+        if state_path.is_file():
+            raw = json.loads(state_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return {str(k): int(v) for k, v in raw.items() if isinstance(v, (int, float))}
+    except Exception:
+        pass
+    return {}
+
+
+def _save_equity_target_state(state_path: Path, state: Dict[str, int]) -> None:
+    try:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = state_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, state_path)
+    except Exception:
+        pass
+
+
 def compute_ten_dimension_votes(
     snapshot: Optional[Dict[str, Any]] = None,
     macro_multi: Optional[Dict[str, Any]] = None,
@@ -4179,17 +4204,8 @@ def compute_ten_dimension_votes(
 ) -> Dict[str, Any]:
     """
     【十维全息投顾量化投票模型与仓位因果传导算子】
-    显式输出 10 个维度的量化评分、多空投票裁决、因果逻辑与仓位增减项：
-    ① 宏观经济 (cgb_10y)
-    ② 货币政策 (dr007, dr007_bp)
-    ③ 股债ERP (erp_percentile, erp_val)
-    ④ 国际联动 (us_yield_10y, cgb_us_spread_bp)
-    ⑤ 外汇锁汇 (usdcnh_rate, usdcnh_chg)
-    ⑥ 产业估值 (radar_top3)
-    ⑦ 资金情绪 (crowding_score, momentum_exhaustion)
-    ⑧ 技术信噪比 (bias_20, er_snr)
-    ⑨ 历史同温层 (inflection_point_ruler)
-    ⑩ 期权IV与黑天鹅 (ivix, dynamic_correlation)
+    显式输出 10 个维度的量化评分、多空投票裁决、data_status（ok/missing/stale）、
+    factor_group（估值③⑥⑨复合去重）与防守降仓/不调仓滞后保护。
     """
     snap = snapshot or {}
     mm = macro_multi or {}
@@ -4202,7 +4218,6 @@ def compute_ten_dimension_votes(
     if _snap_date_str:
         try:
             _lag_days = (_dt_fresh.now().date() - _dt_fresh.strptime(_snap_date_str, "%Y-%m-%d").date()).days
-            # 超过 5 个自然日（约 3 个交易日以上）判定为陈旧截面
             if _lag_days > 5:
                 _is_macro_stale = True
         except Exception:
@@ -4214,6 +4229,7 @@ def compute_ten_dimension_votes(
     has_dr007_data = bool(snap.get("dr007") or snap.get("dr007_spread_bp"))
     dr007 = float(snap.get("dr007") or 0.0)
     dr007_bp = float(snap.get("dr007_spread_bp") or 0.0)
+    has_erp_data = snap.get("erp_percentile") is not None
     erp_pct = float(snap.get("erp_percentile") or 0.0)
     erp_val = float(snap.get("erp_val") or 0.0)
 
@@ -4228,77 +4244,84 @@ def compute_ten_dimension_votes(
 
     has_bias_data = snap.get("bias_20") is not None
     bias_20 = float(snap.get("bias_20") or 0.0)
-    has_er_data = snap.get("er_snr") is not None
     er_snr = float(snap.get("er_snr") or 0.35)
 
-    # 1. 宏观经济 (新鲜度门禁：若数据缺失或超3个交易日陈旧强制中立化)
+    # 1. 宏观经济
     if not has_cgb_data or cgb_10y <= 0.0 or _is_macro_stale:
         d1_score = 50.0; d1_vote = "NEUTRAL"; d1_delta = 0.0
-        d1_reason = f"数据截面({_snap_date_str})已超3个交易日未更新，已中立化" if _is_macro_stale else "10Y国债数据暂未更新，已中立化不参与仓位加减"
+        d1_status = "stale" if _is_macro_stale else "missing"
+        d1_reason = f"数据截面({_snap_date_str})已超3个交易日未更新，本维已中立化" if _is_macro_stale else "10Y国债数据暂未更新，本维不参与计票"
     elif cgb_10y <= 1.80:
-        d1_score = 85.0; d1_vote = "BULL"; d1_delta = 3.0
-        d1_reason = f"10Y国债 {cgb_10y:.2f}% 处于极低水位，无风险利率下行托底资产估值"
+        d1_score = 85.0; d1_vote = "BULL"; d1_delta = 3.0; d1_status = "ok"
+        d1_reason = f"10Y国债 {cgb_10y:.2f}%（<=1.80% 判偏多），低无风险利率支撑权益估值"
     elif cgb_10y <= 2.30:
-        d1_score = 70.0; d1_vote = "NEUTRAL"; d1_delta = 0.0
-        d1_reason = f"10Y国债 {cgb_10y:.2f}% 处于合理常态中枢，宏观预期平稳"
+        d1_score = 70.0; d1_vote = "NEUTRAL"; d1_delta = 0.0; d1_status = "ok"
+        d1_reason = f"10Y国债 {cgb_10y:.2f}%（1.80%~2.30% 判中性），宏观利率预期平稳"
     else:
-        d1_score = 45.0; d1_vote = "BEAR"; d1_delta = -3.0
-        d1_reason = f"10Y国债 {cgb_10y:.2f}% 利率中枢上行，对权益分母端构成折现压制"
+        d1_score = 45.0; d1_vote = "BEAR"; d1_delta = -3.0; d1_status = "ok"
+        d1_reason = f"10Y国债 {cgb_10y:.2f}%（>2.30% 判偏空），利率上行对分母端构成折现压制"
 
-    # 2. 货币政策 (新鲜度门禁：若数据缺失或超3个交易日陈旧强制中立化)
+    # 2. 货币政策
     if not has_dr007_data or dr007 <= 0.0 or _is_macro_stale:
         d2_score = 50.0; d2_vote = "NEUTRAL"; d2_delta = 0.0
-        d2_reason = f"数据截面({_snap_date_str})已超3个交易日未更新，已中立化" if _is_macro_stale else "DR007流动性数据暂未更新，已中立化不参与仓位加减"
+        d2_status = "stale" if _is_macro_stale else "missing"
+        d2_reason = f"数据截面({_snap_date_str})已超3个交易日未更新，本维已中立化" if _is_macro_stale else "DR007流动性数据暂未更新，本维不参与计票"
     elif dr007_bp <= 0.0:
-        d2_score = 90.0; d2_vote = "BULL"; d2_delta = 5.0
-        d2_reason = f"DR007为 {dr007:.3f}% (利差 {dr007_bp:+.1f}bp)，银行间资金面合理充裕宽松"
+        d2_score = 90.0; d2_vote = "BULL"; d2_delta = 5.0; d2_status = "ok"
+        d2_reason = f"DR007 {dr007:.3f}%，利差 {dr007_bp:+.1f}bp（<=0bp 判偏多），资金面合理充裕"
     elif dr007_bp <= 25.0:
-        d2_score = 65.0; d2_vote = "BULL"; d2_delta = 3.0
-        d2_reason = f"资金面处于中性偏松平衡区间 (DR007利差 {dr007_bp:+.1f}bp)"
+        d2_score = 65.0; d2_vote = "BULL"; d2_delta = 3.0; d2_status = "ok"
+        d2_reason = f"DR007 {dr007:.3f}%，利差 {dr007_bp:+.1f}bp（0~25bp 偏松判偏多）"
     else:
-        d2_score = 35.0; d2_vote = "BEAR"; d2_delta = -3.0
-        d2_reason = f"DR007利差 {dr007_bp:+.1f}bp 边际收紧，流动性摩擦升高"
+        d2_score = 35.0; d2_vote = "BEAR"; d2_delta = -3.0; d2_status = "ok"
+        d2_reason = f"DR007利差 {dr007_bp:+.1f}bp（>25bp 判偏空），资金面边际收紧"
 
-    # 3. 股债ERP
-    if erp_pct >= 75.0:
-        d3_score = 95.0; d3_vote = "BULL"; d3_delta = 10.0
-        d3_reason = f"沪深300 ERP达 {erp_val:.2f}% (历史分位 {erp_pct:.1f}%)，处于绝对黄金击球区"
+    # 3. 股债ERP (归属 valuation 因子组)
+    if not has_erp_data or _is_macro_stale:
+        d3_score = 50.0; d3_vote = "NEUTRAL"; d3_delta = 0.0
+        d3_status = "stale" if _is_macro_stale else "missing"
+        d3_reason = f"数据截面({_snap_date_str})已超3个交易日未更新，本维已中立化" if _is_macro_stale else "股债ERP数据暂未更新，本维不参与计票"
+    elif erp_pct >= 75.0:
+        d3_score = 95.0; d3_vote = "BULL"; d3_delta = 10.0; d3_status = "ok"
+        d3_reason = f"沪深300 ERP {erp_val:.2f}%，历史分位 {erp_pct:.1f}%（>=75% 判偏多）"
     elif erp_pct >= 45.0:
-        d3_score = 60.0; d3_vote = "NEUTRAL"; d3_delta = 0.0
-        d3_reason = f"股债性价比中性均衡 (ERP分位 {erp_pct:.1f}%)"
+        d3_score = 60.0; d3_vote = "NEUTRAL"; d3_delta = 0.0; d3_status = "ok"
+        d3_reason = f"沪深300 ERP {erp_val:.2f}%，历史分位 {erp_pct:.1f}%（45%~75% 判中性）"
     else:
-        d3_score = 30.0; d3_vote = "BEAR"; d3_delta = -8.0
-        d3_reason = f"ERP分位仅 {erp_pct:.1f}% 偏向高估区，权益性价比收敛"
+        d3_score = 30.0; d3_vote = "BEAR"; d3_delta = -8.0; d3_status = "ok"
+        d3_reason = f"沪深300 ERP {erp_val:.2f}%，历史分位 {erp_pct:.1f}%（<45% 判偏空）"
 
-    # 4. 国际联动 (新鲜度门禁：若美债或利差缺失或超3个交易日陈旧强制中立化)
+    # 4. 国际联动
     if not has_us10y_data or us_10y <= 0.0 or _is_macro_stale:
         d4_score = 50.0; d4_vote = "NEUTRAL"; d4_delta = 0.0
-        d4_reason = f"数据截面({_snap_date_str})已超3个交易日未更新，已中立化" if _is_macro_stale else "中美利差与海外高息数据暂未更新，已中立化不参与仓位加减"
+        d4_status = "stale" if _is_macro_stale else "missing"
+        d4_reason = f"数据截面({_snap_date_str})已超3个交易日未更新，本维已中立化" if _is_macro_stale else "中美利差与海外高息数据暂未更新，本维不参与计票"
     elif spread_bp < -250.0:
-        d4_score = 45.0; d4_vote = "BEAR"; d4_delta = -3.0
-        d4_reason = f"中美10Y利差倒挂 {spread_bp:+.1f}bp (美债 {us_10y:.2f}%)，海外高息压制外资流动性"
+        d4_score = 45.0; d4_vote = "BEAR"; d4_delta = -3.0; d4_status = "ok"
+        d4_reason = f"中美10Y利差 {spread_bp:+.1f}bp，美债 {us_10y:.2f}%（<-250bp 判偏空）"
     elif spread_bp >= -150.0:
-        d4_score = 70.0; d4_vote = "BULL"; d4_delta = 2.0
-        d4_reason = f"中美利差倒挂明显收窄至 {spread_bp:+.1f}bp，外流压力大幅趋缓"
+        d4_score = 70.0; d4_vote = "BULL"; d4_delta = 2.0; d4_status = "ok"
+        d4_reason = f"中美10Y利差 {spread_bp:+.1f}bp，美债 {us_10y:.2f}%（>=-150bp 判偏多）"
     else:
-        d4_score = 55.0; d4_vote = "NEUTRAL"; d4_delta = 0.0
-        d4_reason = f"中美利差倒挂 {spread_bp:+.1f}bp，海外市场震荡消化"
+        d4_score = 55.0; d4_vote = "NEUTRAL"; d4_delta = 0.0; d4_status = "ok"
+        d4_reason = f"中美10Y利差 {spread_bp:+.1f}bp，美债 {us_10y:.2f}%（-250~-150bp 判中性）"
 
-    # 5. 外汇锁汇 (新鲜度门禁：若汇率数据缺失或超3个交易日陈旧强制中立化)
+    # 5. 外汇锁汇
     if not has_usdcnh_data or usdcnh_rate <= 0.0 or _is_macro_stale:
         d5_score = 50.0; d5_vote = "NEUTRAL"; d5_delta = 0.0
-        d5_reason = f"数据截面({_snap_date_str})已超3个交易日未更新，已中立化" if _is_macro_stale else "离岸人民币汇率数据暂未更新，已中立化不参与仓位加减"
+        d5_status = "stale" if _is_macro_stale else "missing"
+        d5_reason = f"数据截面({_snap_date_str})已超3个交易日未更新，本维已中立化" if _is_macro_stale else "离岸人民币汇率数据暂未更新，本维不参与计票"
     elif abs(usdcnh_chg) <= 0.25:
-        d5_score = 80.0; d5_vote = "BULL"; d5_delta = 2.0
-        d5_reason = f"离岸人民币现汇 {usdcnh_rate:.4f} 运行平稳 (日变动 {usdcnh_chg:+.2f}%)，双向波动可控"
+        d5_score = 80.0; d5_vote = "BULL"; d5_delta = 2.0; d5_status = "ok"
+        d5_reason = f"离岸人民币 {usdcnh_rate:.4f}，日变动 {usdcnh_chg:+.2f}%（±0.25% 内稳态判偏多）"
     elif usdcnh_chg < -0.25:
-        d5_score = 85.0; d5_vote = "BULL"; d5_delta = 3.0
-        d5_reason = f"人民币汇率呈现升值态势 ({usdcnh_chg:+.2f}%)，资产吸引力增强"
+        d5_score = 85.0; d5_vote = "BULL"; d5_delta = 3.0; d5_status = "ok"
+        d5_reason = f"离岸人民币 {usdcnh_rate:.4f}，日变动 {usdcnh_chg:+.2f}%（<-0.25% 升值判偏多）"
     else:
-        d5_score = 40.0; d5_vote = "BEAR"; d5_delta = -3.0
-        d5_reason = f"离岸汇率单日承压变动 {usdcnh_chg:+.2f}%，需警惕资金跨市场流出"
+        d5_score = 40.0; d5_vote = "BEAR"; d5_delta = -3.0; d5_status = "ok"
+        d5_reason = f"离岸人民币 {usdcnh_rate:.4f}，日变动 {usdcnh_chg:+.2f}%（>+0.25% 承压判偏空）"
 
-    # ── 6. 产业估值真数据驱动 (全市场 14 赛道穿透) ─────────────────
+    # ── 6. 产业估值真数据驱动 (归属 valuation 因子组) ─────────────────
     all_sectors = kwargs.get("all_sectors") or kwargs.get("sectors")
     if not all_sectors:
         try:
@@ -4312,31 +4335,37 @@ def compute_ten_dimension_votes(
         except Exception:
             all_sectors = []
 
-    # 提取前三大机会赛道
     top3 = radar_top3[:3] if (radar_top3 and len(radar_top3) >= 1) else (all_sectors[:3] if all_sectors else [])
     top3_vals = [float(s.get("val_percentile", 50.0)) for s in top3 if s.get("val_percentile") is not None]
-    top3_val_avg = float(np.mean(top3_vals)) if top3_vals else 41.1
-
     all_vals = [float(s.get("val_percentile", 50.0)) for s in all_sectors if s.get("val_percentile") is not None]
-    market_val_median = float(np.median(all_vals)) if all_vals else 50.5
 
-    if top3_val_avg <= 35.0:
-        d6_score = 85.0
-        d6_vote = "BULL"
-        d6_delta = 5.0
-        d6_reason = f"前三大机会赛道平均估值分位 {top3_val_avg:.1f}% (<=35%) 处于低估击球区，全市场估值中位数 {market_val_median:.1f}%，具备结构性配置价值"
-    elif market_val_median > 70.0:
-        d6_score = 40.0
-        d6_vote = "BEAR"
-        d6_delta = -5.0
-        d6_reason = f"全市场估值中位数达 {market_val_median:.1f}% (>70%) 呈现全面高估风险，前三大赛道估值分位 {top3_val_avg:.1f}%，需下调仓位防御"
-    else:
-        d6_score = 65.0
+    if not top3_vals and not all_vals:
+        d6_score = 50.0
         d6_vote = "NEUTRAL"
         d6_delta = 0.0
-        d6_reason = f"前三大机会赛道平均估值分位 {top3_val_avg:.1f}%，全市场估值中位数 {market_val_median:.1f}%，产业估值处于合理中枢震荡区间"
+        d6_status = "missing"
+        d6_reason = "全市场赛道估值分位数据暂未获取，本维不参与计票"
+    else:
+        top3_val_avg = float(np.mean(top3_vals)) if top3_vals else float(np.median(all_vals))
+        market_val_median = float(np.median(all_vals)) if all_vals else top3_val_avg
+        d6_status = "ok"
+        if top3_val_avg <= 35.0:
+            d6_score = 85.0
+            d6_vote = "BULL"
+            d6_delta = 5.0
+            d6_reason = f"前三大赛道均值估值分位 {top3_val_avg:.1f}%（<=35% 判偏多），全市场中位数 {market_val_median:.1f}%"
+        elif market_val_median > 70.0:
+            d6_score = 40.0
+            d6_vote = "BEAR"
+            d6_delta = -5.0
+            d6_reason = f"全市场估值中位数 {market_val_median:.1f}%（>70% 判偏空），前三大赛道均值 {top3_val_avg:.1f}%"
+        else:
+            d6_score = 65.0
+            d6_vote = "NEUTRAL"
+            d6_delta = 0.0
+            d6_reason = f"前三大赛道估值分位 {top3_val_avg:.1f}%，全市场中位数 {market_val_median:.1f}%（35%~70% 判中性）"
 
-    # ── 7. 资金情绪多维融合 (两市成交额 + 上涨家数占比 + 14赛道反拥挤安全分，严禁静态硬编码兜底) ──
+    # ── 7. 资金情绪多维融合 ──
     all_crowds = [float(s.get("crowding_score", s.get("s_crowd", 85.0))) for s in all_sectors if (s.get("crowding_score") is not None or s.get("s_crowd") is not None)]
     avg_crowd = float(np.mean(all_crowds)) if all_crowds else float(snap.get("crowding_score", 85.0))
 
@@ -4362,8 +4391,10 @@ def compute_ten_dimension_votes(
         d7_score = 50.0
         d7_vote = "NEUTRAL"
         d7_delta = 0.0
-        d7_reason = "两市实时成交额与涨跌广度暂未获取，已中立化不参与仓位加减（严禁使用静态兜底数）"
+        d7_status = "missing"
+        d7_reason = "两市实时成交额与涨跌广度暂未获取，本维不参与计票"
     else:
+        d7_status = "ok"
         turnover_str = str(mb_data.get("turnover_str"))
         up_pct = float(mb_data.get("up_pct"))
         is_overheated = has_exhaustion or (up_pct >= 85.0) or (bias_20 > 6.0)
@@ -4372,53 +4403,53 @@ def compute_ten_dimension_votes(
             d7_score = 40.0
             d7_vote = "BEAR"
             d7_delta = -5.0
-            d7_reason = f"14赛道反拥挤安全分（分越高越不拥挤）仅 {avg_crowd:.1f}分 (<55分) 或触发动量衰竭预警 (两市成交 {turnover_str}，多方占比 {up_pct:.1f}%)，资金情绪退潮承压"
+            d7_reason = f"反拥挤安全分 {avg_crowd:.1f}分（<55分判偏空），两市成交 {turnover_str}，上涨占比 {up_pct:.1f}%"
         elif avg_crowd >= 72.0 and not is_overheated:
             d7_score = 80.0
             d7_vote = "BULL"
             d7_delta = 2.0
-            d7_reason = f"两市成交额 {turnover_str}，多方占比 {up_pct:.1f}%，14赛道反拥挤安全分（分越高越不拥挤）达 {avg_crowd:.1f}分 (>=72分且未过热)，情绪健康做多"
+            d7_reason = f"两市成交 {turnover_str}，上涨占比 {up_pct:.1f}%（<85%），反拥挤安全分 {avg_crowd:.1f}分（>=72分判偏多）"
         else:
             d7_score = 65.0
             d7_vote = "NEUTRAL"
             d7_delta = 0.0
-            d7_reason = f"两市成交额 {turnover_str}，多方占比 {up_pct:.1f}%，14赛道反拥挤安全分（分越高越不拥挤）为 {avg_crowd:.1f}分，情绪中性平衡"
+            d7_reason = f"两市成交 {turnover_str}，上涨占比 {up_pct:.1f}%，反拥挤安全分 {avg_crowd:.1f}分（中性区间）"
 
-    # 8. 技术信噪比 (新鲜度门禁：若均线与信噪比数据缺失强制中立化)
+    # 8. 技术信噪比
     if not has_bias_data:
-        d8_score = 50.0; d8_vote = "NEUTRAL"; d8_delta = 0.0
-        d8_reason = "技术均线与信噪比数据暂未更新，已中立化不参与仓位加减"
+        d8_score = 50.0; d8_vote = "NEUTRAL"; d8_delta = 0.0; d8_status = "missing"
+        d8_reason = "技术均线与信噪比数据暂未更新，本维不参与计票"
     elif bias_20 > 6.0:
-        d8_score = 35.0; d8_vote = "BEAR"; d8_delta = -5.0
-        d8_reason = f"沪深300 MA20乖离达 {bias_20:+.1f}% 严重超买，触发均值回归折价约束"
+        d8_score = 35.0; d8_vote = "BEAR"; d8_delta = -5.0; d8_status = "ok"
+        d8_reason = f"沪深300 MA20乖离 {bias_20:+.1f}%（>6.0% 过热判偏空），信噪比 {er_snr:.2f}"
     elif -4.0 <= bias_20 <= 0.0:
-        d8_score = 70.0; d8_vote = "NEUTRAL"; d8_delta = 0.0
-        d8_reason = f"指数回踩 MA20 良性蓄势 (乖离 {bias_20:+.1f}%)，信噪比 {er_snr:.2f}"
+        d8_score = 70.0; d8_vote = "NEUTRAL"; d8_delta = 0.0; d8_status = "ok"
+        d8_reason = f"MA20乖离 {bias_20:+.1f}%（-4.0%~0.0% 回踩判中性），信噪比 {er_snr:.2f}"
     elif bias_20 > 0.0:
-        d8_score = 75.0; d8_vote = "BULL"; d8_delta = 2.0
-        d8_reason = f"指数站稳 20日均线上方 (乖离 {bias_20:+.1f}%)，均线多头共振"
+        d8_score = 75.0; d8_vote = "BULL"; d8_delta = 2.0; d8_status = "ok"
+        d8_reason = f"MA20乖离 {bias_20:+.1f}%（0.0%~6.0% 稳步上行判偏多），信噪比 {er_snr:.2f}"
     else:
-        d8_score = 65.0; d8_vote = "NEUTRAL"; d8_delta = 0.0
-        d8_reason = f"均线水下负乖离超卖修复 (乖离 {bias_20:+.1f}%)"
+        d8_score = 65.0; d8_vote = "NEUTRAL"; d8_delta = 0.0; d8_status = "ok"
+        d8_reason = f"MA20乖离 {bias_20:+.1f}%（<-4.0% 超卖修复判中性），信噪比 {er_snr:.2f}"
 
-    # 9. 历史同温层 (新鲜度门禁：若同温层数据缺失强制中立化)
+    # 9. 历史同温层 (归属 valuation 因子组)
     has_ruler_data = (kwargs.get("ruler_multiplier") is not None) or (snap.get("ruler_multiplier") is not None)
     raw_ruler = kwargs.get("ruler_multiplier") if kwargs.get("ruler_multiplier") is not None else snap.get("ruler_multiplier")
     ruler_mult = float(raw_ruler) if has_ruler_data else 1.0
     if not has_ruler_data:
-        d9_score = 50.0; d9_vote = "NEUTRAL"; d9_delta = 0.0
-        d9_reason = "历史三大拐点对照尺数据暂未更新，已中立化不参与仓位加减"
+        d9_score = 50.0; d9_vote = "NEUTRAL"; d9_delta = 0.0; d9_status = "missing"
+        d9_reason = "历史拐点对照尺数据暂未更新，本维不参与计票"
     elif ruler_mult >= 1.50:
-        d9_score = 90.0; d9_vote = "BULL"; d9_delta = 5.0
-        d9_reason = f"历史三大拐点对照尺达 {ruler_mult:.2f}x，高度贴近2022/2024底部反转击球区"
+        d9_score = 90.0; d9_vote = "BULL"; d9_delta = 5.0; d9_status = "ok"
+        d9_reason = f"周期对照尺 {ruler_mult:.2f}x（>=1.50x 底部击球区判偏多）"
     elif ruler_mult >= 0.80:
-        d9_score = 65.0; d9_vote = "NEUTRAL"; d9_delta = 0.0
-        d9_reason = f"周期对照尺处于 {ruler_mult:.2f}x 正常中枢震荡区间"
+        d9_score = 65.0; d9_vote = "NEUTRAL"; d9_delta = 0.0; d9_status = "ok"
+        d9_reason = f"周期对照尺 {ruler_mult:.2f}x（0.80x~1.50x 常态区间判中性）"
     else:
-        d9_score = 30.0; d9_vote = "BEAR"; d9_delta = -8.0
-        d9_reason = f"周期对照尺仅 {ruler_mult:.2f}x 处于历史顶部狂热区，提示止盈保护"
+        d9_score = 30.0; d9_vote = "BEAR"; d9_delta = -8.0; d9_status = "ok"
+        d9_reason = f"周期对照尺 {ruler_mult:.2f}x（<0.80x 顶部过热区判偏空）"
 
-    # ── 10. 期权与黑天鹅 (接入真实 option_iv_pct、ic_basis 与动态相关性预警，缺失或超3个交易日陈旧时强制中立化) ──
+    # ── 10. 期权与黑天鹅 ──
     has_opt_data = bool(snap.get("option_iv_pct") is not None or snap.get("option_iv") is not None or snap.get("ivix_index") is not None or snap.get("ic_annualized_basis_rate") is not None or snap.get("ic_basis") is not None)
     option_iv = float(snap.get("option_iv_pct") or snap.get("option_iv") or snap.get("ivix_index") or 0.0)
     ic_basis = float(snap.get("ic_annualized_basis_rate") or snap.get("ic_basis") or 0.0)
@@ -4430,34 +4461,38 @@ def compute_ten_dimension_votes(
         d10_score = 50.0
         d10_vote = "NEUTRAL"
         d10_delta = 0.0
-        d10_reason = f"数据截面({_snap_date_str})已超3个交易日未更新，已中立化" if _is_macro_stale else "期权隐波与中证500基差数据暂未更新，已中立化不参与仓位加减"
+        d10_status = "stale" if _is_macro_stale else "missing"
+        d10_reason = f"数据截面({_snap_date_str})已超3个交易日未更新，本维已中立化" if _is_macro_stale else "期权隐波与IC基差数据暂未更新，本维不参与计票"
     elif option_iv > 28.0 or has_corr_warning:
         d10_score = 30.0
         d10_vote = "BEAR"
         d10_delta = -8.0
-        d10_reason = f"期权隐波 {option_iv:.1f}% (>28%) 或触发动态相关性突变预警 (IC贴水 {ic_basis:.1f}%)，尾部风险升高紧急避险"
+        d10_status = "ok"
+        d10_reason = f"期权隐波 {option_iv:.1f}%（>28%或相关性{dyn_corr:.2f}>=0.75 判偏空），IC贴水 {ic_basis:.1f}%"
     elif option_iv < 22.0 and has_basis_cushion and not has_corr_warning:
         d10_score = 80.0
         d10_vote = "BULL"
         d10_delta = 2.0
-        d10_reason = f"期权隐波 {option_iv:.1f}% 低位平稳 (<22%)，IC年化贴水率 {ic_basis:.1f}% 提供充足安全垫，无相关性突变"
+        d10_status = "ok"
+        d10_reason = f"期权隐波 {option_iv:.1f}%（<22%），IC贴水 {ic_basis:.1f}%（>=8% 判偏多）"
     else:
         d10_score = 65.0
         d10_vote = "NEUTRAL"
         d10_delta = 0.0
-        d10_reason = f"期权隐波 {option_iv:.1f}% 处于常态区间，IC年化贴水率 {ic_basis:.1f}%，衍生品定价平稳"
+        d10_status = "ok"
+        d10_reason = f"期权隐波 {option_iv:.1f}%（22%~28% 判中性），IC贴水 {ic_basis:.1f}%"
 
     dimensions = [
-        {"dimension_id": 1, "name": "① 宏观经济", "dimension": "宏观经济", "score": d1_score, "vote": d1_vote, "delta_pct": d1_delta, "reason": d1_reason},
-        {"dimension_id": 2, "name": "② 货币政策", "dimension": "货币政策", "score": d2_score, "vote": d2_vote, "delta_pct": d2_delta, "reason": d2_reason},
-        {"dimension_id": 3, "name": "③ 股债ERP", "dimension": "股债ERP", "score": d3_score, "vote": d3_vote, "delta_pct": d3_delta, "reason": d3_reason},
-        {"dimension_id": 4, "name": "④ 国际联动", "dimension": "国际联动", "score": d4_score, "vote": d4_vote, "delta_pct": d4_delta, "reason": d4_reason},
-        {"dimension_id": 5, "name": "⑤ 外汇锁汇", "dimension": "外汇锁汇", "score": d5_score, "vote": d5_vote, "delta_pct": d5_delta, "reason": d5_reason},
-        {"dimension_id": 6, "name": "⑥ 产业估值", "dimension": "产业估值", "score": d6_score, "vote": d6_vote, "delta_pct": d6_delta, "reason": d6_reason},
-        {"dimension_id": 7, "name": "⑦ 资金情绪", "dimension": "资金情绪", "score": d7_score, "vote": d7_vote, "delta_pct": d7_delta, "reason": d7_reason},
-        {"dimension_id": 8, "name": "⑧ 技术信噪比", "dimension": "技术信噪比", "score": d8_score, "vote": d8_vote, "delta_pct": d8_delta, "reason": d8_reason},
-        {"dimension_id": 9, "name": "⑨ 历史同温层", "dimension": "历史同温层", "score": d9_score, "vote": d9_vote, "delta_pct": d9_delta, "reason": d9_reason},
-        {"dimension_id": 10, "name": "⑩ 期权与黑天鹅", "dimension": "期权与黑天鹅", "score": d10_score, "vote": d10_vote, "delta_pct": d10_delta, "reason": d10_reason},
+        {"dimension_id": 1, "name": "① 宏观经济", "dimension": "宏观经济", "score": d1_score, "vote": d1_vote, "delta_pct": d1_delta, "reason": d1_reason, "data_status": d1_status, "factor_group": "macro"},
+        {"dimension_id": 2, "name": "② 货币政策", "dimension": "货币政策", "score": d2_score, "vote": d2_vote, "delta_pct": d2_delta, "reason": d2_reason, "data_status": d2_status, "factor_group": "liquidity"},
+        {"dimension_id": 3, "name": "③ 股债ERP", "dimension": "股债ERP", "score": d3_score, "vote": d3_vote, "delta_pct": d3_delta, "reason": d3_reason, "data_status": d3_status, "factor_group": "valuation"},
+        {"dimension_id": 4, "name": "④ 国际联动", "dimension": "国际联动", "score": d4_score, "vote": d4_vote, "delta_pct": d4_delta, "reason": d4_reason, "data_status": d4_status, "factor_group": "global_rates"},
+        {"dimension_id": 5, "name": "⑤ 外汇锁汇", "dimension": "外汇锁汇", "score": d5_score, "vote": d5_vote, "delta_pct": d5_delta, "reason": d5_reason, "data_status": d5_status, "factor_group": "fx"},
+        {"dimension_id": 6, "name": "⑥ 产业估值", "dimension": "产业估值", "score": d6_score, "vote": d6_vote, "delta_pct": d6_delta, "reason": d6_reason, "data_status": d6_status, "factor_group": "valuation"},
+        {"dimension_id": 7, "name": "⑦ 资金情绪", "dimension": "资金情绪", "score": d7_score, "vote": d7_vote, "delta_pct": d7_delta, "reason": d7_reason, "data_status": d7_status, "factor_group": "sentiment"},
+        {"dimension_id": 8, "name": "⑧ 技术信噪比", "dimension": "技术信噪比", "score": d8_score, "vote": d8_vote, "delta_pct": d8_delta, "reason": d8_reason, "data_status": d8_status, "factor_group": "technical"},
+        {"dimension_id": 9, "name": "⑨ 历史同温层", "dimension": "历史同温层", "score": d9_score, "vote": d9_vote, "delta_pct": d9_delta, "reason": d9_reason, "data_status": d9_status, "factor_group": "valuation"},
+        {"dimension_id": 10, "name": "⑩ 期权与黑天鹅", "dimension": "期权与黑天鹅", "score": d10_score, "vote": d10_vote, "delta_pct": d10_delta, "reason": d10_reason, "data_status": d10_status, "factor_group": "derivatives"},
     ]
 
     # ── 门禁与黑天鹅/灰犀牛一票否决熔断判断 ──────────────────────────────
@@ -4481,9 +4516,42 @@ def compute_ten_dimension_votes(
                 d["delta_pct"] = 0.0
                 d["reason"] += f"【🚨 触发风控熔断({circuit_breaker_reason})，+{orig_d:.0f}%低估加仓项物理冻结】"
 
-    bull_count = sum(1 for d in dimensions if d["vote"] == "BULL")
-    bear_count = sum(1 for d in dimensions if d["vote"] == "BEAR")
-    neutral_count = sum(1 for d in dimensions if d["vote"] == "NEUTRAL")
+    # ── 估值因子组 (③ERP + ⑥产业估值 + ⑨同温层) 复合去重，消除重复计票 ──
+    val_dims = [d for d in dimensions if d["factor_group"] == "valuation"]
+    val_valid = [d for d in val_dims if d["data_status"] == "ok"]
+    ind_dims = [d for d in dimensions if d["factor_group"] != "valuation"]
+    ind_valid = [d for d in ind_dims if d["data_status"] == "ok"]
+
+    if val_valid:
+        val_delta = round(sum(float(d["delta_pct"]) for d in val_valid) / len(val_valid), 2)
+        vb = sum(1 for d in val_valid if d["vote"] == "BULL")
+        vs = sum(1 for d in val_valid if d["vote"] == "BEAR")
+        vn = sum(1 for d in val_valid if d["vote"] == "NEUTRAL")
+        if vb > vs and vb > vn:
+            val_vote = "BULL"
+        elif vs > vb and vs > vn:
+            val_vote = "BEAR"
+        else:
+            val_vote = "NEUTRAL"
+        val_status = "ok"
+    else:
+        val_delta = 0.0
+        val_vote = "NEUTRAL"
+        val_status = "missing"
+
+    valuation_composite = {
+        "member_ids": [d["dimension_id"] for d in val_dims],
+        "valid_member_count": len(val_valid),
+        "vote": val_vote,
+        "delta_pct": val_delta,
+        "data_status": val_status,
+    }
+
+    bull_count = sum(1 for d in ind_valid if d["vote"] == "BULL") + (1 if (val_status == "ok" and val_vote == "BULL") else 0)
+    bear_count = sum(1 for d in ind_valid if d["vote"] == "BEAR") + (1 if (val_status == "ok" and val_vote == "BEAR") else 0)
+    neutral_count = sum(1 for d in ind_valid if d["vote"] == "NEUTRAL") + (1 if (val_status == "ok" and val_vote == "NEUTRAL") else 0)
+    effective_vote_count = len(ind_valid) + (1 if val_status == "ok" else 0)
+    valid_count = sum(1 for d in dimensions if d["data_status"] == "ok")
     total_score = round(sum(d["score"] for d in dimensions) / len(dimensions), 1)
 
     # 仓位推导因果传导公式
@@ -4496,13 +4564,16 @@ def compute_ten_dimension_votes(
         "C5": (85.0, 65.0, 95.0)
     }
     base_equity, min_eq, max_eq = tier_base_map.get(tier_u, (60.0, 20.0, 85.0))
-    raw_delta = sum(d["delta_pct"] for d in dimensions)
+    raw_delta = round(sum(float(d["delta_pct"]) for d in ind_valid) + val_delta, 2)
 
-    # 熊市趋势-估值折减（统一双脑口径：当底层趋势引擎判定 BEAR 时，低估正向加仓折半且封顶 +8%，防左侧抄底砸穿纯债底线）
+    # 熊市趋势-估值折减 & 熔断主动降仓 (-10%)
     m_state_code = str(snap.get("market_state_code") or snap.get("market_state") or "").upper()
     is_bear_regime = ("BEAR" in m_state_code) or ("熊" in m_state_code)
     bear_damping_applied = False
-    if is_bear_regime and raw_delta > 0.0 and not circuit_breaker_triggered:
+    if circuit_breaker_triggered:
+        neg_delta = sum(min(0.0, float(d["delta_pct"])) for d in ind_valid) + min(0.0, float(val_delta))
+        tot_delta = round(min(neg_delta, 0.0) - CB_DERISK_PCT, 1)
+    elif is_bear_regime and raw_delta > 0.0:
         tot_delta = min(8.0, round(raw_delta * 0.5, 1))
         bear_damping_applied = True
     else:
@@ -4510,36 +4581,96 @@ def compute_ten_dimension_votes(
 
     raw_target = int(round(base_equity + tot_delta))
     target_equity = int(round(max(min_eq, min(max_eq, raw_target))))
+
+    # 组合自身回撤硬/软降仓守卫
+    drawdown_derisk: Optional[str] = None
+    drawdown_suffix = ""
+    raw_pnl = kwargs.get("portfolio_pnl_pct")
+    if raw_pnl is not None:
+        try:
+            pnl_val = float(raw_pnl)
+            hard_th = -15.0
+            try:
+                from strategy_bridge import RISK_TIERS_CONFIG
+                t_cfg = RISK_TIERS_CONFIG.get(tier_u)
+                if t_cfg and t_cfg.get("max_tolerated_loss") is not None:
+                    hard_th = float(t_cfg["max_tolerated_loss"])
+            except Exception:
+                fallback_tol = {"C1": -5.0, "C2": -10.0, "C3": -15.0, "C4": -25.0, "C5": -35.0}
+                hard_th = fallback_tol.get(tier_u, -15.0)
+            if pnl_val <= hard_th:
+                target_equity = int(round(min_eq))
+                drawdown_derisk = "hard"
+                drawdown_suffix = f" [🛡️ 组合回撤 {pnl_val:.1f}% 触及 {tier_u} 硬止损线({hard_th:.0f}%)，强制降至最低权益仓位 {target_equity}%]"
+            elif pnl_val <= 0.6 * hard_th:
+                target_equity = int(round(max(min_eq, min(target_equity, base_equity - 10.0))))
+                drawdown_derisk = "soft"
+                drawdown_suffix = f" [🛡️ 组合回撤 {pnl_val:.1f}% 触及预警线({0.6 * hard_th:.1f}%)，权益上限压降至 {target_equity}%]"
+        except Exception:
+            drawdown_derisk = None
+
+    # 仓位不调仓滞后保护（相差 < 5 个百分点沿用上次目标；pytest 且未显式允许时不写状态文件）
+    hysteresis_held = False
+    ledger_id_kw = str(kwargs.get("ledger_id") or "").strip()
+    if ledger_id_kw and not os.environ.get("PYTEST_CURRENT_TEST"):
+        state_key = f"{ledger_id_kw}:{tier_u}"
+        st_map = _load_equity_target_state(_EQUITY_TARGET_STATE_PATH)
+        prev_tgt = st_map.get(state_key)
+        if (
+            prev_tgt is not None
+            and abs(target_equity - prev_tgt) < 5
+            and (not circuit_breaker_triggered)
+            and (drawdown_derisk is None)
+        ):
+            target_equity = int(prev_tgt)
+            hysteresis_held = True
+        else:
+            st_map[state_key] = int(target_equity)
+            _save_equity_target_state(_EQUITY_TARGET_STATE_PATH, st_map)
+
     target_defensive = 100 - target_equity
 
     # 构造清晰人话因果链
     causal_parts = [f"基准权益中枢 {int(base_equity)}%"]
-    for d in dimensions:
+    for d in ind_valid:
         d_del = d["delta_pct"]
         if d_del != 0:
             causal_parts.append(f"{d['name'][2:]}({d_del:+.0f}%)")
+    if val_status == "ok" and val_delta != 0:
+        causal_parts.append(f"估值复合因子({val_delta:+.1f}%)")
 
     formula_head = " + ".join(causal_parts).replace("+ -", "- ")
-    cb_suffix = f" [🚨 触发黑天鹅/灰犀牛一票否决熔断({circuit_breaker_reason})，低估加仓项已全部物理冻结为0%]" if circuit_breaker_triggered else ""
+    cb_suffix = f" [🚨 触发黑天鹅/灰犀牛一票否决熔断({circuit_breaker_reason})，低估加仓冻结且熔断主动降仓 -10%]" if circuit_breaker_triggered else ""
     bear_suffix = (
-        f" [🛡️ 熊市趋势-估值折减：{m_state_code} 下正向倾斜 {raw_delta:+.0f}% 折半封顶至 {tot_delta:+.1f}%，守住纯债底线]"
+        f" [🛡️ 熊市趋势-估值折减：{m_state_code} 下正向倾斜 {raw_delta:+.1f}% 折半封顶至 {tot_delta:+.1f}%，守住纯债底线]"
         if bear_damping_applied
         else ""
     )
+    hyst_suffix = " [稳态滞后保护(<5pp免调)]" if hysteresis_held else ""
 
     if raw_target > max_eq:
-        causal_formula = f"{formula_head} = {raw_target}% -> 触及风控上限锁定，当前建议权益仓位 {target_equity}% (防守固收 {target_defensive}%){bear_suffix}{cb_suffix}"
+        causal_formula = f"{formula_head} = {raw_target}% -> 触及风控上限锁定，当前建议权益仓位 {target_equity}% (防守固收 {target_defensive}%){bear_suffix}{cb_suffix}{drawdown_suffix}{hyst_suffix}"
     elif raw_target < min_eq:
-        causal_formula = f"{formula_head} = {raw_target}% -> 触及风控下限锁定，当前建议权益仓位 {target_equity}% (防守固收 {target_defensive}%){bear_suffix}{cb_suffix}"
+        causal_formula = f"{formula_head} = {raw_target}% -> 触及风控下限锁定，当前建议权益仓位 {target_equity}% (防守固收 {target_defensive}%){bear_suffix}{cb_suffix}{drawdown_suffix}{hyst_suffix}"
     else:
-        causal_formula = f"{formula_head} = 当前建议权益仓位 {target_equity}% (防守固收 {target_defensive}%){bear_suffix}{cb_suffix}"
+        causal_formula = f"{formula_head} = 当前建议权益仓位 {target_equity}% (防守固收 {target_defensive}%){bear_suffix}{cb_suffix}{drawdown_suffix}{hyst_suffix}"
 
     if circuit_breaker_triggered:
         verdict = "🚨 极值熔断防御"
+    elif drawdown_derisk == "hard":
+        verdict = "🛡️ 回撤硬性降仓防御"
+    elif drawdown_derisk == "soft":
+        verdict = "🛡️ 回撤预警控仓"
     elif bear_damping_applied:
         verdict = "熊市左侧审慎蓄力"
+    elif effective_vote_count == 0:
+        verdict = "数据不足"
+    elif (bull_count / effective_vote_count) >= 0.6:
+        verdict = "积极做多"
+    elif (bear_count / effective_vote_count) >= 0.5:
+        verdict = "防守防御"
     else:
-        verdict = "积极做多" if bull_count >= 6 else ("防守防御" if bear_count >= 5 else "稳健攻防")
+        verdict = "稳健攻防"
 
     equity_tilt = round((target_equity - base_equity) / 100.0, 4)
     suggested_equity_ratio = round(target_equity / 100.0, 4)
@@ -4555,12 +4686,17 @@ def compute_ten_dimension_votes(
             "causal_reason": str(d.get("reason", "") or d.get("causal_reason", "中性配置")),
             "dimension_id": d.get("dimension_id", 0),
             "name": d.get("name", ""),
-            "dimension": d.get("dimension", "")
+            "dimension": d.get("dimension", ""),
+            "data_status": d.get("data_status", "ok"),
+            "factor_group": d.get("factor_group", ""),
         }
 
     return {
         "dimensions": dimensions,
         "dimension_details": dim_details_dict,
+        "valuation_composite": valuation_composite,
+        "effective_vote_count": effective_vote_count,
+        "valid_count": valid_count,
         "bull_count": bull_count,
         "bear_count": bear_count,
         "neutral_count": neutral_count,
@@ -4568,6 +4704,8 @@ def compute_ten_dimension_votes(
             "bull_votes": bull_count,
             "bear_votes": bear_count,
             "neutral_votes": neutral_count,
+            "effective_votes": effective_vote_count,
+            "valid_dimensions": valid_count,
             "total_score": total_score,
             "verdict": verdict
         },
@@ -4578,6 +4716,8 @@ def compute_ten_dimension_votes(
         "suggested_equity_ratio": suggested_equity_ratio,
         "suggested_fixed_ratio": suggested_fixed_ratio,
         "bear_damping_applied": bear_damping_applied,
+        "drawdown_derisk": drawdown_derisk,
+        "hysteresis_held": hysteresis_held,
         "circuit_breaker_triggered": circuit_breaker_triggered,
         "circuit_breaker_reason": f"🚨 黑天鹅/灰犀牛熔断：{circuit_breaker_reason}" if circuit_breaker_triggered else "",
         "circuit_breaker_triggers": cb_triggers

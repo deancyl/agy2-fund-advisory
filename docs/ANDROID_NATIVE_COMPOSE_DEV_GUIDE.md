@@ -64,7 +64,7 @@ diff -u kotlin_client_routes.txt /tmp/upstream_routes.txt
 ```
 当主仓库新增任意路由（例如 `/api/v1/valuation/calibration`、`/api/v1/diagnose/macro_fundamental`、`/api/v1/audit/paper_trading`），CI 自动在独立仓库生成带 **新增路由、JSON Schema 变更与对应主仓库 Commit Diff** 的同步 Issue/PR，确保原生 Android 端按清单精准跟进。
 
-### 3. 当前主仓库核心能力与路由全量基线（截至 `v2.7.2`）
+### 3. 当前主仓库核心能力与路由全量基线（截至 `v2.7.3`）
 | 模块 | 主仓库 `agy2-core` 路由 | 原生 Compose 页面映射 |
 |---|---|---|
 | 健康与湖仓热更 | `GET /api/v1/health`, `GET /api/v1/lakehouse/status`, `POST /api/v1/lakehouse/sync_daily` | 设置与数据中心页（SHA256 热更新） |
@@ -77,6 +77,18 @@ diff -u kotlin_client_routes.txt /tmp/upstream_routes.txt
 | 调仓执行与打卡 | `GET /api/v1/rebalance`, `GET/POST /api/v1/rebalance/checkin`, `POST /api/v1/cashflow/plan`, `GET /api/v1/trading/cutoff_brief`, `GET /api/v1/tools/dividend_advice` | Tab 4「调仓执行」（原生 Checklist + 系统分享 + 14:25 提醒） |
 | 检索与单基档案 | `GET /api/v1/funds/search`, `GET /api/v1/funds/{code}/detail`, `GET/POST/DELETE /api/v1/watchlist` | 全局搜索页 + 单基详情页（前十大重仓/基金经理/净值曲线） |
 | 账本导入与冷备 | `GET/POST /api/v1/ledgers`, `POST /api/v1/ledgers/active`, `POST /api/v1/import/text`, `POST /api/v1/import/commit`, `GET /api/v1/backups`, `POST /api/v1/backups/restore` | 账本管理中心（文本粘贴 + 端侧离线 OCR + SAF 备份导出） |
+
+#### v2.7.3 接口字段增量契约（原生客户端同步必读）
+1. `GET /api/v1/overview`：
+   - 新增 `"index_feed_status": "live" | "offline"`；
+   - `indices` 在离线无快照时 `point` 与 `change_pct` 返回 `null` 并带 `"unavailable_reason": "offline"`（严禁再用基金净值替代指数点位）；
+   - `is_official_nav` 仅当 `holding_count > 0` 且全部持仓为官方净值时为 `true`（0 持仓必为 `false`）。
+2. `GET /api/v1/diagnose/ten_dim_votes`：
+   - 顶层新增 `"valid_count"` 与 `"effective_vote_count"`；
+   - `votes[]` 每项新增 `"data_status": "ok" | "missing" | "stale"`（及 Python 侧 `"factor_group"`），缺失/陈旧维度不计入有效票数。
+3. `GET /api/v1/audit/paper_trading`（`schema_version: "2.0"`）：
+   - `tiers[]`（Track A `backtest_pit`）每档新增 `track_type`、`survivorship_note`、`ci_vs_hs300`、`ci_vs_5050`（含 `status: "ok" | "insufficient", n_days, ann_excess_pct, ci90_low_pct, ci90_high_pct, significant`）；
+   - 新增顶层 `"production_live": { "started_at", "live_forward_days", "tiers": [...] }`（Track B 生产策略纯前向实盘）。
 
 ---
 

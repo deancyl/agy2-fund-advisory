@@ -1,5 +1,22 @@
 # Changelog
 
+## [v2.7.3] - 2026-11-30
+
+### 底层量化正确性修复 × PIT 双轨样本外验真 × 组合防守深化 × 移动端顶栏重构
+- **底层正确性与合规性彻底根治**：
+  - **Android 离线指数与净值口径修复**（`mobile/agy2-core/src/{router.rs,quant_engine.rs}`）：拔除无指数快照时以单只基金净值冒充指数点位的逻辑（离线返回 `point: null` 与 `unavailable_reason: "offline"`）；修正 `is_official_nav` 仅当全部持仓确认为官方净值时才为 `true`（0 持仓必为 `false`）；新增 `index_feed_status`；维度 4/5 缺失时明确标注 `data_status: "missing"` 并按有效维比例定调；完善真实幸存者偏差声明；
+  - **盘中估值 14:45–15:00 尾盘净采样**（`valuation_calibration.py` + Rust `ledger_store.rs`）：拒绝盘中早午盘时段与日期不符样本污染误差账本，删除官方涨跌幅缺失时用盘中估值自充的缺陷，启用 MAD 离群剔除与 10 日修复门槛；
+  - **纸面交易时序与成本真实化**（`paper_trading_verifier.py`）：季度重选严格截断 `<= prev_date`，采用 `ffill(limit=5)` 消除 QDII 净值滞后期间虚假 0 波动，落实 `< 7` 交易日 `1.5%` 惩罚性赎回费与国内 T+1 / QDII T+3 在途资金 0 收益空仓期。
+- **Point-in-Time (PIT) 双轨纸面验真体系**：
+  - 新增 `AGY2_FundAdvisory/pit_universe.py`：历史节点严格屏蔽今日后验收益/星级/经理年限/规模字段，仅凭当时复权净值重算选池；
+  - 升级 `public_paper_trading_nav.json`（`schema_version: 2.0`）为 **Track A（750 日 PIT 历史回测） + Track B（`production_live` 生产策略纯前向 T+1 实盘跟踪）**，并附加 5 日分块自助法（Block Bootstrap）90% 置信区间。
+- **组合防守深化与估值去重**（`advisory_engine.py` + `api_server.py`）：
+  - 估值因子组（③股债ERP / ⑥产业估值 / ⑨同温层）复合均值去重、剔除缺失/陈旧维度；
+  - 黑天鹅熔断新增 `-10%` 主动降仓（`CB_DERISK_PCT = 10.0`），组合自身回撤达 60%/100% 容忍线分别触发软/硬降仓至最低权益下限，并引入 `< 5` 个百分点稳态不调仓滞后保护。
+- **前端 UI/UX 精简与空状态完善**（`TopBar.tsx` + `MarketSignalPage.tsx`）：
+  - 移动端（`< 768px`）将「导入」「检索」「人文开关」收拢进「更多」菜单并隐藏 `.ticker-bar`，为账本名称留足宽度；
+  - 消除重复裁决徽章，0 持仓不再误报净值状态，指数离线时提供清晰空状态与「重试」入口，十维投票表展示「有效 X/10 维」并灰显缺失/陈旧维度，双轨模型卡片同步外显 90% CI 与显著性。
+
 ## [v2.7.2] - 2026-11-30
 
 ### 端到端安全与覆盖升级加固 × Android 原生能力补齐（方案 A）× 私行级专业排版重构

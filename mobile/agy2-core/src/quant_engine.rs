@@ -1385,7 +1385,7 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
             "splits": wf_splits,
             "note": format!("覆盖 2022 熊市压力期（{} 组，均收益 {:+.1}%）", wf_bear_rets.len(), wf_bear_avg)
         },
-        "survivorship_bias_disclaimer": "全部收益与回撤均由手机端本地 Rust 引擎基于公开复权净值实算，仅供量化参考，不构成投资承诺。",
+        "survivorship_bias_disclaimer": "候选池仅含当前存续基金，已清盘基金未纳入，历史收益可能偏高；仅供参考，不构成投资承诺。",
         "constraint_audit": {
             "exclude_codes": req.exclude_codes,
             "include_codes": req.include_codes,

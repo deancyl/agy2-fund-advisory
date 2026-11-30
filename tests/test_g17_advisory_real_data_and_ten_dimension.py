@@ -100,11 +100,12 @@ def test_compute_ten_dimension_votes_completeness_and_causality():
         assert "causal_reason" in dinfo
         assert len(dinfo["causal_reason"]) > 0
 
-    # Check vote counts
+    # Check vote counts (valuation 3-dim composite + 7 independent dims, excluding missing/stale)
     bull = votes_result["bull_count"]
     bear = votes_result["bear_count"]
     neutral = votes_result["neutral_count"]
-    assert bull + bear + neutral == 10
+    eff_cnt = votes_result.get("effective_vote_count", 10)
+    assert bull + bear + neutral == eff_cnt
     
     # Check causal formula
     formula = votes_result["causal_formula"]

@@ -26,6 +26,7 @@ export interface OverviewResponse {
   cumulative_pnl: number;
   cumulative_pnl_pct: number;
   is_official_nav: boolean;
+  index_feed_status?: 'live' | 'offline';
   market_verdict: {
     short_label: string;
     action_tag: string;
@@ -738,9 +739,20 @@ export interface MacroFundamentalResponse {
   };
 }
 
+export interface PaperTradingCI {
+  status: 'ok' | 'insufficient';
+  n_days: number;
+  ann_excess_pct: number | null;
+  ci90_low_pct: number | null;
+  ci90_high_pct: number | null;
+  significant: boolean | null;
+}
+
 export interface PaperTradingTierSummary {
   tier: string;
   label: string;
+  track_type?: string;
+  survivorship_note?: string;
   inception_date: string;
   latest_date: string;
   latest_nav: number;
@@ -755,15 +767,24 @@ export interface PaperTradingTierSummary {
   win_day_rate_pct: number;
   total_days: number;
   live_forward_days: number;
+  ci_vs_hs300?: PaperTradingCI | null;
+  ci_vs_5050?: PaperTradingCI | null;
   rebalance_count: number;
   cumulative_fee_pct: number;
 }
 
 export interface PaperTradingResponse {
+  schema_version?: string;
   inception_date: string;
   updated_at: string;
   initial_capital: number;
+  survivorship_note?: string;
   tiers: PaperTradingTierSummary[];
+  production_live?: {
+    started_at: string;
+    live_forward_days: number;
+    tiers: PaperTradingTierSummary[];
+  };
 }
 
 export interface ThreeWayAttribution {
@@ -1301,7 +1322,12 @@ export const api = {
   getDiagnoseStress: (ledgerId?: string) =>
     requestJson<Record<string, unknown>>(`/api/v1/diagnose/stress_test${ledgerId ? `?ledger_id=${encodeURIComponent(ledgerId)}` : ''}`),
   getTenDimVotes: (ledgerId?: string) =>
-    requestJson<{ overall_regime: string; votes: Array<Record<string, unknown>> }>(
+    requestJson<{
+      overall_regime: string;
+      valid_count?: number;
+      effective_vote_count?: number;
+      votes: Array<Record<string, unknown>>;
+    }>(
       `/api/v1/diagnose/ten_dim_votes${ledgerId ? `?ledger_id=${encodeURIComponent(ledgerId)}` : ''}`
     ),
   getWatchlist: () =>

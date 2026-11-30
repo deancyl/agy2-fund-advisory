@@ -1,16 +1,20 @@
 # -*- coding: utf-8 -*-
 """
-AGY2 公开云端纸面实盘验真引擎 + 用户组合收益三归因引擎 (Direction 3)
-====================================================================
-彻底回答“这个量化系统到底能不能带用户赚钱”的两个铁证维度：
-  1. 公开不可篡改纸面实盘账本 (`data/processed/public_paper_trading_ledger.json`)：
-     - 追踪 C1~C5 五档标准模型组合（每档初始 ¥100,000）与沪深300全收益 (H00300) / 股债50-50 基准；
-     - 严格采用 T-1 锁定权重 × T 日官方收盘净值（100% 零未来函数），月度/偏离度 >= 8% 再平衡时
-       按真实申购费 0.12% + 赎回费 0.50% 扣除交易摩擦；
-     - 历史已落账日期只增不改（Append-Only Immutability），每日随 GitHub Actions `data-latest` 公开滚动更新。
-  2. 用户实盘收益三归因恒等式：
-     - 严格满足会计恒等式：市场 Beta 贡献 + 选基 Alpha 贡献 + 择时与交易纪律贡献 == 总收益率；
-     - 同步整合 30/90/180 天决策胜率回检，一眼看清“赚的是市场的钱、选对基的钱，还是管住手的钱”。
+AGY2 公开云端双轨纸面实盘验真引擎 + 用户组合收益三归因引擎 (v2.7.3)
+========================================================================
+彻底升级为“历史时点去前视回测 (Track A: backtest_pit) + 生产策略纯前向实盘 (Track B: production_live)”双轨验真：
+  1. Track A (`backtest_pit`):
+     - 仅使用截至 T-1 的历史复权净值切片（nav_ff.loc[:prev_date]）调用 `pit_universe.build_pit_universe`
+       实时重算历史绩效筛池，彻底切断今日 1/2/3 年收益、星级、经理年限与规模字段的前视泄露；
+     - 采用 ffill(limit=5) 消除 QDII 净值滞后期间的虚假 0 波动；
+     - 卖出按真实持有天数计费（<7 天 1.50% 惩罚性赎回费，>=7 天 0.50%）；
+     - 换基卖出资金严格实行在途清算延迟（国内 T+1、QDII T+3 期间现金 0 收益）；
+     - 附带 5 日分块自助法（Block Bootstrap, n=2000）90% 置信区间与残余幸存者偏差声明。
+  2. Track B (`production_live`):
+     - 直接调用生产推荐引擎 `goal_driven_selector.solve_goal_driven_portfolio`（C1~C5）；
+     - 收盘后生成的推荐严格自下一交易日起按 T+1 收盘净值建仓/调仓（资金在途/费率同轨），
+       历史已落账日期只增不改（Append-Only Immutability），绝不回填历史。
+  3. 用户实盘收益三归因恒等式（β + α + 择时与交易纪律 == 总收益率）。
 """
 
 from __future__ import annotations
@@ -25,13 +29,16 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+import pit_universe
 import runtime_paths
 
 INITIAL_CAPITAL = 100_000.0
 BUY_FEE_RATE = 0.0012
 SELL_FEE_RATE = 0.0050
+PENALTY_SELL_FEE_RATE = 0.0150
 DRIFT_REBALANCE_THRESHOLD = 0.08
-DEFAULT_OOS_WINDOW_DAYS = 60
+PROD_DRIFT_THRESHOLD = 0.03
+DEFAULT_OOS_WINDOW_DAYS = 750
 
 TIER_TARGET_SPECS: Dict[str, Dict[str, Any]] = {
     "C1": {"label": "C1 稳健保本型", "bond_target": 0.72, "gold_target": 0.08, "qdii_target": 0.04, "equity_target": 0.16},
@@ -47,6 +54,14 @@ def _get_paper_ledger_path(data_dir: Optional[Path] = None) -> Path:
     return base / "processed" / "public_paper_trading_nav.json"
 
 
+def _is_qdii_asset(code: str, meta_map: Dict[str, Dict[str, Any]]) -> bool:
+    info = meta_map.get(code) or {}
+    ac = str(info.get("asset_class") or "").lower()
+    b10 = str(info.get("bucket_10") or "").lower()
+    fn = str(info.get("fund_name") or "").upper()
+    return (ac == "qdii") or (b10 == "overseas_qdii") or ("QDII" in fn) or ("纳斯达克" in fn) or ("标普" in fn)
+
+
 def _solve_oos_tier_weights(
     nav_slice: pd.DataFrame,
     meta_map: Dict[str, Dict[str, Any]],
@@ -54,20 +69,17 @@ def _solve_oos_tier_weights(
     incumbent_codes: Optional[set] = None,
 ) -> Dict[str, float]:
     """
-    严格仅使用 nav_slice（截至 T-1 历史窗口，绝无未来数据）为指定风险档位求解跨资产低波动 ERC 组合权重：
-      - 债券底仓严格限定 short_bond / pure_bond（严禁混入含权固收+可转债冒充纯债）；
-      - 权益仓位按红利价值 (dividend_value) + 宽基核心 (broad_index) + 均衡/成长分层分散，
-        以“3年/全窗口回撤控制 + 费率效率 + 风险平价”选基，杜绝追高过去 1 年过热赛道；
-      - 引入换基迟滞保护 (incumbent hysteresis +0.35)：已有持仓基金除非被显著超越，否则不频繁来回换基交 0.5% 赎回费。
+    严格仅使用 nav_slice（截至 prev_date 历史窗口，绝无未来数据）为指定风险档位求解跨资产低波动 ERC 组合权重。
     """
     spec = TIER_TARGET_SPECS[tier]
     incumbents = incumbent_codes or set()
+    if nav_slice.empty:
+        return {}
     tail_valid = nav_slice.iloc[-1].dropna()
     valid_cols = [c for c in tail_valid.index if nav_slice[c].dropna().shape[0] >= 120 and c in meta_map]
     if not valid_cols:
         return {}
 
-    # Use up to 3 years (750 trading days) for robust drawdown & volatility estimation (anti-momentum chasing)
     sub = nav_slice[valid_cols].tail(750)
     rets = sub.pct_change().dropna(how="all")
 
@@ -91,14 +103,12 @@ def _solve_oos_tier_weights(
         calmar = ann_ret / max(max_dd, 0.015)
         sharpe = (ann_ret - 0.018) / max(vol, 0.012)
         hyst_bonus = 0.35 if c in incumbents else 0.0
-        # Anti-chase institutional stability score: rewards low drawdown, low fee, high risk-adjusted consistency
         stability_score = 0.45 * min(sharpe, 2.5) + 0.35 * min(calmar, 3.0) - 0.60 * fee - 0.80 * max_dd + hyst_bonus
 
         ac = str(meta_map[c].get("asset_class") or "equity").lower()
         b10 = str(meta_map[c].get("bucket_10") or "")
         fname = str(meta_map[c].get("fund_name") or "")
         if b10 in ("short_bond", "pure_bond") or (ac == "bond" and b10 != "fixed_income_plus" and vol <= 0.045):
-            # Pure defensive bond: prioritize ultra-low vol + low fee
             bond_score = -12.0 * vol - 2.0 * max_dd - 1.0 * fee + 0.4 * min(sharpe, 3.0) + hyst_bonus
             sleeves["pure_bond"].append((c, bond_score, max(vol, 0.005)))
         elif ac == "gold" or b10 == "commodity_gold":
@@ -156,29 +166,90 @@ def _solve_oos_tier_weights(
     return out
 
 
+def _block_bootstrap_ci(
+    daily_excess: List[float],
+    block: int = 5,
+    n_boot: int = 2000,
+    seed: int = 20261130,
+) -> Dict[str, Any]:
+    """
+    对每日超额收益序列执行移动分块自助法（Block Bootstrap），输出年化超额及其 90% 置信区间。
+    样本不足 20 个交易日时返回 insufficient。
+    """
+    arr = np.asarray([float(x) for x in daily_excess if x is not None and math.isfinite(float(x))], dtype=float)
+    n = int(arr.size)
+    if n < 20:
+        return {
+            "status": "insufficient",
+            "n_days": n,
+            "ann_excess_pct": None,
+            "ci90_low_pct": None,
+            "ci90_high_pct": None,
+            "significant": None,
+        }
+
+    ann_excess = float(np.mean(arr) * 252.0 * 100.0)
+    b = max(1, min(int(block), n))
+    n_blocks = int(math.ceil(n / float(b)))
+    max_start = max(1, n - b + 1)
+
+    rng = np.random.default_rng(int(seed))
+    boot_means = np.empty(int(n_boot), dtype=float)
+    for k in range(int(n_boot)):
+        starts = rng.integers(0, max_start, size=n_blocks)
+        sample = np.concatenate([arr[s:s + b] for s in starts])[:n]
+        boot_means[k] = float(np.mean(sample)) * 252.0 * 100.0
+
+    low_p = float(np.percentile(boot_means, 5.0))
+    high_p = float(np.percentile(boot_means, 95.0))
+    return {
+        "status": "ok",
+        "n_days": n,
+        "ann_excess_pct": round(ann_excess, 2),
+        "ci90_low_pct": round(low_p, 2),
+        "ci90_high_pct": round(high_p, 2),
+        "significant": bool(low_p > 0.0),
+    }
+
+
 def _compute_tier_metrics(history: List[Dict[str, Any]]) -> Dict[str, Any]:
     if not history:
+        empty_ci = _block_bootstrap_ci([])
         return {
             "latest_date": "",
             "latest_nav": 1.0,
             "latest_equity": INITIAL_CAPITAL,
             "total_return_pct": 0.0,
             "max_drawdown_pct": 0.0,
-            "sharpe": 0.0,
+            "sharpe": None,
             "win_day_rate_pct": 0.0,
             "excess_vs_hs300_pct": 0.0,
             "excess_vs_5050_pct": 0.0,
             "total_days": 0,
             "live_forward_days": 0,
+            "ci_vs_hs300": empty_ci,
+            "ci_vs_5050": empty_ci,
         }
     navs = np.array([float(r["nav"]) for r in history], dtype=float)
+    b300s = np.array([float(r.get("bench_hs300_nav", 1.0)) for r in history], dtype=float)
+    b5050s = np.array([float(r.get("bench_5050_nav", 1.0)) for r in history], dtype=float)
+
     peak = np.maximum.accumulate(navs)
     dds = (navs - peak) / np.maximum(peak, 1e-9) * 100.0
     max_dd = float(np.min(dds))
-    daily_rets = np.diff(navs) / np.maximum(navs[:-1], 1e-9) if len(navs) >= 2 else np.array([0.0])
+    if len(navs) >= 2:
+        daily_rets = np.diff(navs) / np.maximum(navs[:-1], 1e-9)
+        b300_rets = np.diff(b300s) / np.maximum(b300s[:-1], 1e-9)
+        b5050_rets = np.diff(b5050s) / np.maximum(b5050s[:-1], 1e-9)
+        ex_300 = (daily_rets - b300_rets).tolist()
+        ex_5050 = (daily_rets - b5050_rets).tolist()
+    else:
+        daily_rets = np.array([], dtype=float)
+        ex_300 = []
+        ex_5050 = []
+
     vol = float(np.std(daily_rets, ddof=1) * math.sqrt(252.0)) if len(daily_rets) >= 2 else 0.0
     mean_r = float(np.mean(daily_rets) * 252.0) if len(daily_rets) >= 1 else 0.0
-    # Avoid distorted annualized Sharpe on short <120d windows (small-sample noise)
     sharpe = round((mean_r - 0.018) / vol, 2) if (len(history) >= 120 and vol > 1e-6) else None
     win_rate = round(float(np.mean(daily_rets > 0.0) * 100.0), 1) if len(daily_rets) >= 1 else 0.0
 
@@ -202,6 +273,8 @@ def _compute_tier_metrics(history: List[Dict[str, Any]]) -> Dict[str, Any]:
         "win_day_rate_pct": win_rate,
         "total_days": len(history),
         "live_forward_days": live_days,
+        "ci_vs_hs300": _block_bootstrap_ci(ex_300),
+        "ci_vs_5050": _block_bootstrap_ci(ex_5050),
     }
 
 
@@ -220,15 +293,184 @@ def _load_benchmarks_series(data_dir: Path) -> Tuple[pd.Series, pd.Series]:
     return s300, s50
 
 
+def _combine_allocated_weights(
+    invested_w: Dict[str, float],
+    pending_buys: List[Dict[str, Any]],
+) -> Dict[str, float]:
+    combined: Dict[str, float] = {k: float(v) for k, v in invested_w.items() if float(v) > 1e-6}
+    for pb in pending_buys:
+        c = str(pb.get("code") or "")
+        w = float(pb.get("weight") or 0.0)
+        if c and w > 1e-6:
+            combined[c] = combined.get(c, 0.0) + w
+    tot = sum(combined.values()) or 1.0
+    return {k: round(v / tot, 4) for k, v in combined.items() if v > 1e-6}
+
+
+def _advance_portfolio_one_day(
+    dt: str,
+    g_idx: int,
+    prev_date: str,
+    nav_ff: pd.DataFrame,
+    meta_map: Dict[str, Dict[str, Any]],
+    date_to_idx: Dict[str, int],
+    invested_w: Dict[str, float],
+    pending_buys: List[Dict[str, Any]],
+    entry_dates: Dict[str, str],
+    inception_date: str,
+) -> Tuple[float, Dict[str, float], List[Dict[str, Any]]]:
+    """
+    先结算到期在途买入资金，再计算 (prev_date -> dt) 当日收益；未到期在途现金当日计 0 收益。
+    返回 (day_ret, drifted_invested_weights, still_pending_buys) —— 所有权重按当日总资产归一化。
+    """
+    active_w: Dict[str, float] = dict(invested_w)
+    remaining_pending: List[Dict[str, Any]] = []
+    for pb in pending_buys:
+        if g_idx >= int(pb.get("settle_ready_idx", 0)):
+            c = str(pb["code"])
+            amt = float(pb["weight"])
+            if amt > 1e-9:
+                active_w[c] = active_w.get(c, 0.0) + amt
+                entry_dates.setdefault(c, dt)
+        else:
+            remaining_pending.append(pb)
+
+    day_ret = 0.0
+    raw_after: Dict[str, float] = {}
+    for code, w in active_w.items():
+        if w <= 1e-9:
+            continue
+        r_i = 0.0
+        if code in nav_ff.columns:
+            p_prev = nav_ff.at[prev_date, code] if prev_date in nav_ff.index else np.nan
+            p_curr = nav_ff.at[dt, code] if dt in nav_ff.index else np.nan
+            if pd.notna(p_prev) and pd.notna(p_curr) and float(p_prev) > 0:
+                r_i = float(p_curr) / float(p_prev) - 1.0
+        day_ret += w * r_i
+        raw_after[code] = w * (1.0 + r_i)
+
+    cash_in_transit = sum(float(pb.get("weight", 0.0)) for pb in remaining_pending)
+    tot_assets = sum(raw_after.values()) + cash_in_transit
+    if tot_assets <= 1e-9:
+        tot_assets = 1.0
+
+    drifted_w = {k: v / tot_assets for k, v in raw_after.items() if v > 1e-9}
+    scaled_pending = []
+    for pb in remaining_pending:
+        scaled_pending.append({**pb, "weight": float(pb["weight"]) / tot_assets})
+
+    return day_ret, drifted_w, scaled_pending
+
+
+def _execute_rebalance_at_close(
+    dt: str,
+    g_idx: int,
+    drifted_w: Dict[str, float],
+    pending_buys: List[Dict[str, Any]],
+    new_tgt: Dict[str, float],
+    meta_map: Dict[str, Dict[str, Any]],
+    date_to_idx: Dict[str, int],
+    entry_dates: Dict[str, str],
+    inception_date: str,
+    min_turnover: float = 0.04,
+) -> Tuple[bool, float, float, Dict[str, float], List[Dict[str, Any]]]:
+    """
+    在收盘后执行调仓：
+      - 持有 < 7 个交易日卖出按 1.50% 惩罚费率，否则 0.50%；
+      - 买入按 0.12% 申购费率；
+      - 增量买入资金进入在途清算队列（国内 settle_days=1 -> settle_ready_idx=g_idx+2；QDII settle_days=3 -> g_idx+4）。
+    """
+    effective_cur = _combine_allocated_weights(drifted_w, pending_buys)
+    all_c = set(effective_cur) | set(new_tgt)
+    buy_turn = sum(max(0.0, new_tgt.get(c, 0.0) - effective_cur.get(c, 0.0)) for c in all_c)
+    sell_turn = sum(max(0.0, effective_cur.get(c, 0.0) - new_tgt.get(c, 0.0)) for c in all_c)
+    if (buy_turn + sell_turn) < min_turnover:
+        return False, 0.0, 0.0, drifted_w, pending_buys
+
+    sell_fee_dec = 0.0
+    kept_w: Dict[str, float] = {}
+    new_pending: List[Dict[str, Any]] = []
+    inc_idx = date_to_idx.get(inception_date, 0)
+
+    # First keep existing pending buys up to new_tgt
+    pending_by_code: Dict[str, List[Dict[str, Any]]] = {}
+    for pb in pending_buys:
+        pending_by_code.setdefault(str(pb["code"]), []).append(pb)
+
+    for c in all_c:
+        tgt_val = float(new_tgt.get(c, 0.0))
+        cur_inv = float(drifted_w.get(c, 0.0))
+        cur_p_list = pending_by_code.get(c, [])
+        cur_p_sum = sum(float(x["weight"]) for x in cur_p_list)
+        cur_tot = cur_inv + cur_p_sum
+
+        if tgt_val >= cur_tot:
+            if cur_inv > 1e-9:
+                kept_w[c] = cur_inv
+            for x in cur_p_list:
+                new_pending.append(dict(x))
+            add_w = tgt_val - cur_tot
+            if add_w > 1e-6:
+                s_days = 3 if _is_qdii_asset(c, meta_map) else 1
+                new_pending.append({
+                    "code": c,
+                    "weight": add_w,
+                    "rebalance_date": dt,
+                    "settle_days": s_days,
+                    "settle_ready_idx": g_idx + s_days + 1,
+                })
+                if c not in entry_dates:
+                    entry_dates[c] = dt
+        else:
+            # Reduce exposure (trim pending first, then invested)
+            sell_needed = cur_tot - tgt_val
+            if cur_inv > 1e-9 and tgt_val > 1e-9:
+                # Retain up to tgt_val from invested
+                if cur_inv >= tgt_val:
+                    kept_w[c] = tgt_val
+                    inv_sold = cur_inv - tgt_val
+                else:
+                    kept_w[c] = cur_inv
+                    rem = tgt_val - cur_inv
+                    for x in cur_p_list:
+                        take = min(rem, float(x["weight"]))
+                        if take > 1e-9:
+                            new_pending.append({**x, "weight": take})
+                            rem -= take
+                    inv_sold = 0.0
+            else:
+                inv_sold = cur_inv
+                if cur_inv <= 1e-9 and tgt_val <= 1e-9:
+                    pass
+                entry_dates.pop(c, None)
+
+            if tgt_val <= 1e-6:
+                entry_dates.pop(c, None)
+
+            if inv_sold > 1e-9:
+                ent_dt = entry_dates.get(c, inception_date)
+                held_days = g_idx - date_to_idx.get(ent_dt, inc_idx)
+                rate = PENALTY_SELL_FEE_RATE if held_days < 7 else SELL_FEE_RATE
+                sell_fee_dec += inv_sold * rate
+
+    buy_fee_dec = buy_turn * BUY_FEE_RATE
+    total_fee_dec = buy_fee_dec + sell_fee_dec
+
+    # Re-normalize kept + new_pending cleanly so weight invariants hold
+    tot_post = sum(kept_w.values()) + sum(float(pb["weight"]) for pb in new_pending)
+    if tot_post > 1e-9 and abs(tot_post - 1.0) > 1e-6:
+        kept_w = {k: v / tot_post for k, v in kept_w.items()}
+        new_pending = [{**pb, "weight": float(pb["weight"]) / tot_post} for pb in new_pending]
+
+    return True, total_fee_dec, (buy_turn + sell_turn) * 50.0, kept_w, new_pending
+
+
 def update_public_paper_trading_ledger(
     data_dir: Optional[Path] = None,
     oos_init_days: int = DEFAULT_OOS_WINDOW_DAYS,
 ) -> Dict[str, Any]:
     """
-    增量推进公开云端纸面实盘验真账本（C1~C5）：
-      - 首次初始化：在最新湖仓末尾选取 `oos_init_days` 个样本外交易日，严格 T-1 锁定权重逐日按收盘官方净值推进；
-      - 后续每日更新：绝不修改历史已落账记录，仅严格追加新交易日 `date > last_recorded_date`，
-        并标记 `is_live_appended = True` 供全网公开核验。
+    增量推进公开云端双轨纸面实盘验真账本（Track A: backtest_pit；Track B: production_live 保留只追加）。
     """
     base = Path(data_dir) if data_dir is not None else runtime_paths.get_data_dir()
     out_path = _get_paper_ledger_path(base)
@@ -240,19 +482,21 @@ def update_public_paper_trading_ledger(
     if not meta_path.exists():
         meta_path = runtime_paths.resolve_data_file("processed/market_elite_meta.parquet")
     if not nav_path.exists() or not meta_path.exists():
-        return {"schema_version": "1.0", "status": "missing_lakehouse", "tiers": {}}
+        return {"schema_version": "2.0", "status": "missing_lakehouse", "tiers": {}, "production_live": {}}
 
-    nav_df = pd.read_parquet(nav_path).sort_index()
-    nav_df.index = pd.to_datetime(nav_df.index).strftime("%Y-%m-%d")
+    nav_raw = pd.read_parquet(nav_path).sort_index()
+    nav_raw.index = pd.to_datetime(nav_raw.index).strftime("%Y-%m-%d")
+    nav_ff = nav_raw.ffill(limit=5)
     meta_df = pd.read_parquet(meta_path)
     meta_map: Dict[str, Dict[str, Any]] = {}
     for _, r in meta_df.iterrows():
         c = str(r.get("fund_code", "")).strip().zfill(6)
         meta_map[c] = r.to_dict()
 
-    all_dates = list(nav_df.index)
+    all_dates = list(nav_ff.index)
     if len(all_dates) < 80:
-        return {"schema_version": "1.0", "status": "insufficient_history", "tiers": {}}
+        return {"schema_version": "2.0", "status": "insufficient_history", "tiers": {}, "production_live": {}}
+    date_to_idx = {d: i for i, d in enumerate(all_dates)}
 
     s300, s50 = _load_benchmarks_series(base)
 
@@ -260,29 +504,40 @@ def update_public_paper_trading_ledger(
     if out_path.is_file():
         try:
             loaded = json.loads(out_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict) and isinstance(loaded.get("tiers"), dict) and loaded["tiers"]:
+            if isinstance(loaded, dict) and loaded.get("schema_version") == "2.0" and isinstance(loaded.get("tiers"), dict) and loaded["tiers"]:
                 existing = loaded
         except Exception:
             existing = None
+
+    surv_note = pit_universe.get_pit_survivorship_note(len(nav_ff.columns))
+    prod_live_existing = existing.get("production_live") if isinstance(existing, dict) else None
 
     is_fresh_init = existing is None
     if is_fresh_init:
         start_idx = max(65, len(all_dates) - max(10, int(oos_init_days)))
         inception_date = all_dates[start_idx]
         ledger: Dict[str, Any] = {
-            "schema_version": "1.0",
+            "schema_version": "2.0",
             "inception_date": inception_date,
             "initial_capital": INITIAL_CAPITAL,
-            "fee_model": {"buy_fee_rate": BUY_FEE_RATE, "sell_fee_rate": SELL_FEE_RATE},
+            "fee_model": {
+                "buy_fee_rate": BUY_FEE_RATE,
+                "sell_fee_rate": SELL_FEE_RATE,
+                "penalty_sell_fee_rate": PENALTY_SELL_FEE_RATE,
+            },
+            "survivorship_note": surv_note,
             "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "tiers": {},
+            "production_live": prod_live_existing if isinstance(prod_live_existing, dict) else {"started_at": "", "tiers": {}},
         }
     else:
         ledger = existing
         inception_date = str(ledger.get("inception_date") or all_dates[max(65, len(all_dates) - oos_init_days)])
+        ledger["survivorship_note"] = surv_note
         ledger["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        if not isinstance(ledger.get("production_live"), dict):
+            ledger["production_live"] = {"started_at": "", "tiers": {}}
 
-    # Benchmark base values at inception_date
     def _bench_val(series: pd.Series, dt: str, fallback: float = 1.0) -> float:
         if series.empty:
             return fallback
@@ -295,19 +550,26 @@ def update_public_paper_trading_ledger(
 
     b300_base = _bench_val(s300, inception_date, 1.0)
     b50_base = _bench_val(s50, inception_date, 1.0)
+    pit_min_days = min(750, max(120, date_to_idx.get(inception_date, 120) - 5))
 
     for tier, spec in TIER_TARGET_SPECS.items():
         t_obj = ledger["tiers"].get(tier)
         if not isinstance(t_obj, dict) or not t_obj.get("history"):
-            # Initialize strictly using data <= inception_date (zero lookahead!)
-            init_slice = nav_df.loc[:inception_date]
-            w_init = _solve_oos_tier_weights(init_slice, meta_map, tier)
+            init_slice = nav_ff.loc[:inception_date]
+            pit_cols = pit_universe.build_pit_universe(init_slice, meta_df, asof=inception_date, min_history_days=pit_min_days)
+            sub_cols = [c for c in pit_cols if c in init_slice.columns]
+            w_init = _solve_oos_tier_weights(init_slice[sub_cols] if sub_cols else init_slice, meta_map, tier)
             t_obj = {
                 "tier": tier,
                 "label": spec["label"],
+                "track_type": "backtest_pit",
+                "survivorship_note": surv_note,
                 "inception_date": inception_date,
-                "current_weights": w_init,
+                "current_weights": dict(w_init),
+                "invested_weights": dict(w_init),
                 "target_weights": dict(w_init),
+                "pending_buys": [],
+                "entry_dates": {c: inception_date for c in w_init},
                 "rebalance_count": 0,
                 "cumulative_fee_pct": 0.0,
                 "history": [
@@ -325,7 +587,7 @@ def update_public_paper_trading_ledger(
                 "rebalance_log": [
                     {
                         "date": inception_date,
-                        "reason": "INITIAL_LOCK",
+                        "reason": "INITIAL_PIT_LOCK",
                         "turnover_pct": 0.0,
                         "fee_pct": 0.0,
                         "weights": dict(w_init),
@@ -339,77 +601,82 @@ def update_public_paper_trading_ledger(
         new_dates = [d for d in all_dates if d > last_date]
 
         cur_nav = float(history[-1]["nav"])
-        cur_w: Dict[str, float] = {k: float(v) for k, v in (t_obj.get("current_weights") or {}).items()}
-        tgt_w: Dict[str, float] = {k: float(v) for k, v in (t_obj.get("target_weights") or cur_w).items()}
+        invested_w: Dict[str, float] = {k: float(v) for k, v in (t_obj.get("invested_weights") or t_obj.get("current_weights") or {}).items()}
+        tgt_w: Dict[str, float] = {k: float(v) for k, v in (t_obj.get("target_weights") or invested_w).items()}
+        pending_buys: List[Dict[str, Any]] = list(t_obj.get("pending_buys") or [])
+        entry_dates: Dict[str, str] = {str(k): str(v) for k, v in (t_obj.get("entry_dates") or {c: inception_date for c in invested_w}).items()}
         prev_date = last_date
 
         for dt in new_dates:
-            # Strict T-1 locked weights × T official closing NAV return
-            day_ret = 0.0
-            drifted_raw: Dict[str, float] = {}
-            for code, w in cur_w.items():
-                if w <= 1e-9:
-                    continue
-                if code in nav_df.columns:
-                    p_prev = nav_df.at[prev_date, code] if prev_date in nav_df.index else np.nan
-                    p_curr = nav_df.at[dt, code]
-                    if pd.notna(p_prev) and pd.notna(p_curr) and float(p_prev) > 0:
-                        r_i = float(p_curr) / float(p_prev) - 1.0
-                    else:
-                        r_i = 0.0
-                else:
-                    r_i = 0.0
-                day_ret += w * r_i
-                drifted_raw[code] = w * (1.0 + r_i)
+            g_idx = date_to_idx[dt]
+            day_ret, drifted_w, pending_buys = _advance_portfolio_one_day(
+                dt=dt,
+                g_idx=g_idx,
+                prev_date=prev_date,
+                nav_ff=nav_ff,
+                meta_map=meta_map,
+                date_to_idx=date_to_idx,
+                invested_w=invested_w,
+                pending_buys=pending_buys,
+                entry_dates=entry_dates,
+                inception_date=inception_date,
+            )
 
-            tot_drifted = sum(drifted_raw.values()) or 1.0
-            drifted_w = {k: v / tot_drifted for k, v in drifted_raw.items()}
-
-            # Quarterly re-selection (Jan/Apr/Jul/Oct) with incumbent hysteresis OR drift >= 8% weight-only rebalance
+            # Quarterly re-selection uses STRICT <= prev_date PIT data (ZERO T lookahead!)
             cur_q = (int(dt[5:7]) - 1) // 3
             prev_q = (int(prev_date[5:7]) - 1) // 3
             quarter_changed = (dt[:4] != prev_date[:4]) or (cur_q != prev_q)
-            max_drift = max((abs(drifted_w.get(k, 0.0) - tgt_w.get(k, 0.0)) for k in set(drifted_w) | set(tgt_w)), default=0.0)
+            effective_drifted = _combine_allocated_weights(drifted_w, pending_buys)
+            max_drift = max((abs(effective_drifted.get(k, 0.0) - tgt_w.get(k, 0.0)) for k in set(effective_drifted) | set(tgt_w)), default=0.0)
             fee_pct_today = 0.0
             did_reb = False
 
             if quarter_changed or max_drift >= DRIFT_REBALANCE_THRESHOLD:
                 if quarter_changed:
+                    hist_slice = nav_ff.loc[:prev_date]
+                    pit_cols = pit_universe.build_pit_universe(hist_slice, meta_df, asof=prev_date, min_history_days=pit_min_days)
+                    sub_cols = [c for c in pit_cols if c in hist_slice.columns]
                     new_tgt = _solve_oos_tier_weights(
-                        nav_df.loc[:dt],
+                        hist_slice[sub_cols] if sub_cols else hist_slice,
                         meta_map,
                         tier,
-                        incumbent_codes=set(cur_w.keys()),
+                        incumbent_codes=set(effective_drifted.keys()),
                     )
                 else:
-                    # Drift-only rebalance: restore target weights without churning incumbent funds
                     new_tgt = dict(tgt_w)
+
                 if new_tgt:
-                    all_c = set(drifted_w) | set(new_tgt)
-                    buy_turn = sum(max(0.0, new_tgt.get(c, 0.0) - drifted_w.get(c, 0.0)) for c in all_c)
-                    sell_turn = sum(max(0.0, drifted_w.get(c, 0.0) - new_tgt.get(c, 0.0)) for c in all_c)
-                    if (buy_turn + sell_turn) >= 0.04:
-                        fee_dec = buy_turn * BUY_FEE_RATE + sell_turn * SELL_FEE_RATE
+                    did_reb, fee_dec, turn_pct, invested_w, pending_buys = _execute_rebalance_at_close(
+                        dt=dt,
+                        g_idx=g_idx,
+                        drifted_w=drifted_w,
+                        pending_buys=pending_buys,
+                        new_tgt=new_tgt,
+                        meta_map=meta_map,
+                        date_to_idx=date_to_idx,
+                        entry_dates=entry_dates,
+                        inception_date=inception_date,
+                        min_turnover=0.04,
+                    )
+                    if did_reb:
                         fee_pct_today = round(fee_dec * 100.0, 4)
                         day_ret -= fee_dec
-                        cur_w = dict(new_tgt)
                         tgt_w = dict(new_tgt)
-                        did_reb = True
                         t_obj["rebalance_count"] = int(t_obj.get("rebalance_count", 0)) + 1
                         t_obj["cumulative_fee_pct"] = round(float(t_obj.get("cumulative_fee_pct", 0.0)) + fee_pct_today, 4)
                         t_obj.setdefault("rebalance_log", []).append({
                             "date": dt,
-                            "reason": "QUARTERLY_SCHEDULE" if quarter_changed else "DRIFT_THRESHOLD",
-                            "turnover_pct": round((buy_turn + sell_turn) * 50.0, 2),
+                            "reason": "QUARTERLY_PIT_SCHEDULE" if quarter_changed else "DRIFT_THRESHOLD",
+                            "turnover_pct": round(turn_pct, 2),
                             "fee_pct": fee_pct_today,
                             "weights": dict(new_tgt),
                         })
                     else:
-                        cur_w = drifted_w
+                        invested_w = drifted_w
                 else:
-                    cur_w = drifted_w
+                    invested_w = drifted_w
             else:
-                cur_w = drifted_w
+                invested_w = drifted_w
 
             cur_nav = cur_nav * (1.0 + day_ret)
             b300_nav = _bench_val(s300, dt, b300_base) / max(b300_base, 1e-9)
@@ -423,13 +690,17 @@ def update_public_paper_trading_ledger(
                 "bench_5050_nav": round(b50_nav, 6),
                 "rebalanced": did_reb,
                 "fee_pct": fee_pct_today,
-                "is_live_appended": not is_fresh_init,
+                "is_live_appended": False,
             })
             prev_date = dt
 
-        t_obj["current_weights"] = {k: round(v, 4) for k, v in cur_w.items()}
+        t_obj["track_type"] = "backtest_pit"
+        t_obj["survivorship_note"] = surv_note
+        t_obj["invested_weights"] = {k: round(v, 4) for k, v in invested_w.items()}
+        t_obj["pending_buys"] = pending_buys
+        t_obj["entry_dates"] = entry_dates
+        t_obj["current_weights"] = _combine_allocated_weights(invested_w, pending_buys)
         t_obj["target_weights"] = {k: round(v, 4) for k, v in tgt_w.items()}
-        # Attach human-readable fund names for current holdings
         t_obj["holdings_detail"] = [
             {
                 "fund_code": c,
@@ -451,25 +722,321 @@ def update_public_paper_trading_ledger(
     return ledger
 
 
+def record_production_recommendation(
+    data_dir: Optional[Path] = None,
+    asof_date: Optional[str] = None,
+    solver_fn: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    轨道 B（production_live）：直接调用生产推荐引擎 goal_driven_selector.solve_goal_driven_portfolio，
+    记录 C1~C5 当日推荐组合，严格从下一交易日起按 T+1 收盘净值前向跟踪。只增不改，不回填历史。
+    """
+    base = Path(data_dir) if data_dir is not None else runtime_paths.get_data_dir()
+    ledger = load_public_paper_trading_ledger(data_dir=base)
+    out_path = _get_paper_ledger_path(base)
+
+    nav_path = base / "processed" / "market_elite_nav_matrix.parquet"
+    meta_path = base / "processed" / "market_elite_meta.parquet"
+    if not nav_path.exists():
+        nav_path = runtime_paths.resolve_data_file("processed/market_elite_nav_matrix.parquet")
+    if not meta_path.exists():
+        meta_path = runtime_paths.resolve_data_file("processed/market_elite_meta.parquet")
+    if not nav_path.exists() or not meta_path.exists():
+        return {"status": "missing_lakehouse", "errors": {}}
+
+    nav_raw = pd.read_parquet(nav_path).sort_index()
+    nav_raw.index = pd.to_datetime(nav_raw.index).strftime("%Y-%m-%d")
+    nav_ff = nav_raw.ffill(limit=5)
+    meta_df = pd.read_parquet(meta_path)
+    meta_map: Dict[str, Dict[str, Any]] = {}
+    for _, r in meta_df.iterrows():
+        c = str(r.get("fund_code", "")).strip().zfill(6)
+        meta_map[c] = r.to_dict()
+
+    all_dates = list(nav_ff.index)
+    if not all_dates:
+        return {"status": "empty_dates", "errors": {}}
+    date_to_idx = {d: i for i, d in enumerate(all_dates)}
+    target_asof = str(asof_date or all_dates[-1])[:10]
+    s300, s50 = _load_benchmarks_series(base)
+
+    def _bench_val(series: pd.Series, dt: str, fallback: float = 1.0) -> float:
+        if series.empty:
+            return fallback
+        if dt in series.index:
+            return float(series.loc[dt])
+        le = series.loc[series.index <= dt]
+        if not le.empty:
+            return float(le.iloc[-1])
+        return float(series.iloc[0])
+
+    prod = ledger.setdefault("production_live", {"started_at": "", "tiers": {}})
+    prod_tiers = prod.setdefault("tiers", {})
+    errors: Dict[str, str] = {}
+
+    lazy_solver = solver_fn
+    solver_init_err: Optional[str] = None
+
+    def _get_solver():
+        nonlocal lazy_solver, solver_init_err
+        if lazy_solver is not None:
+            return lazy_solver
+        if solver_init_err is not None:
+            return None
+        try:
+            from goal_driven_selector import solve_goal_driven_portfolio
+            from strategy_bridge import StrategyBridge
+            snap = StrategyBridge.get_latest_market_snapshot(force_reload=False)
+
+            def _default_solver(tier_arg: str) -> Dict[str, Any]:
+                return solve_goal_driven_portfolio(
+                    risk_level=tier_arg,
+                    fund_count=6,
+                    model_id="all_weather",
+                    market_snapshot=snap,
+                    investment_amount=INITIAL_CAPITAL,
+                )
+
+            lazy_solver = _default_solver
+            return lazy_solver
+        except Exception as exc:
+            solver_init_err = str(exc)
+            return None
+
+    for tier, spec in TIER_TARGET_SPECS.items():
+        t_obj = prod_tiers.get(tier)
+        need_solve = (
+            (not isinstance(t_obj, dict))
+            or (not t_obj.get("history"))
+            or (str(t_obj.get("last_rec_date") or "") < target_asof)
+        )
+        rec_weights: Optional[Dict[str, float]] = None
+        target_eq_pct: Optional[float] = None
+        if need_solve:
+            try:
+                fn = _get_solver()
+                if fn is None:
+                    if solver_init_err:
+                        errors[tier] = solver_init_err
+                else:
+                    res = fn(tier) or {}
+                    fw = res.get("final_weights") or {}
+                    if fw:
+                        tot = sum(float(v) for v in fw.values()) or 1.0
+                        rec_weights = {
+                            str(k).strip().zfill(6): round(float(v) / tot, 4)
+                            for k, v in fw.items()
+                            if float(v) > 1e-6
+                        }
+                    target_eq_pct = res.get("target_equity_pct") or ((res.get("solver_audit") or {}).get("target_equity_pct"))
+            except Exception as exc:
+                errors[tier] = str(exc)
+
+        t_obj = prod_tiers.get(tier)
+        if not isinstance(t_obj, dict) or not t_obj.get("history"):
+            if not rec_weights:
+                continue
+            start_dt = target_asof if target_asof in date_to_idx else all_dates[-1]
+            if not prod.get("started_at"):
+                prod["started_at"] = start_dt
+            t_obj = {
+                "tier": tier,
+                "label": spec["label"],
+                "track_type": "production_live",
+                "inception_date": start_dt,
+                "current_weights": dict(rec_weights),
+                "invested_weights": dict(rec_weights),
+                "target_weights": dict(rec_weights),
+                "pending_buys": [],
+                "entry_dates": {c: start_dt for c in rec_weights},
+                "pending_recommendation": None,
+                "last_rec_date": start_dt,
+                "rebalance_count": 0,
+                "cumulative_fee_pct": 0.0,
+                "history": [
+                    {
+                        "date": start_dt,
+                        "nav": 1.0,
+                        "daily_ret_pct": 0.0,
+                        "bench_hs300_nav": 1.0,
+                        "bench_5050_nav": 1.0,
+                        "rebalanced": False,
+                        "fee_pct": 0.0,
+                        "is_live_appended": True,
+                        "target_equity_pct": target_eq_pct,
+                    }
+                ],
+                "rebalance_log": [
+                    {
+                        "date": start_dt,
+                        "reason": "PRODUCTION_INITIAL_LOCK",
+                        "turnover_pct": 0.0,
+                        "fee_pct": 0.0,
+                        "weights": dict(rec_weights),
+                    }
+                ],
+            }
+            prod_tiers[tier] = t_obj
+        else:
+            history = t_obj["history"]
+            inc_dt = str(t_obj.get("inception_date") or history[0]["date"])
+            last_dt = str(history[-1]["date"])
+            new_dates = [d for d in all_dates if last_dt < d <= target_asof]
+
+            b300_base = _bench_val(s300, inc_dt, 1.0)
+            b50_base = _bench_val(s50, inc_dt, 1.0)
+            cur_nav = float(history[-1]["nav"])
+            invested_w: Dict[str, float] = {k: float(v) for k, v in (t_obj.get("invested_weights") or t_obj.get("current_weights") or {}).items()}
+            tgt_w: Dict[str, float] = {k: float(v) for k, v in (t_obj.get("target_weights") or invested_w).items()}
+            pending_buys: List[Dict[str, Any]] = list(t_obj.get("pending_buys") or [])
+            entry_dates: Dict[str, str] = {str(k): str(v) for k, v in (t_obj.get("entry_dates") or {}).items()}
+            pending_rec = t_obj.get("pending_recommendation")
+            prev_date = last_dt
+
+            for dt in new_dates:
+                g_idx = date_to_idx[dt]
+                day_ret, drifted_w, pending_buys = _advance_portfolio_one_day(
+                    dt=dt,
+                    g_idx=g_idx,
+                    prev_date=prev_date,
+                    nav_ff=nav_ff,
+                    meta_map=meta_map,
+                    date_to_idx=date_to_idx,
+                    invested_w=invested_w,
+                    pending_buys=pending_buys,
+                    entry_dates=entry_dates,
+                    inception_date=inc_dt,
+                )
+
+                fee_pct_today = 0.0
+                did_reb = False
+                # T+1: execute any recommendation generated prior to dt
+                if isinstance(pending_rec, dict) and str(pending_rec.get("generated_on", "")) < dt:
+                    cand_w = {str(k): float(v) for k, v in (pending_rec.get("weights") or {}).items()}
+                    if cand_w:
+                        effective_cur = _combine_allocated_weights(drifted_w, pending_buys)
+                        set_changed = set(effective_cur.keys()) != set(cand_w.keys())
+                        max_w_diff = max(
+                            (abs(effective_cur.get(k, 0.0) - cand_w.get(k, 0.0)) for k in set(effective_cur) | set(cand_w)),
+                            default=0.0,
+                        )
+                        if set_changed or max_w_diff >= PROD_DRIFT_THRESHOLD:
+                            did_reb, fee_dec, turn_pct, invested_w, pending_buys = _execute_rebalance_at_close(
+                                dt=dt,
+                                g_idx=g_idx,
+                                drifted_w=drifted_w,
+                                pending_buys=pending_buys,
+                                new_tgt=cand_w,
+                                meta_map=meta_map,
+                                date_to_idx=date_to_idx,
+                                entry_dates=entry_dates,
+                                inception_date=inc_dt,
+                                min_turnover=0.02,
+                            )
+                            if did_reb:
+                                fee_pct_today = round(fee_dec * 100.0, 4)
+                                day_ret -= fee_dec
+                                tgt_w = dict(cand_w)
+                                t_obj["rebalance_count"] = int(t_obj.get("rebalance_count", 0)) + 1
+                                t_obj["cumulative_fee_pct"] = round(float(t_obj.get("cumulative_fee_pct", 0.0)) + fee_pct_today, 4)
+                                t_obj.setdefault("rebalance_log", []).append({
+                                    "date": dt,
+                                    "reason": "PRODUCTION_SIGNAL_T1",
+                                    "turnover_pct": round(turn_pct, 2),
+                                    "fee_pct": fee_pct_today,
+                                    "weights": dict(cand_w),
+                                })
+                            else:
+                                invested_w = drifted_w
+                        else:
+                            invested_w = drifted_w
+                    else:
+                        invested_w = drifted_w
+                    pending_rec = None
+                else:
+                    invested_w = drifted_w
+
+                cur_nav = cur_nav * (1.0 + day_ret)
+                b300_nav = _bench_val(s300, dt, b300_base) / max(b300_base, 1e-9)
+                b50_nav = _bench_val(s50, dt, b50_base) / max(b50_base, 1e-9)
+                history.append({
+                    "date": dt,
+                    "nav": round(cur_nav, 6),
+                    "daily_ret_pct": round(day_ret * 100.0, 4),
+                    "bench_hs300_nav": round(b300_nav, 6),
+                    "bench_5050_nav": round(b50_nav, 6),
+                    "rebalanced": did_reb,
+                    "fee_pct": fee_pct_today,
+                    "is_live_appended": True,
+                })
+                prev_date = dt
+
+            # Store today's newly generated recommendation for T+1 execution on the next trading date
+            if rec_weights and str(t_obj.get("last_rec_date") or "") < target_asof:
+                pending_rec = {
+                    "generated_on": target_asof,
+                    "weights": rec_weights,
+                    "target_equity_pct": target_eq_pct,
+                }
+                t_obj["last_rec_date"] = target_asof
+
+            t_obj["invested_weights"] = {k: round(v, 4) for k, v in invested_w.items()}
+            t_obj["pending_buys"] = pending_buys
+            t_obj["entry_dates"] = entry_dates
+            t_obj["pending_recommendation"] = pending_rec
+            t_obj["current_weights"] = _combine_allocated_weights(invested_w, pending_buys)
+            t_obj["target_weights"] = {k: round(v, 4) for k, v in tgt_w.items()}
+
+        t_obj["holdings_detail"] = [
+            {
+                "fund_code": c,
+                "fund_name": str((meta_map.get(c) or {}).get("fund_name", c)),
+                "weight_pct": round(float(w) * 100.0, 2),
+            }
+            for c, w in sorted(t_obj["current_weights"].items(), key=lambda x: x[1], reverse=True)
+            if float(w) > 1e-4
+        ]
+        t_obj["metrics"] = _compute_tier_metrics(t_obj["history"])
+
+    ledger["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(ledger, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, out_path)
+    except Exception:
+        pass
+    return {"status": "ok" if not errors else "partial", "asof_date": target_asof, "errors": errors, "tiers": len(prod_tiers)}
+
+
 def load_public_paper_trading_ledger(data_dir: Optional[Path] = None) -> Dict[str, Any]:
-    """读取公开云端纸面实盘验真账本；缺失时即时从本地复权净值湖仓构建样本外验真基线。"""
+    """读取公开云端双轨纸面实盘验真账本；缺失或为旧版 schema 时即时重建。"""
     base = Path(data_dir) if data_dir is not None else runtime_paths.get_data_dir()
     p = _get_paper_ledger_path(base)
     if p.is_file():
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and isinstance(data.get("tiers"), dict) and data["tiers"]:
+            if (
+                isinstance(data, dict)
+                and data.get("schema_version") == "2.0"
+                and isinstance(data.get("tiers"), dict)
+                and data["tiers"]
+            ):
                 return data
         except Exception:
             pass
     return update_public_paper_trading_ledger(data_dir=base)
 
 
-def summarize_paper_trading_compact(ledger: Dict[str, Any]) -> Dict[str, Any]:
-    """生成轻量摘要（嵌入 Android bundle_meta.json 及 API 看板，仅数 KB）。"""
+def _summarize_tiers_dict(
+    tiers_dict: Dict[str, Any],
+    default_inception: str,
+    track_type: str,
+    default_surv_note: str,
+) -> List[Dict[str, Any]]:
     tiers_out: List[Dict[str, Any]] = []
     for t_key in ("C1", "C2", "C3", "C4", "C5"):
-        t_obj = (ledger.get("tiers") or {}).get(t_key)
+        t_obj = (tiers_dict or {}).get(t_key)
         if not t_obj:
             continue
         m = t_obj.get("metrics") or {}
@@ -477,7 +1044,9 @@ def summarize_paper_trading_compact(ledger: Dict[str, Any]) -> Dict[str, Any]:
         tiers_out.append({
             "tier": t_key,
             "label": t_obj.get("label", t_key),
-            "inception_date": t_obj.get("inception_date", ledger.get("inception_date", "")),
+            "track_type": t_obj.get("track_type", track_type),
+            "survivorship_note": t_obj.get("survivorship_note", default_surv_note),
+            "inception_date": t_obj.get("inception_date", default_inception),
             "latest_date": m.get("latest_date", ""),
             "latest_nav": m.get("latest_nav", 1.0),
             "latest_equity": m.get("latest_equity", INITIAL_CAPITAL),
@@ -487,10 +1056,12 @@ def summarize_paper_trading_compact(ledger: Dict[str, Any]) -> Dict[str, Any]:
             "excess_vs_hs300_pct": m.get("excess_vs_hs300_pct", 0.0),
             "excess_vs_5050_pct": m.get("excess_vs_5050_pct", 0.0),
             "max_drawdown_pct": m.get("max_drawdown_pct", 0.0),
-            "sharpe": m.get("sharpe", 0.0),
+            "sharpe": m.get("sharpe"),
             "win_day_rate_pct": m.get("win_day_rate_pct", 0.0),
             "total_days": m.get("total_days", 0),
             "live_forward_days": m.get("live_forward_days", 0),
+            "ci_vs_hs300": m.get("ci_vs_hs300"),
+            "ci_vs_5050": m.get("ci_vs_5050"),
             "rebalance_count": int(t_obj.get("rebalance_count", 0)),
             "cumulative_fee_pct": float(t_obj.get("cumulative_fee_pct", 0.0)),
             "holdings_detail": t_obj.get("holdings_detail") or [],
@@ -504,11 +1075,39 @@ def summarize_paper_trading_compact(ledger: Dict[str, Any]) -> Dict[str, Any]:
                 for h in hist[-60:]
             ],
         })
+    return tiers_out
+
+
+def summarize_paper_trading_compact(ledger: Dict[str, Any]) -> Dict[str, Any]:
+    """生成轻量双轨摘要（嵌入 Android bundle_meta.json 及 API 看板）。"""
+    inc_dt = str(ledger.get("inception_date", ""))
+    surv_note = str(ledger.get("survivorship_note") or "")
+    tiers_out = _summarize_tiers_dict(
+        ledger.get("tiers") or {},
+        default_inception=inc_dt,
+        track_type="backtest_pit",
+        default_surv_note=surv_note,
+    )
+    prod_raw = ledger.get("production_live") or {}
+    prod_tiers = _summarize_tiers_dict(
+        prod_raw.get("tiers") or {},
+        default_inception=str(prod_raw.get("started_at", "")),
+        track_type="production_live",
+        default_surv_note="",
+    )
+    prod_days = max((int(t.get("live_forward_days") or 0) for t in prod_tiers), default=0)
     return {
-        "inception_date": ledger.get("inception_date", ""),
+        "schema_version": str(ledger.get("schema_version", "2.0")),
+        "inception_date": inc_dt,
         "updated_at": ledger.get("updated_at", ""),
         "initial_capital": INITIAL_CAPITAL,
+        "survivorship_note": surv_note,
         "tiers": tiers_out,
+        "production_live": {
+            "started_at": str(prod_raw.get("started_at", "")),
+            "live_forward_days": prod_days,
+            "tiers": prod_tiers,
+        },
     }
 
 
@@ -519,21 +1118,21 @@ def summarize_paper_trading_compact(ledger: Dict[str, Any]) -> Dict[str, Any]:
 def _map_asset_to_benchmark_col(code: str, name: str, asset_class: str) -> str:
     n = str(name or "")
     ac = str(asset_class or "").lower()
+    if ac == "bond" or any(k in n for k in ("债", "固收", "裕祥", "裕丰")):
+        return "H11009"
     if ac == "gold" or "黄金" in n:
         return "AU9999"
-    if ac == "qdii" or any(k in n for k in ("纳斯达克", "纳指", "标普", "美股", "QDII")):
-        return "SPX_CNY"
-    if ac == "bond" or any(k in n for k in ("纯债", "短债", "国债", "利率债", "信用债")):
-        return "BOND_PROXY"
-    if any(k in n for k in ("红利", "低波", "股息")):
-        return "H00922"
-    if any(k in n for k in ("科创", "芯片", "半导体", "人工智能", "AI")):
-        return "STAR50_STITCH"
-    if any(k in n for k in ("中证500", "500")):
+    if "红利" in n or "低波" in n:
+        return "H30269"
+    if "科创" in n or "芯片" in n or "半导体" in n or "300" in n:
+        return "H00300"
+    if "500" in n or "中盘" in n:
         return "H00905"
-    if any(k in n for k in ("中证1000", "1000", "2000")):
+    if "1000" in n:
         return "H00852"
-    return "H00300"
+    if "标普" in n or "纳斯达克" in n or "纳指" in n or ac == "qdii":
+        return "NDX"
+    return "BENCHMARK_50_50"
 
 
 def compute_three_way_return_attribution(
@@ -575,14 +1174,13 @@ def compute_three_way_return_attribution(
     def _window_return_pct(col: str, days: int) -> float:
         d_clamped = max(1, min(int(days), 750))
         if col == "BOND_PROXY":
-            # 纯债稳健年化 ~3.2% 按持有交易日折算
             return round(3.2 * (d_clamped / 252.0), 4)
         if am_df.empty or col not in am_df.columns:
             return 0.0
         s = pd.to_numeric(am_df[col], errors="coerce").dropna()
         if len(s) < 2:
             return 0.0
-        lookback = min(len(s) - 1, max(1, int(round(d_clamped * 0.68))))  # calendar -> trading days
+        lookback = min(len(s) - 1, max(1, int(round(d_clamped * 0.68))))
         v0 = float(s.iloc[-1 - lookback])
         v1 = float(s.iloc[-1])
         return round((v1 / v0 - 1.0) * 100.0, 4) if v0 > 0 else 0.0
@@ -626,11 +1224,8 @@ def compute_three_way_return_attribution(
         bh_ret = _fund_buyhold_return_pct(c, h_days)
         if bh_ret is not None:
             alpha_pct = bh_ret - beta_pct
-            timing_pct = actual_ret_pct - bh_ret
         else:
-            # Fund not in lakehouse: attribute excess vs benchmark to selection alpha, timing 0 until shadow tracks it
             alpha_pct = actual_ret_pct - beta_pct
-            timing_pct = 0.0
 
         weighted_beta += cb * beta_pct
         weighted_alpha += cb * alpha_pct
@@ -656,7 +1251,6 @@ def compute_three_way_return_attribution(
         port_beta = round(weighted_beta / total_cost, 2)
         port_alpha = round(weighted_alpha / total_cost, 2)
 
-    # If user has an active frozen shadow baseline, incorporate explicit live-vs-shadow discipline delta
     shadow_alpha_override = None
     if isinstance(shadow_comp, dict) and shadow_comp.get("has_baseline"):
         s_live = shadow_comp.get("live_return_pct")
@@ -664,11 +1258,9 @@ def compute_three_way_return_attribution(
         if s_live is not None and s_base is not None:
             shadow_alpha_override = round(float(s_live) - float(s_base), 2)
 
-    # Exact accounting identity: timing = total - beta - alpha
     port_timing = round(total_ret - port_beta - port_alpha, 2)
     residual = round((port_beta + port_alpha + port_timing) - total_ret, 4)
 
-    # Verdict in plain Chinese
     if port_alpha > 0.5 and port_timing >= -0.3:
         verdict = f"选基超额 (+{port_alpha:.2f}%) 与交易纪律 ({port_timing:+.2f}%) 均为正贡献，超越对应市场基准。"
     elif port_timing < -1.0:
@@ -678,7 +1270,6 @@ def compute_three_way_return_attribution(
     else:
         verdict = f"组合收益主要由市场 Beta ({port_beta:+.2f}%) 驱动，选基 Alpha ({port_alpha:+.2f}%) 与纪律 ({port_timing:+.2f}%) 保持平稳。"
 
-    # Post-decision hit-rate summary from forward_audit
     hit_rate = None
     if isinstance(forward_audit, dict):
         eval_cnt = int(forward_audit.get("evaluated_count") or 0)

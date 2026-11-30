@@ -190,7 +190,7 @@ impl Agy2Engine {
         match (m.as_str(), path) {
             ("GET", "/api/v1/health") => Ok(json!({
                 "status": "ok",
-                "version": "2.7.2",
+                "version": "2.7.3",
                 "engine": "rust_full_quant_core",
                 "fund_count": lh.meta.n_funds,
                 "latest_date": lh.meta.end_date,
@@ -298,7 +298,7 @@ impl Agy2Engine {
                         }
                     }
                 }
-                let (_votes, bull_c, neut_c, bear_c, breadth_pct) = self.compute_ten_dim_votes(&lh);
+                let (_votes, bull_c, neut_c, bear_c, valid_c, breadth_pct) = self.compute_ten_dim_votes(&lh);
                 let top_alert = h_items.iter().find_map(|h| {
                     let st = h["take_profit"]["status"].as_str().unwrap_or("");
                     if st == "LOCK_PARTIAL" {
@@ -320,6 +320,10 @@ impl Agy2Engine {
                     }
                 });
 
+                let all_holdings_official = !h_items.is_empty()
+                    && h_items.iter().all(|h| h["is_official_nav"].as_bool().unwrap_or(false));
+                let bull_ratio = if valid_c > 0 { bull_c as f64 / valid_c as f64 } else { 0.0 };
+                let bear_ratio = if valid_c > 0 { bear_c as f64 / valid_c as f64 } else { 0.0 };
                 let lock_c = tp_sum["lock_count"].as_u64().unwrap_or(0);
                 let (verdict_label, action_tag, regime_label, detail_expl) = if lock_c > 0 {
                     (
@@ -327,28 +331,35 @@ impl Agy2Engine {
                         "分批止盈",
                         "锁盈防守",
                         format!(
-                            "十维量化信号 {} 多 / {} 中 / {} 空（全市场宽度 {:.0}%），您有 {} 只持仓已触发移动锁盈线，建议优先分批落袋守住收益。",
-                            bull_c, neut_c, bear_c, breadth_pct, lock_c
+                            "量化信号 {} 多 / {} 中 / {} 空（有效 {}/10 维，全市场宽度 {:.0}%），您有 {} 只持仓已触发移动锁盈线，建议优先分批落袋守住收益。",
+                            bull_c, neut_c, bear_c, valid_c, breadth_pct, lock_c
                         ),
                     )
-                } else if bull_c >= 6 {
+                } else if valid_c == 0 {
+                    (
+                        "数据不足 · 暂不计票",
+                        "观望等待",
+                        "数据不足",
+                        "有效宏观与市场维度不足，暂不给出仓位方向倾斜建议。".to_string(),
+                    )
+                } else if bull_ratio >= 0.6 {
                     (
                         "多头共振占优 · 均衡分批布局",
                         "逢低分批",
                         "偏多进攻",
                         format!(
-                            "十维量化宏观投票显著偏多（{} 多 / {} 中 / {} 空，全市场宽度 {:.0}%），建议按目标风险档位分批建仓，搭配红利与短债控制波动。",
-                            bull_c, neut_c, bear_c, breadth_pct
+                            "量化宏观投票显著偏多（{} 多 / {} 中 / {} 空，有效 {}/10 维，全市场宽度 {:.0}%），建议按目标风险档位分批建仓，搭配红利与短债控制波动。",
+                            bull_c, neut_c, bear_c, valid_c, breadth_pct
                         ),
                     )
-                } else if bear_c >= 5 {
+                } else if bear_ratio >= 0.5 {
                     (
                         "风控防御优先 · 严控回撤守底仓",
                         "防守减波",
                         "偏空防守",
                         format!(
-                            "十维量化宏观投票偏谨慎（{} 多 / {} 中 / {} 空，全市场宽度 {:.0}%），建议提高纯债/红利防御比例，切忌单笔重仓追高。",
-                            bull_c, neut_c, bear_c, breadth_pct
+                            "量化宏观投票偏谨慎（{} 多 / {} 中 / {} 空，有效 {}/10 维，全市场宽度 {:.0}%），建议提高纯债/红利防御比例，切忌单笔重仓追高。",
+                            bull_c, neut_c, bear_c, valid_c, breadth_pct
                         ),
                     )
                 } else {
@@ -357,8 +368,8 @@ impl Agy2Engine {
                         "均衡分批",
                         "均衡震荡",
                         format!(
-                            "十维量化宏观投票呈结构分歧（{} 多 / {} 中 / {} 空，全市场宽度 {:.0}%），建议坚守宽基+红利+纯债均衡配置，不追短期热点。",
-                            bull_c, neut_c, bear_c, breadth_pct
+                            "量化宏观投票呈结构分歧（{} 多 / {} 中 / {} 空，有效 {}/10 维，全市场宽度 {:.0}%），建议坚守宽基+红利+纯债均衡配置，不追短期热点。",
+                            bull_c, neut_c, bear_c, valid_c, breadth_pct
                         ),
                     )
                 };
@@ -373,7 +384,8 @@ impl Agy2Engine {
                     "today_est_pnl_pct": day_pnl_pct,
                     "cumulative_pnl": cum_pnl,
                     "cumulative_pnl_pct": cum_pnl_pct,
-                    "is_official_nav": !live_indices_ok,
+                    "is_official_nav": all_holdings_official,
+                    "index_feed_status": if live_indices_ok { "live" } else { "offline" },
                     "market_verdict": {
                         "short_label": verdict_label,
                         "action_tag": action_tag,
@@ -381,9 +393,9 @@ impl Agy2Engine {
                         "plan_mode": "balanced",
                         "detail_explanation": detail_expl,
                         "data_safety_note": if live_indices_ok {
-                            format!("指数与持仓已联网更新 · 湖仓截至 {} · 0 隐私出机", lh.meta.end_date)
+                            format!("指数已联网更新 · 数据截至 {} 收盘 · 覆盖 {} 只基金", lh.meta.end_date, lh.meta.n_funds)
                         } else {
-                            format!("本地净值截至 {} · 0 隐私出机", lh.meta.end_date)
+                            format!("数据截至 {} 收盘 · 覆盖 {} 只基金", lh.meta.end_date, lh.meta.n_funds)
                         }
                     },
                     "indices": idx_map,
@@ -1031,16 +1043,19 @@ impl Agy2Engine {
             }
 
             ("GET", "/api/v1/diagnose/ten_dim_votes") => {
-                let (votes, bull_c, _neut_c, bear_c, _breadth) = self.compute_ten_dim_votes(&lh);
-                let overall = if bull_c >= 6 {
-                    "偏多进攻（十维实算）"
-                } else if bear_c >= 5 {
-                    "偏空防守（十维实算）"
+                let (votes, bull_c, _neut_c, bear_c, valid_c, _breadth) = self.compute_ten_dim_votes(&lh);
+                let overall = if valid_c == 0 {
+                    "数据不足（0维实算）".to_string()
+                } else if (bull_c as f64) / (valid_c as f64) >= 0.6 {
+                    format!("偏多进攻（{valid_c}维实算）")
+                } else if (bear_c as f64) / (valid_c as f64) >= 0.5 {
+                    format!("偏空防守（{valid_c}维实算）")
                 } else {
-                    "均衡震荡（十维实算）"
+                    format!("均衡震荡（{valid_c}维实算）")
                 };
                 Ok(json!({
                     "overall_regime": overall,
+                    "valid_count": valid_c,
                     "votes": votes
                 }))
             }
@@ -1254,7 +1269,7 @@ impl Agy2Engine {
     }
 
     fn compute_proxy_indices(&self, lh: &CompactLakehouse) -> Value {
-        let resolve = |sym: &str, kw: &str, bucket: &str, default_label: &str| -> Value {
+        let resolve = |sym: &str, default_label: &str| -> Value {
             if let Some(snap) = lh.meta.indices.get(sym) {
                 if let Some(pt) = snap.point {
                     if pt > 0.0 {
@@ -1267,33 +1282,23 @@ impl Agy2Engine {
                     }
                 }
             }
-            let found = lh
-                .meta
-                .funds
-                .iter()
-                .enumerate()
-                .find(|(_, f)| (!kw.is_empty() && f.name.contains(kw)) || f.bucket_10 == bucket);
-            if let Some((i, _)) = found {
-                let (nav, chg, _) = lh.latest_nav_and_chg(i);
-                json!({
-                    "name": format!("{}(净值锚)", default_label),
-                    "point": round2(nav),
-                    "change_pct": round2(chg),
-                    "is_fallback": true
-                })
-            } else {
-                json!({"name": default_label, "point": null, "change_pct": null, "is_fallback": true})
-            }
+            json!({
+                "name": default_label,
+                "point": Value::Null,
+                "change_pct": Value::Null,
+                "is_fallback": true,
+                "unavailable_reason": "offline"
+            })
         };
         json!({
-            "sh000300": resolve("sh000300", "沪深300", "broad_index", "沪深300"),
-            "sh000688": resolve("sh000688", "科创50", "sector_tech", "科创50"),
-            "sh000922": resolve("sh000922", "红利", "dividend_low_vol", "中证红利")
+            "sh000300": resolve("sh000300", "沪深300"),
+            "sh000688": resolve("sh000688", "科创50"),
+            "sh000922": resolve("sh000922", "中证红利")
         })
     }
 
     /// Compute 10 real quantitative macro & market dimensions dynamically from nav_f32.bin + macro_snapshot
-    fn compute_ten_dim_votes(&self, lh: &CompactLakehouse) -> (Vec<Value>, usize, usize, usize, f64) {
+    fn compute_ten_dim_votes(&self, lh: &CompactLakehouse) -> (Vec<Value>, usize, usize, usize, usize, f64) {
         let avg_bucket = |bucket: &str, kw: &str| -> (f64, f64, usize) {
             let mut sum_ret = 0.0_f64;
             let mut sum_bias = 0.0_f64;
@@ -1313,13 +1318,13 @@ impl Agy2Engine {
             }
         };
 
-        let (r_broad, b_broad, _) = avg_bucket("broad_index", "沪深300");
-        let (r_tech, b_tech, _) = avg_bucket("sector_tech", "科创");
-        let (r_div, _, _) = avg_bucket("dividend_low_vol", "红利");
-        let (r_bond, b_bond, _) = avg_bucket("bond", "纯债");
-        let (r_gold, b_gold, _) = avg_bucket("gold_commodity", "黄金");
-        let (r_us, b_us, _) = avg_bucket("us_global", "纳斯达克");
-        let (r_hk, _, _) = avg_bucket("hk_offshore", "恒生");
+        let (r_broad, b_broad, c_broad) = avg_bucket("broad_index", "沪深300");
+        let (r_tech, b_tech, c_tech) = avg_bucket("sector_tech", "科创");
+        let (r_div, _, c_div) = avg_bucket("dividend_low_vol", "红利");
+        let (r_bond, b_bond, c_bond) = avg_bucket("bond", "纯债");
+        let (r_gold, b_gold, c_gold) = avg_bucket("gold_commodity", "黄金");
+        let (r_us, b_us, c_us) = avg_bucket("us_global", "纳斯达克");
+        let (r_hk, _, c_hk) = avg_bucket("hk_offshore", "恒生");
 
         // Real market breadth & overheating across full lakehouse
         let mut above_ma20 = 0usize;
@@ -1344,85 +1349,115 @@ impl Agy2Engine {
         let erp_pct = macro_s.and_then(|m| m.erp_pct);
         let pe300 = macro_s.and_then(|m| m.hs300_pe_ttm);
 
-        let mut rows: Vec<(&str, &str, String)> = Vec::with_capacity(10);
+        let mut rows: Vec<(&str, &str, String, &str)> = Vec::with_capacity(10);
 
         // 1. 沪深300 趋势动量
-        let s1 = if b_broad > 0.5 && r_broad > 0.0 { "偏多" } else if b_broad < -2.0 { "偏空" } else { "中性" };
-        rows.push(("沪深300大盘趋势", s1, format!("20日动量 {:+.2}%，MA20乖离 {:+.2}%", r_broad, b_broad)));
+        if c_broad == 0 {
+            rows.push(("沪深300大盘趋势", "数据缺失", "湖仓缺少沪深300样本，本维不参与计票".to_string(), "missing"));
+        } else {
+            let s1 = if b_broad > 0.5 && r_broad > 0.0 { "偏多" } else if b_broad < -2.0 { "偏空" } else { "中性" };
+            rows.push(("沪深300大盘趋势", s1, format!("20日动量 {:+.2}%，MA20乖离 {:+.2}%（阈值 >+0.5%/<-2.0%）", r_broad, b_broad), "ok"));
+        }
 
         // 2. 科创成长弹性
-        let s2 = if r_tech > 2.0 && b_tech > 0.0 { "偏多" } else if r_tech < -4.0 { "偏空" } else { "中性" };
-        rows.push(("科创成长弹性", s2, format!("科技成长池20日均涨跌 {:+.2}%，乖离 {:+.2}%", r_tech, b_tech)));
+        if c_tech == 0 {
+            rows.push(("科创成长弹性", "数据缺失", "湖仓缺少科技成长样本，本维不参与计票".to_string(), "missing"));
+        } else {
+            let s2 = if r_tech > 2.0 && b_tech > 0.0 { "偏多" } else if r_tech < -4.0 { "偏空" } else { "中性" };
+            rows.push(("科创成长弹性", s2, format!("20日均涨跌 {:+.2}%，乖离 {:+.2}%（阈值 >+2.0%/<-4.0%）", r_tech, b_tech), "ok"));
+        }
 
         // 3. 中证红利防御比
-        let div_spread = r_div - r_broad;
-        let s3 = if r_div > 0.5 { "偏多" } else if r_div < -2.5 { "偏空" } else { "中性" };
-        rows.push(("红利低波防御锚", s3, format!("红利池20日 {:+.2}%（相对宽基超额 {:+.2}%）", r_div, div_spread)));
+        if c_div == 0 {
+            rows.push(("红利低波防御锚", "数据缺失", "湖仓缺少红利样本，本维不参与计票".to_string(), "missing"));
+        } else {
+            let div_spread = r_div - r_broad;
+            let s3 = if r_div > 0.5 { "偏多" } else if r_div < -2.5 { "偏空" } else { "中性" };
+            rows.push(("红利低波防御锚", s3, format!("红利池20日 {:+.2}%，相对宽基 {:+.2}%（阈值 >+0.5%/<-2.5%）", r_div, div_spread), "ok"));
+        }
 
         // 4. 中债10Y与股债性价比 (ERP)
-        let (s4, d4) = match (erp_pct, cn10, pe300) {
+        let (s4, d4, st4) = match (erp_pct, cn10, pe300) {
             (Some(erp), Some(c10), Some(pe)) => {
                 let sig = if erp >= 5.0 { "偏多" } else if erp <= 3.0 { "偏空" } else { "中性" };
-                (sig, format!("沪深300 PE {:.1}x，中债10Y {:.2}%，实算股债差 ERP {:.2}%", pe, c10, erp))
+                (sig, format!("沪深300 PE {:.1}x，中债10Y {:.2}%，ERP {:.2}%（>=5.0%偏多/<=3.0%偏空）", pe, c10, erp), "ok")
             }
-            _ => ("偏多", format!("红利/宽基相对纯债具中长期赔率优势（20日差 {:+.2}%）", r_broad - r_bond)),
+            _ => ("数据缺失", "离线数据包未含 ERP/中债10Y/PE 快照，本维不参与计票".to_string(), "missing"),
         };
-        rows.push(("股债性价比(ERP)", s4, d4));
+        rows.push(("股债性价比(ERP)", s4, d4, st4));
 
         // 5. 中美10Y利差与汇率压力
-        let (s5, d5) = match (spread_bp, cn10, us10) {
+        let (s5, d5, st5) = match (spread_bp, cn10, us10) {
             (Some(sp), Some(c10), Some(u10)) => {
                 let sig = if sp > -180.0 { "偏多" } else if sp < -280.0 { "偏空" } else { "中性" };
-                (sig, format!("中债10Y {:.2}% vs 美债10Y {:.2}%，利差 {:+.1} bps", c10, u10, sp))
+                (sig, format!("中债10Y {:.2}% vs 美债10Y {:.2}%，利差 {:+.1}bp（>-180偏多/<-280偏空）", c10, u10, sp), "ok")
             }
-            _ => ("中性", "离线紧凑包未含实时美债快照，默认中性观望".to_string()),
+            _ => ("数据缺失", "离线数据包未含实时美债快照，本维不参与计票".to_string(), "missing"),
         };
-        rows.push(("中美10Y利差", s5, d5));
+        rows.push(("中美10Y利差", s5, d5, st5));
 
         // 6. 利率债避险趋势
-        let s6 = if r_bond >= 0.0 && b_bond >= -0.2 { "偏多" } else if r_bond < -0.6 { "偏空" } else { "中性" };
-        rows.push(("利率债底仓趋势", s6, format!("纯债池20日 {:+.2}%，平稳发挥组合压舱石作用", r_bond)));
+        if c_bond == 0 {
+            rows.push(("利率债底仓趋势", "数据缺失", "湖仓缺少纯债样本，本维不参与计票".to_string(), "missing"));
+        } else {
+            let s6 = if r_bond >= 0.0 && b_bond >= -0.2 { "偏多" } else if r_bond < -0.6 { "偏空" } else { "中性" };
+            rows.push(("利率债底仓趋势", s6, format!("纯债池20日 {:+.2}%，MA20乖离 {:+.2}%（<-0.6%转空）", r_bond, b_bond), "ok"));
+        }
 
         // 7. 黄金避险锚
-        let s7 = if b_gold > 0.3 && r_gold > 0.0 { "偏多" } else if b_gold < -2.5 { "偏空" } else { "中性" };
-        rows.push(("黄金商品避险", s7, format!("黄金基金20日 {:+.2}%，MA20乖离 {:+.2}%", r_gold, b_gold)));
+        if c_gold == 0 {
+            rows.push(("黄金商品避险", "数据缺失", "湖仓缺少黄金样本，本维不参与计票".to_string(), "missing"));
+        } else {
+            let s7 = if b_gold > 0.3 && r_gold > 0.0 { "偏多" } else if b_gold < -2.5 { "偏空" } else { "中性" };
+            rows.push(("黄金商品避险", s7, format!("黄金池20日 {:+.2}%，MA20乖离 {:+.2}%（>+0.3%/<-2.5%）", r_gold, b_gold), "ok"));
+        }
 
         // 8. 美股全球联动
-        let s8 = if r_us > 1.0 && b_us > 0.0 { "偏多" } else if r_us < -3.0 { "偏空" } else { "中性" };
-        rows.push(("美股全球联动", s8, format!("海外美股池20日 {:+.2}%，跨市场分散有效", r_us)));
+        if c_us == 0 {
+            rows.push(("美股全球联动", "数据缺失", "湖仓缺少美股QDII样本，本维不参与计票".to_string(), "missing"));
+        } else {
+            let s8 = if r_us > 1.0 && b_us > 0.0 { "偏多" } else if r_us < -3.0 { "偏空" } else { "中性" };
+            rows.push(("美股全球联动", s8, format!("海外美股池20日 {:+.2}%，MA20乖离 {:+.2}%（>+1.0%/<-3.0%）", r_us, b_us), "ok"));
+        }
 
         // 9. 全市场赚钱宽度 (MA20 站上率)
         let s9 = if breadth_pct >= 55.0 { "偏多" } else if breadth_pct <= 35.0 { "偏空" } else { "中性" };
         rows.push((
             "全市场宽度(MA20)",
             s9,
-            format!("{} 只湖仓基金中 {} 只站上20日均线（宽度 {:.1}%）", total_f, above_ma20, breadth_pct),
+            format!("{}/{} 只基金站上MA20，宽度 {:.1}%（>=55%偏多/<=35%偏空）", above_ma20, total_f, breadth_pct),
+            "ok",
         ));
 
         // 10. 拥挤度与港股情绪共振
-        let s10 = if hot_pct > 30.0 { "偏空" } else if r_hk > 1.0 && hot_pct < 20.0 { "偏多" } else { "中性" };
+        let s10 = if hot_pct > 30.0 { "偏空" } else if c_hk > 0 && r_hk > 1.0 && hot_pct < 20.0 { "偏多" } else { "中性" };
         rows.push((
             "拥挤度与港股情绪",
             s10,
-            format!("偏热基金占比 {:.1}%（防追高），港股池20日 {:+.2}%", hot_pct, r_hk),
+            format!("偏热占比 {:.1}%（>30%转空），港股池20日 {:+.2}%", hot_pct, r_hk),
+            "ok",
         ));
 
         let mut bull = 0usize;
         let mut neut = 0usize;
         let mut bear = 0usize;
+        let mut valid = 0usize;
         let votes: Vec<Value> = rows
             .into_iter()
-            .map(|(dim, sig, detail)| {
-                match sig {
-                    "偏多" => bull += 1,
-                    "偏空" => bear += 1,
-                    _ => neut += 1,
+            .map(|(dim, sig, detail, status)| {
+                if status == "ok" {
+                    valid += 1;
+                    match sig {
+                        "偏多" => bull += 1,
+                        "偏空" => bear += 1,
+                        _ => neut += 1,
+                    }
                 }
-                json!({"dimension": dim, "signal": sig, "detail": detail})
+                json!({"dimension": dim, "signal": sig, "detail": detail, "data_status": status})
             })
             .collect();
 
-        (votes, bull, neut, bear, breadth_pct)
+        (votes, bull, neut, bear, valid, breadth_pct)
     }
 }
 

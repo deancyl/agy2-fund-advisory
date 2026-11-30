@@ -35,13 +35,15 @@ from goal_driven_selector import _shortlist_goal_driven_candidates
 # =========================================================================
 
 def test_d1_valuation_position_drift_ols_and_self_repair(tmp_path, monkeypatch):
+    from datetime import datetime
     monkeypatch.setattr(valuation_calibration.runtime_paths, "get_data_dir", lambda: tmp_path)
 
-    # Simulate 10 paired days where official = 0.80 * est (true position/beta drift)
+    # Simulate 10 paired days captured in the 14:45-15:00 window where official = 0.80 * est
     ests = [1.20, -0.90, 2.00, -1.50, 0.80, 1.60, -1.10, 0.50, -2.00, 1.40]
     for i, e in enumerate(ests):
         dt = f"2026-10-{i + 10:02d}"
-        valuation_calibration.record_intraday_estimate("110020", dt, e, source="eastmoney", fund_name="易方达沪深300ETF联接A")
+        cap_now = datetime(2026, 10, i + 10, 14, 52, 0)
+        valuation_calibration.record_intraday_estimate("110020", dt, e, source="eastmoney", fund_name="易方达沪深300ETF联接A", now=cap_now)
         paired = valuation_calibration.reconcile_official_nav_close("110020", dt, round(0.80 * e, 4), fund_name="易方达沪深300ETF联接A")
         assert paired is not None
         assert abs(paired["err_pct"] - (0.80 * e - e)) < 1e-3
@@ -70,16 +72,18 @@ def test_d1_valuation_position_drift_ols_and_self_repair(tmp_path, monkeypatch):
 
 
 def test_d1_valuation_style_drift_detection(tmp_path, monkeypatch):
+    from datetime import datetime
     monkeypatch.setattr(valuation_calibration.runtime_paths, "get_data_dir", lambda: tmp_path)
 
-    # Low correlation / divergent active manager style drift
+    # Low correlation / divergent active manager style drift (captured in 14:45-15:00 window)
     pairs = [
         (1.5, -0.8), (-1.2, 0.9), (0.9, -1.1), (-0.7, 1.3),
         (1.8, -0.4), (-1.4, 0.6), (0.6, -1.2), (-0.9, 0.8),
     ]
     for i, (e, o) in enumerate(pairs):
         dt = f"2026-10-{i + 1:02d}"
-        valuation_calibration.record_intraday_estimate("005827", dt, e, fund_name="易方达蓝筹精选混合")
+        cap_now = datetime(2026, 10, i + 1, 14, 52, 0)
+        valuation_calibration.record_intraday_estimate("005827", dt, e, fund_name="易方达蓝筹精选混合", now=cap_now)
         valuation_calibration.reconcile_official_nav_close("005827", dt, o, fund_name="易方达蓝筹精选混合")
 
     diag = valuation_calibration.evaluate_fund_valuation_health("005827", fund_name="易方达蓝筹精选混合")

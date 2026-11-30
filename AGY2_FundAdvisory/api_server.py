@@ -239,7 +239,7 @@ except Exception:
     pass
 
 
-app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.7.2", lifespan=_lifespan)
+app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.7.3", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_ALLOWED_CORS_ORIGINS,
@@ -395,7 +395,11 @@ def _compute_mae_stats(quotes_map: Dict[str, Any], total_holdings: int) -> Dict[
     }
 
 
-def _arbitrate_market_verdict(snap: Dict[str, Any]) -> Dict[str, Any]:
+def _arbitrate_market_verdict(
+    snap: Dict[str, Any],
+    portfolio_pnl_pct: Optional[float] = None,
+    ledger_id: Optional[str] = None,
+) -> Dict[str, Any]:
     """联合技术均线状态与十维量化投票做宏观仲裁，保障 overview / blueprint / 报告口径 100% 一致。"""
     state_code = str(snap.get("market_state_code") or snap.get("regime") or "NEUTRAL").upper()
     short_label = str(snap.get("market_state") or snap.get("advisory_verdict") or "待同步")
@@ -407,21 +411,21 @@ def _arbitrate_market_verdict(snap: Dict[str, Any]) -> Dict[str, Any]:
     )
     vote_summary = {"bull": 0, "neutral": 0, "bear": 0}
     try:
-        tdv_ov = compute_ten_dimension_votes(snapshot=snap) or {}
-        v_list = tdv_ov.get("votes") or tdv_ov.get("dimensions") or []
-        for _v in v_list:
-            _sig = str(_v.get("signal") or _v.get("vote") or "").upper()
-            if any(k in _sig for k in ("BULL", "偏多", "进攻", "低估", "BUY")):
-                vote_summary["bull"] += 1
-            elif any(k in _sig for k in ("BEAR", "偏空", "防守", "高估", "SELL")):
-                vote_summary["bear"] += 1
-            else:
-                vote_summary["neutral"] += 1
+        tdv_ov = compute_ten_dimension_votes(
+            snapshot=snap,
+            portfolio_pnl_pct=portfolio_pnl_pct,
+            ledger_id=ledger_id,
+        ) or {}
+        vote_summary = {
+            "bull": int(tdv_ov.get("bull_count", 0) or 0),
+            "neutral": int(tdv_ov.get("neutral_count", 0) or 0),
+            "bear": int(tdv_ov.get("bear_count", 0) or 0),
+        }
         if ("BEAR" in state_code) and vote_summary["bull"] >= 5 and vote_summary["bull"] >= vote_summary["bear"] + 3:
             short_label = "左侧筑底分歧"
             action_tag = "均衡分批布局"
             detail = (
-                f"技术均线仍处弱势磨底区，但十维宏观投票显著偏多（{vote_summary['bull']}多 / "
+                f"技术均线仍处弱势磨底区，但量化宏观投票显著偏多（{vote_summary['bull']}多 / "
                 f"{vote_summary['neutral']}中 / {vote_summary['bear']}空，低估值与宽松利率提供支撑），"
                 f"属典型左侧估值底与技术底背离期：建议股债均衡、逢低分批布局，忌恐慌割肉或满仓单押。"
             )
@@ -429,7 +433,7 @@ def _arbitrate_market_verdict(snap: Dict[str, Any]) -> Dict[str, Any]:
             short_label = "高位趋势分歧"
             action_tag = "逢高止盈控波"
             detail = (
-                f"趋势均线仍处多头，但十维宏观投票偏空（{vote_summary['bull']}多 / "
+                f"趋势均线仍处多头，但量化宏观投票偏空（{vote_summary['bull']}多 / "
                 f"{vote_summary['neutral']}中 / {vote_summary['bear']}空），建议兑现部分浮盈、抬升固收与红利防御比例。"
             )
     except Exception:
@@ -510,7 +514,7 @@ class RebalanceExecuteRequest(BaseModel):
 @app.get("/api/health", deprecated=True)
 def api_health() -> Dict[str, Any]:
     health = data_resilience_guard.DataSourceHealthRegistry.get_health_summary()
-    return {"status": "ok", "version": "2.7.2", "data_sources": health}
+    return {"status": "ok", "version": "2.7.3", "data_sources": health}
 
 
 @app.get("/api/v1/health")
@@ -518,7 +522,7 @@ async def api_v1_health() -> Dict[str, Any]:
     """轻量级本地探针（供 Tauri 2 桌面客户端 Sidecar 启动检测，< 2ms 响应）。"""
     return {
         "status": "ok",
-        "version": "2.7.2",
+        "version": "2.7.3",
         "pid": os.getpid(),
         "data_dir": str(runtime_paths.get_data_dir()),
         "web_dist_ready": bool((_WEB_DIST_DIR / "index.html").exists()),
@@ -738,7 +742,11 @@ def api_v1_overview(ledger_id: Optional[str] = None, force: bool = False) -> Dic
         raw_detail = f"未能加载全收益基线矩阵（{snap_error[:160]}）；请确认 data/processed 公开种子文件完整或容器可访问公网行情源。"
         vote_summary = {"bull": 0, "neutral": 0, "bear": 0}
     else:
-        arb = _arbitrate_market_verdict(snap)
+        arb = _arbitrate_market_verdict(
+            snap,
+            portfolio_pnl_pct=(cum_pnl_pct if holdings else None),
+            ledger_id=lid,
+        )
         state_code = arb["state_code"]
         raw_short_label = arb["short_label"]
         raw_detail = arb["detail"]
@@ -761,6 +769,10 @@ def api_v1_overview(ledger_id: Optional[str] = None, force: bool = False) -> Dic
     except Exception:
         pass
 
+    has_live_index = any(
+        isinstance(indices.get(k), dict) and indices.get(k, {}).get("point") is not None and float(indices.get(k, {}).get("point") or 0) > 0
+        for k in ("sh000300", "sh000688", "sh000922")
+    )
     payload = {
         "ledger_id": lid,
         "total_equity": round(float(getattr(pm, "total_equity", 0.0)), 2),
@@ -771,7 +783,8 @@ def api_v1_overview(ledger_id: Optional[str] = None, force: bool = False) -> Dic
         "today_est_pnl_pct": round(float(pnl.get("total_est_pnl_pct", 0.0) or 0.0), 2),
         "cumulative_pnl": cum_pnl,
         "cumulative_pnl_pct": cum_pnl_pct,
-        "is_official_nav": mae_stats["is_official_nav"],
+        "is_official_nav": mae_stats["is_official_nav"] if holdings else False,
+        "index_feed_status": "live" if has_live_index else "offline",
         "market_verdict": {
             "short_label": raw_short_label,
             "action_tag": action_tag,
@@ -1850,15 +1863,26 @@ def api_v1_diagnose_subview(subview: str, ledger_id: Optional[str] = None) -> Di
         })
 
     if subview == "ten_dim_votes":
-        vote_res = compute_ten_dimension_votes(snapshot=snapshot) or {}
+        cum_pnl_pct_v = None
+        if holdings:
+            _mv_v = sum(float(getattr(h, "shares", 0.0)) * float(getattr(h, "current_nav", 1.0)) for h in holdings.values())
+            _cv_v = sum(float(getattr(h, "shares", 0.0)) * float(getattr(h, "cost_price", getattr(h, "current_nav", 1.0))) for h in holdings.values())
+            cum_pnl_pct_v = round(((_mv_v - _cv_v) / _cv_v * 100.0) if _cv_v > 0 else 0.0, 2)
+        vote_res = compute_ten_dimension_votes(
+            snapshot=snapshot,
+            portfolio_pnl_pct=cum_pnl_pct_v,
+            ledger_id=lid,
+        ) or {}
         votes = vote_res.get("votes") or vote_res.get("dimensions") or []
         return _sanitize_v1_payload({
             "subview": "ten_dim_votes",
             "ledger_id": lid,
-            "overall_regime": snapshot.get("regime", "NEUTRAL"),
+            "overall_regime": (vote_res.get("summary") or {}).get("verdict") or snapshot.get("regime", "NEUTRAL"),
             "market_state_code": snapshot.get("market_state_code", "NEUTRAL"),
             "as_of": str(snapshot.get("date") or snapshot.get("as_of_date") or ""),
             "dimensions_count": len(votes) if isinstance(votes, list) else 10,
+            "valid_count": int(vote_res.get("valid_count", 0) or 0),
+            "effective_vote_count": int(vote_res.get("effective_vote_count", 0) or 0),
             "vote_summary": {k: v for k, v in vote_res.items() if k not in ("votes", "dimensions")},
             "votes": votes,
         })

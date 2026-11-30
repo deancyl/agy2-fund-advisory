@@ -71,18 +71,41 @@ def _safe_float(v: Any) -> Optional[float]:
         return None
 
 
+def _in_capture_window(now: datetime) -> bool:
+    """仅允许 14:45:00 ~ 15:00:59 本地交易尾盘窗口写入盘中估值样本，消除早盘行情时间错位污染。"""
+    secs = now.hour * 3600 + now.minute * 60 + now.second
+    return (14 * 3600 + 45 * 60) <= secs <= (15 * 3600 + 59)
+
+
+def _captured_at_in_window(ts: Any) -> bool:
+    s = str(ts or "").strip()
+    if len(s) < 16:
+        return False
+    hm = s[11:16]
+    try:
+        hh_s, mm_s = hm.split(":", 1)
+        hh, mm = int(hh_s), int(mm_s)
+        return (14 * 60 + 45) <= (hh * 60 + mm) <= (15 * 60)
+    except Exception:
+        return False
+
+
 def record_intraday_estimate(
     fund_code: str,
     trade_date: str,
     est_chg_pct: float,
     source: str = "eastmoney",
     fund_name: str = "",
+    now: Optional[datetime] = None,
 ) -> None:
-    """记录单只基金某交易日的盘中估算涨跌幅（同日刷新为最新盘中快照）。"""
+    """记录单只基金某交易日 14:45–15:00 窗口内的盘中估算涨跌幅。"""
+    cur_now = now if now is not None else datetime.now()
     code = str(fund_code).strip().zfill(6)
     dt = str(trade_date).strip()[:10]
     val = _safe_float(est_chg_pct)
     if not code or len(dt) != 10 or val is None:
+        return
+    if not (_in_capture_window(cur_now) and dt == cur_now.strftime("%Y-%m-%d")):
         return
     with _LEDGER_LOCK:
         ledger = _load_ledger_raw()
@@ -92,7 +115,7 @@ def record_intraday_estimate(
         day = f_entry["days"].setdefault(dt, {})
         day["est_chg_pct"] = round(val, 4)
         day["source"] = str(source or "eastmoney")
-        day["est_captured_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        day["est_captured_at"] = cur_now.strftime("%Y-%m-%d %H:%M:%S")
         # If official_chg_pct was already recorded, recompute residual immediately
         off = _safe_float(day.get("official_chg_pct"))
         if off is not None:
@@ -145,15 +168,20 @@ def reconcile_official_nav_close(
         return paired
 
 
-def batch_ingest_quotes_for_calibration(quotes_map: Dict[str, Any]) -> int:
+def batch_ingest_quotes_for_calibration(
+    quotes_map: Dict[str, Any],
+    now: Optional[datetime] = None,
+) -> int:
     """
-    在一次锁内批量吸收实时行情或盘后官方净值对象（兼容 RealtimeFundQuote 与 dict），
+    在一次锁内批量吸收实时行情（仅 14:45–15:00 当日快照）或盘后官方净值对象（兼容 RealtimeFundQuote 与 dict），
     零串行磁盘 I/O 抖动。返回本次写入/配对的记录数。
     """
     if not quotes_map:
         return 0
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    cur_now = now if now is not None else datetime.now()
+    now_str = cur_now.strftime("%Y-%m-%d %H:%M:%S")
     today_s = now_str[:10]
+    in_win = _in_capture_window(cur_now)
     touched = 0
     with _LEDGER_LOCK:
         ledger = _load_ledger_raw()
@@ -178,40 +206,29 @@ def batch_ingest_quotes_for_calibration(quotes_map: Dict[str, Any]) -> int:
             if fname and fname != code:
                 f_entry["fund_name"] = fname
 
-            # 1. Record intraday estimate if gztime is valid (today) and not purely official-only
-            if not is_off and est_chg is not None and len(gztime) == 10 and src != "平盘兜底":
+            # 1. Record intraday estimate ONLY during 14:45–15:00 window & today's gztime
+            if (not is_off) and in_win and est_chg is not None and gztime == today_s and src != "平盘兜底":
                 day = f_entry["days"].setdefault(gztime, {})
                 day["est_chg_pct"] = round(est_chg, 4)
                 day["source"] = src
                 day["est_captured_at"] = now_str
                 touched += 1
 
-            # 2. Reconcile official post-close NAV against same-day estimate
+            # 2. Reconcile official post-close NAV against same-day window estimate
             if is_off and off_chg is not None and len(pdate) == 10:
                 day = f_entry["days"].setdefault(pdate, {})
                 day["official_chg_pct"] = round(off_chg, 4)
                 day["official_recorded_at"] = now_str
-                if _safe_float(day.get("est_chg_pct")) is None and est_chg is not None and src != "平盘兜底":
+                if _safe_float(day.get("est_chg_pct")) is None and in_win and pdate == today_s and est_chg is not None and src != "平盘兜底":
                     day["est_chg_pct"] = round(est_chg, 4)
                     day["source"] = src
+                    day["est_captured_at"] = now_str
                 prev_est = _safe_float(day.get("est_chg_pct"))
-                if prev_est is not None:
+                if prev_est is not None and _captured_at_in_window(day.get("est_captured_at")):
                     err = off_chg - prev_est
                     day["err_pct"] = round(err, 4)
                     day["abs_err_pct"] = round(abs(err), 4)
                 touched += 1
-            elif is_off and off_chg is None and len(pdate) == 10 and pdate == today_s:
-                g_val = _safe_float(get_f("gszzl"))
-                if g_val is not None:
-                    day = f_entry["days"].setdefault(pdate, {})
-                    day["official_chg_pct"] = round(g_val, 4)
-                    day["official_recorded_at"] = now_str
-                    prev_est = _safe_float(day.get("est_chg_pct"))
-                    if prev_est is not None:
-                        err = g_val - prev_est
-                        day["err_pct"] = round(err, 4)
-                        day["abs_err_pct"] = round(abs(err), 4)
-                    touched += 1
 
             f_entry["days"] = _prune_fund_days(f_entry["days"])
         if touched > 0:
@@ -232,7 +249,7 @@ def evaluate_fund_valuation_health(
     _ledger_override: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
-    基于近 20 个配对交易日计算单只基金估值精度、归因分类与动态自修复参考值。
+    基于近 20 个配对交易日（仅 14:45–15:00 尾盘采样 + MAD 离群剔除）计算单只基金估值精度、归因分类与动态自修复参考值。
     """
     code = str(fund_code).strip().zfill(6)
     ledger = _ledger_override if _ledger_override is not None else _load_ledger_raw()
@@ -245,7 +262,7 @@ def evaluate_fund_valuation_health(
         d = days_map[dt]
         e = _safe_float(d.get("est_chg_pct"))
         o = _safe_float(d.get("official_chg_pct"))
-        if e is not None and o is not None:
+        if e is not None and o is not None and _captured_at_in_window(d.get("est_captured_at")):
             paired_rows.append(
                 {
                     "date": dt,
@@ -257,6 +274,14 @@ def evaluate_fund_valuation_health(
             )
 
     recent = paired_rows[-20:]
+    if len(recent) >= 5:
+        raw_errs = np.array([r["err_pct"] for r in recent], dtype=float)
+        med = float(np.median(raw_errs))
+        mad = float(np.median(np.abs(raw_errs - med)))
+        thresh = 3.0 * 1.4826 * mad
+        if mad > 1e-6:
+            recent = [r for r in recent if abs(r["err_pct"] - med) <= thresh]
+
     n = len(recent)
     if n < 3:
         return {
@@ -271,10 +296,10 @@ def evaluate_fund_valuation_health(
             "stars": 4 if n == 0 else 4,
             "trust_level": "collecting",
             "attribution_code": "COLLECTING",
-            "attribution_label": f"误差采样中 ({n}/5日)",
+            "attribution_label": f"误差采样中 ({n}/10日，仅采集 14:45–15:00 快照)",
             "self_repair_applied": False,
             "calibrated_chg_pct": round(current_est_chg_pct, 2) if current_est_chg_pct is not None else None,
-            "action_advice": "系统正在自动累计盘中估值与盘后官方净值配对样本，满 5 个交易日后开启归因与动态自校准。",
+            "action_advice": "系统正在自动累计 14:45–15:00 盘中估值与盘后官方净值配对样本，满 10 个交易日后开启动态自校准。",
             "recent_pairs": recent[-5:],
         }
 
@@ -284,7 +309,7 @@ def evaluate_fund_valuation_health(
 
     mae = float(np.mean(np.abs(err_arr)))
     rmse = float(np.sqrt(np.mean(err_arr ** 2)))
-    mean_bias = float(np.mean(err_arr))
+    mean_bias = float(np.median(err_arr))
 
     # OLS slope: official = scale_factor * est + intercept
     var_est = float(np.var(est_arr))
@@ -298,7 +323,9 @@ def evaluate_fund_valuation_health(
         corr = 1.0
 
     scale_clamped = float(np.clip(scale_factor, 0.65, 1.25))
-    bias_clamped = float(np.clip(mean_bias, -0.35, 0.35))
+    # Median residual after applying OLS scale avoids double-counting proportional drift on zero-intercept funds
+    res_arr = off_arr - scale_clamped * est_arr
+    bias_clamped = float(np.clip(float(np.median(res_arr)), -0.35, 0.35))
     corr_clamped = float(np.clip(corr, -1.0, 1.0))
 
     # Four-class objective attribution
@@ -327,15 +354,15 @@ def evaluate_fund_valuation_health(
         attr_code = "SYSTEMATIC_BIAS"
         attr_label = f"系统偏置 {mean_bias:+.2f}%"
         stars, trust = 4, "medium"
-        advice = f"估值存在稳定单向偏置（均值 {mean_bias:+.2f}%），可能源于费率或大额申赎摊薄，系统已启用去偏置校准。"
+        advice = f"估值存在稳定单向偏置（中位偏差 {mean_bias:+.2f}%），可能源于费率或大额申赎摊薄，系统已启用去偏置校准。"
     else:
         attr_code = "NORMAL_NOISE"
         attr_label = f"常规波动 · 均差±{mae:.2f}%"
         stars, trust = (4 if mae <= 0.35 else 3), "medium"
         advice = "盘中估值误差处于正常波动范围，可作为 14:30 仓位管理参考。"
 
-    # Self-repair activates when >= 5 paired days & strong linear relationship (corr >= 0.72)
-    can_repair = (not is_official_nav) and n >= 5 and corr_clamped >= 0.72 and (
+    # Self-repair activates when >= 10 paired days & strong linear relationship (corr >= 0.72)
+    can_repair = (not is_official_nav) and n >= 10 and corr_clamped >= 0.72 and (
         attr_code in ("POSITION_DRIFT", "SYSTEMATIC_BIAS") or mae > 0.20
     )
     calibrated = None
@@ -369,7 +396,7 @@ def evaluate_fund_valuation_health(
 def get_self_repair_params(fund_code: str) -> Optional[Dict[str, float]]:
     """供 valuation_engine 四级穿透估算调用：返回经过统计检验的 (scale_factor, mean_bias_pct)。"""
     diag = evaluate_fund_valuation_health(fund_code)
-    if diag.get("sample_days", 0) >= 5 and (diag.get("corr") or 0.0) >= 0.75:
+    if diag.get("sample_days", 0) >= 10 and (diag.get("corr") or 0.0) >= 0.75:
         return {
             "scale_factor": float(diag["scale_factor"]),
             "mean_bias_pct": float(diag["mean_bias_pct"]),

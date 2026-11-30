@@ -31,7 +31,7 @@ jobs:
 
       - name: Run Phase 1~4 & v2.5~v2.7 Quant Integrity, 3-Pillar Audit, Desktop/Android Contract, Seed Bootstrap & Infra Gate
         run: |
-          python -m pytest tests/test_phase1_quant_integrity.py tests/test_phase2_money_making_workflow.py tests/test_phase3_desktop_tauri.py tests/test_phase4_android_rust_core.py tests/test_v25_quant_hardening_and_care.py tests/test_v27_three_pillars_institutional.py tests/test_v272_security_and_native_bridge.py tests/test_akshare_compat_and_seed_bootstrap.py tests/test_infra.py -v
+          python -m pytest tests/test_phase1_quant_integrity.py tests/test_phase2_money_making_workflow.py tests/test_phase3_desktop_tauri.py tests/test_phase4_android_rust_core.py tests/test_v25_quant_hardening_and_care.py tests/test_v27_three_pillars_institutional.py tests/test_v272_security_and_native_bridge.py tests/test_v273_correctness_and_defense.py tests/test_akshare_compat_and_seed_bootstrap.py tests/test_infra.py -v
 
   rust-android-core-gate:
     runs-on: ubuntu-latest

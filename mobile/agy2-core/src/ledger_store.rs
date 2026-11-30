@@ -1,7 +1,7 @@
 use crate::compact_bundle::CompactLakehouse;
 use crate::live_net::{self, LiveFundQuote};
 use crate::quant_engine::{evaluate_weights_goal_analysis, round1, round2, round4};
-use chrono::{Datelike, Local, NaiveDate, Timelike};
+use chrono::{Datelike, FixedOffset, Local, NaiveDate, Timelike, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1321,6 +1321,36 @@ pub struct ValDayPair {
     pub est_chg_pct: Option<f64>,
     #[serde(default)]
     pub official_chg_pct: Option<f64>,
+    #[serde(default)]
+    pub est_captured_at: Option<String>,
+}
+
+fn beijing_now() -> chrono::DateTime<FixedOffset> {
+    let tz = FixedOffset::east_opt(8 * 3600).unwrap();
+    Utc::now().with_timezone(&tz)
+}
+
+fn is_hhmm_in_capture_window(hh: u32, mm: u32) -> bool {
+    let mins = hh * 60 + mm;
+    (14 * 60 + 45..=15 * 60).contains(&mins)
+}
+
+fn captured_at_in_window(ts: Option<&str>) -> bool {
+    let Some(s) = ts else { return false };
+    let s = s.trim();
+    if s.len() < 16 {
+        return false;
+    }
+    let time_part = &s[11..16];
+    let mut parts = time_part.split(':');
+    let (Some(h_s), Some(m_s)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    if let (Ok(h), Ok(m)) = (h_s.parse::<u32>(), m_s.parse::<u32>()) {
+        is_hhmm_in_capture_window(h, m)
+    } else {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1363,11 +1393,22 @@ impl LocalLedgerStore {
     }
 
     pub fn ingest_valuation_quotes(&self, quotes: &HashMap<String, LiveFundQuote>) {
+        let now_bj = beijing_now();
+        self.ingest_valuation_quotes_at(quotes, now_bj);
+    }
+
+    pub fn ingest_valuation_quotes_at(
+        &self,
+        quotes: &HashMap<String, LiveFundQuote>,
+        now_bj: chrono::DateTime<FixedOffset>,
+    ) {
         if quotes.is_empty() {
             return;
         }
         let mut book = self.load_valuation_error_book();
-        let today = Local::now().format("%Y-%m-%d").to_string();
+        let today = now_bj.format("%Y-%m-%d").to_string();
+        let cap_ts = now_bj.format("%Y-%m-%d %H:%M:%S").to_string();
+        let in_win = is_hhmm_in_capture_window(now_bj.hour(), now_bj.minute());
         let mut touched = false;
         for (code, q) in quotes {
             let dt = if q.nav_date.len() >= 10 {
@@ -1382,12 +1423,13 @@ impl LocalLedgerStore {
             if !q.name.is_empty() {
                 entry.fund_name = q.name.clone();
             }
-            let day = entry.days.entry(dt).or_default();
+            let day = entry.days.entry(dt.clone()).or_default();
             if q.is_official_nav {
                 day.official_chg_pct = Some(round4(q.chg_pct));
                 touched = true;
-            } else {
+            } else if in_win && dt == today {
                 day.est_chg_pct = Some(round4(q.chg_pct));
+                day.est_captured_at = Some(cap_ts.clone());
                 touched = true;
             }
             if entry.days.len() > 60 {
@@ -1411,20 +1453,45 @@ impl LocalLedgerStore {
         cur_est: Option<f64>,
         is_official_nav: bool,
     ) -> Value {
-        let mut paired: Vec<(String, f64, f64)> = Vec::new();
+        let mut paired_all: Vec<(String, f64, f64)> = Vec::new();
         if let Some(fe) = book.funds.get(code) {
             let mut ks: Vec<&String> = fe.days.keys().collect();
             ks.sort();
             for k in ks {
                 if let Some(d) = fe.days.get(k) {
                     if let (Some(e), Some(o)) = (d.est_chg_pct, d.official_chg_pct) {
-                        paired.push((k.clone(), e, o));
+                        if captured_at_in_window(d.est_captured_at.as_deref()) {
+                            paired_all.push((k.clone(), e, o));
+                        }
                     }
                 }
             }
         }
-        let start = paired.len().saturating_sub(20);
-        let recent = &paired[start..];
+        let start = paired_all.len().saturating_sub(20);
+        let window_slice = &paired_all[start..];
+
+        // MAD outlier filtering when sufficient samples exist
+        let recent: Vec<(String, f64, f64)> = if window_slice.len() >= 5 {
+            let mut errs: Vec<f64> = window_slice.iter().map(|x| x.2 - x.1).collect();
+            errs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let med = errs[errs.len() / 2];
+            let mut abs_devs: Vec<f64> = errs.iter().map(|x| (x - med).abs()).collect();
+            abs_devs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let mad = abs_devs[abs_devs.len() / 2];
+            let thresh = 3.0 * 1.4826 * mad;
+            if mad > 1e-6 {
+                window_slice
+                    .iter()
+                    .filter(|x| ((x.2 - x.1) - med).abs() <= thresh)
+                    .cloned()
+                    .collect()
+            } else {
+                window_slice.to_vec()
+            }
+        } else {
+            window_slice.to_vec()
+        };
+
         let n = recent.len();
         if n < 3 {
             return json!({
@@ -1439,10 +1506,10 @@ impl LocalLedgerStore {
                 "stars": 4,
                 "trust_level": "collecting",
                 "attribution_code": "COLLECTING",
-                "attribution_label": format!("误差采样中 ({n}/5日)"),
+                "attribution_label": format!("误差采样中 ({n}/10日，仅采集 14:45–15:00 快照)"),
                 "self_repair_applied": false,
                 "calibrated_chg_pct": cur_est.map(round2),
-                "action_advice": "系统正在自动累计盘中估值与盘后官方净值配对样本，满 5 个交易日后开启归因与动态自校准。",
+                "action_advice": "系统正在自动累计 14:45–15:00 盘中估值与盘后官方净值配对样本，满 10 个交易日后开启动态自校准。",
                 "recent_pairs": recent.iter().rev().take(5).rev().map(|(d, e, o)| json!({
                     "date": d, "est_chg_pct": round4(*e), "official_chg_pct": round4(*o),
                     "err_pct": round4(*o - *e), "abs_err_pct": round4((*o - *e).abs())
@@ -1455,7 +1522,14 @@ impl LocalLedgerStore {
         let mean_o = recent.iter().map(|x| x.2).sum::<f64>() / nf;
         let mae = recent.iter().map(|x| (x.2 - x.1).abs()).sum::<f64>() / nf;
         let rmse = (recent.iter().map(|x| (x.2 - x.1).powi(2)).sum::<f64>() / nf).sqrt();
-        let mean_bias = mean_o - mean_e;
+        let mut sorted_errs: Vec<f64> = recent.iter().map(|x| x.2 - x.1).collect();
+        sorted_errs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let mean_bias = if sorted_errs.len() % 2 == 1 {
+            sorted_errs[sorted_errs.len() / 2]
+        } else {
+            let m = sorted_errs.len() / 2;
+            0.5 * (sorted_errs[m - 1] + sorted_errs[m])
+        };
 
         let var_e = recent.iter().map(|x| (x.1 - mean_e).powi(2)).sum::<f64>() / nf;
         let var_o = recent.iter().map(|x| (x.2 - mean_o).powi(2)).sum::<f64>() / nf;
@@ -1501,7 +1575,7 @@ impl LocalLedgerStore {
         };
 
         let can_repair = !is_official_nav
-            && n >= 5
+            && n >= 10
             && corr >= 0.72
             && (attr_code == "POSITION_DRIFT" || attr_code == "SYSTEMATIC_BIAS" || mae > 0.20);
         let calibrated = cur_est.map(|e| {

@@ -357,10 +357,17 @@ def build_daily_public_bundle(output_dir: Path, skip_network: bool = False) -> D
     try:
         import paper_trading_verifier as _ptv
         pt_ledger = _ptv.update_public_paper_trading_ledger(data_dir=data_dir)
+        has_prod_tiers = bool((pt_ledger.get("production_live") or {}).get("tiers"))
+        if (not skip_network) or (not has_prod_tiers):
+            prod_rep = _ptv.record_production_recommendation(data_dir=data_dir)
+        else:
+            prod_rep = {"status": "skipped_existing_offline", "tiers": len((pt_ledger.get("production_live") or {}).get("tiers") or {})}
         network_report["paper_trading"] = {
             "status": "ok",
+            "schema_version": pt_ledger.get("schema_version", "2.0"),
             "inception_date": pt_ledger.get("inception_date", ""),
             "tiers": len(pt_ledger.get("tiers") or {}),
+            "production_live": prod_rep,
         }
     except Exception as exc:
         print(f"[WARN] Paper trading ledger update error: {exc}", file=sys.stderr)

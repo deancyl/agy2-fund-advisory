@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { RefreshCw, Database, Search, Activity, FlaskConical, PieChart, ClipboardCheck, HeartHandshake } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { RefreshCw, Database, Search, Activity, FlaskConical, PieChart, ClipboardCheck, HeartHandshake, MoreHorizontal } from 'lucide-react';
 import { useWorkbench, type MainTab } from '../context/WorkbenchContext';
 import {
   isHumanisticCareEnabled,
@@ -34,7 +34,19 @@ export function TopBar() {
   } = useWorkbench();
 
   const [careEnabled, setCareEnabled] = useState<boolean>(() => isHumanisticCareEnabled());
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const mobileMenuRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => subscribeHumanisticCare(setCareEnabled), []);
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (mobileMenuRef.current && !mobileMenuRef.current.contains(e.target as Node)) {
+        setMobileMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [mobileMenuOpen]);
 
   const toggleCare = () => {
     const next = !careEnabled;
@@ -95,13 +107,13 @@ export function TopBar() {
             </nav>
           </div>
 
-          {/* 右：仅保留高纯度全局工具（账本切换 / 数据与账本中心 / 检索 / 人文关怀开关 / 刷新） */}
-          <div className="flex items-center gap-1.5 min-w-0 flex-1 sm:flex-none justify-end">
+          {/* 右：桌面端保留全局工具；移动端 (<768px) 收拢入「更多」菜单，为账本下拉留足宽度 */}
+          <div className="flex items-center gap-1.5 min-w-0 flex-1 md:flex-none justify-end">
             <select
               value={activeLedgerId}
               onChange={(e) => void switchLedger(e.target.value)}
               aria-label="切换当前账本"
-              className="min-h-8 min-w-0 flex-1 sm:flex-none max-w-[160px] sm:max-w-[230px] px-2 sm:px-2.5 rounded-lg text-xs bg-white/10 border border-white/15 text-slate-100 focus:outline-none focus:border-amber-400 hover:bg-white/15 cursor-pointer truncate"
+              className="min-h-8 min-w-0 flex-1 md:flex-none max-w-full md:max-w-[230px] px-2 sm:px-2.5 rounded-lg text-xs bg-white/10 border border-white/15 text-slate-100 focus:outline-none focus:border-amber-400 hover:bg-white/15 cursor-pointer truncate"
             >
               {ledgers.map((l) => (
                 <option key={l.id} value={l.id} className="text-slate-900">
@@ -115,11 +127,10 @@ export function TopBar() {
               type="button"
               onClick={() => openDataCenter('import')}
               data-testid="btn-open-data-center"
-              className="h-8 px-2.5 sm:px-3 rounded-md text-xs font-semibold bg-amber-500 text-[#0A1628] hover:bg-amber-400 transition-colors inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+              className="hidden md:inline-flex h-8 px-3 rounded-md text-xs font-semibold bg-amber-500 text-[#0A1628] hover:bg-amber-400 transition-colors items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
             >
               <Database className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">数据与账本</span>
-              <span className="sm:hidden">导入</span>
+              <span>数据与账本</span>
             </button>
 
             <button
@@ -128,10 +139,10 @@ export function TopBar() {
               data-testid="btn-open-command-palette"
               title="全局检索基金与快捷命令 (Ctrl+K)"
               aria-label="打开全局命令与基金搜索"
-              className="h-8 px-2 sm:px-2.5 rounded-md text-xs bg-white/10 border border-white/15 text-slate-200 hover:bg-white/20 transition-colors inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+              className="hidden md:inline-flex h-8 px-2.5 rounded-md text-xs bg-white/10 border border-white/15 text-slate-200 hover:bg-white/20 transition-colors items-center gap-1.5 cursor-pointer shrink-0"
             >
               <Search className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden md:inline text-[11px] text-slate-300">检索</span>
+              <span className="text-[11px] text-slate-300">检索</span>
               <kbd className="hidden xl:inline-block px-1 py-0.5 text-[10px] font-mono rounded bg-white/10 text-slate-300">
                 ⌘K
               </kbd>
@@ -144,7 +155,7 @@ export function TopBar() {
               title={careEnabled ? '人文陪伴语录已开启（点击切换静默模式）' : '人文陪伴语录已关闭（点击开启）'}
               aria-label="切换人文陪伴语录"
               aria-pressed={careEnabled}
-              className={`h-8 w-8 rounded-md flex items-center justify-center border transition-colors cursor-pointer shrink-0 ${
+              className={`hidden md:flex h-8 w-8 rounded-md items-center justify-center border transition-colors cursor-pointer shrink-0 ${
                 careEnabled
                   ? 'bg-amber-400/15 border-amber-400/40 text-amber-300 hover:bg-amber-400/25'
                   : 'bg-white/10 border-white/15 text-slate-400 hover:bg-white/20'
@@ -163,12 +174,71 @@ export function TopBar() {
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
             </button>
+
+            {/* 移动端 (<768px) 「更多」功能弹出菜单 */}
+            <div ref={mobileMenuRef} className="relative md:hidden shrink-0">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen((v) => !v)}
+                data-testid="btn-mobile-more-menu"
+                aria-label="更多功能菜单"
+                aria-expanded={mobileMenuOpen}
+                className="h-8 w-8 rounded-md flex items-center justify-center bg-white/10 border border-white/15 text-slate-100 hover:bg-white/20 transition-colors cursor-pointer"
+              >
+                <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+              </button>
+              {mobileMenuOpen && (
+                <div
+                  data-testid="mobile-more-dropdown"
+                  className="absolute right-0 mt-1.5 w-48 rounded-lg bg-white text-slate-800 shadow-xl border border-slate-200 py-1 z-50 text-xs"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      openDataCenter('import');
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-center gap-2 font-semibold text-slate-900 cursor-pointer"
+                  >
+                    <Database className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
+                    <span>数据与账本（导入）</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setCommandOpen(true);
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-center gap-2 text-slate-700 cursor-pointer"
+                  >
+                    <Search className="w-3.5 h-3.5 text-blue-600" aria-hidden="true" />
+                    <span>全局检索基金</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      toggleCare();
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-center justify-between text-slate-700 border-t border-slate-100 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <HeartHandshake className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
+                      <span>人文陪伴语录</span>
+                    </span>
+                    <span className="text-[10px] font-semibold text-slate-500">
+                      {careEnabled ? '已开启' : '已关闭'}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>
 
-      {/* 第 2 层：34px 实盘状态 Ticker 带（彻底替代 1/3 屏高广告横幅，移动端横向无溢出滑动） */}
-      <div className="ticker-bar">
+      {/* 第 2 层：桌面端 34px 实盘状态 Ticker 带（移动端隐藏，避免与市场信号卡片重复） */}
+      <div className="ticker-bar hidden md:block">
         <div className="max-w-[1480px] mx-auto px-3 sm:px-5 h-8.5 flex items-center justify-between gap-3 overflow-x-auto no-scrollbar text-[11px] tabular-nums whitespace-nowrap">
           <div className="flex items-center gap-3 shrink-0">
             {overviewError && !overview ? (
