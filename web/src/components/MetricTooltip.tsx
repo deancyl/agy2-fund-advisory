@@ -87,6 +87,34 @@ export const METRIC_SPECS: Record<string, MetricAuditSpec> = {
     source: 'phase2_workflow_engine 实算',
     note: '帮场外买基人克服“涨了舍不得卖、跌回原点白坐过山车”的人性弱点：达标后让利润奔跑，高位拐头回撤 4.5% 时分批落袋至中短债安全垫。',
   },
+  three_way: {
+    title: '收益三归因（大盘行情 + 选基超额 + 买卖操作）',
+    formula: '组合总收益 = 市场 Beta + 选基 Alpha + 择时与交易纪律（严格平账）',
+    window: '按每只基金实际持有天数对齐对应指数基准与基金复权净值',
+    source: 'paper_trading_verifier.py / Rust agy2-core',
+    note: '帮你一眼看清赚亏真相：「大盘行情」是市场大势带给你的；「选基超额」是你挑的基金跑赢还是跑输同类指数；「买卖操作」反映追涨杀跌或低吸高抛对收益的真实影响。',
+  },
+  val_calibration: {
+    title: '盘中估值准度自检与自动纠偏',
+    formula: '近 60 个交易日自动配对「15:00 盘中估算」与「晚间官方净值」，实算 MAE 与 OLS 仓位斜率',
+    window: '纯本机私有台账（永不上传），满 5 个配对日后自动开启诊断与纠偏',
+    source: 'valuation_calibration.py / Rust agy2-core',
+    note: '官方净值公布后永远原样展示绝不篡改；若某基金因调仓导致盘中估值长期偏高或偏低，系统会自动标星提示并给出校准参考值，避免 14:30 被假估值误导。',
+  },
+  macro_temp: {
+    title: '宏观经济温度计（纯客观官方统计数据）',
+    formula: '综合股债性价比 (ERP 35%) + 货币活跃度 (M1-M2 25%) + 制造业 PMI (20%) + 外储与中美利差 (20%)',
+    window: '每日自动同步央行/统计局/外管局公开统计与本地国债/估值湖仓',
+    source: 'structured_macro_fundamental.py',
+    note: '分数越高代表当前股票赔率越划算、资金面越友好；不依赖主观新闻八卦，全部来自可复验的官方结构化数据。',
+  },
+  paper_ledger: {
+    title: '系统策略真账本（C1~C5 模拟实盘验真）',
+    formula: '严格用 T-1 日锁定的权重 × T 日官方收盘净值，调仓按 0.12% 申购 + 0.50% 赎回扣费',
+    window: '零未来函数，季度迟滞调仓防止频繁换基交手续费',
+    source: 'data-latest 每日公开滚动账本',
+    note: '不靠口号、拿真账本说话：公开记录系统 5 档标准组合相对沪深 300 的每日真实表现，历史日期只增不改。',
+  },
 };
 
 interface MetricTooltipProps {

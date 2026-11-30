@@ -19,6 +19,10 @@ MAIN_ACTIVITY_KT = """package com.agy2.fundadvisory
 import android.graphics.Color
 import android.os.Bundle
 import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebView
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -26,6 +30,30 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 
 class MainActivity : TauriActivity() {
+  private var lastBackPressMs: Long = 0L
+
+  private fun findFirstWebView(root: View?): WebView? {
+    if (root == null) return null
+    if (root is WebView) return root
+    if (root is ViewGroup) {
+      for (i in 0 until root.childCount) {
+        val hit = findFirstWebView(root.getChildAt(i))
+        if (hit != null) return hit
+      }
+    }
+    return null
+  }
+
+  private fun handleDoubleTapExit() {
+    val now = System.currentTimeMillis()
+    if (now - lastBackPressMs < 2000L) {
+      finish()
+    } else {
+      lastBackPressMs = now
+      Toast.makeText(this, "再按一次退出 AGY2 智投", Toast.LENGTH_SHORT).show()
+    }
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
 
@@ -54,6 +82,26 @@ class MainActivity : TauriActivity() {
         .build()
     }
     ViewCompat.requestApplyInsets(contentRoot)
+
+    // Native Android back gesture/button handling:
+    // 1. Let the React shell close open modals/drawers or return to the default tab first.
+    // 2. On the root screen, require double-tap within 2s with a native Toast instead of instant exit.
+    onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+      override fun handleOnBackPressed() {
+        val wv = findFirstWebView(contentRoot)
+        if (wv != null) {
+          wv.evaluateJavascript(
+            "(function(){ return window.__AGY2_HANDLE_BACK__ ? Boolean(window.__AGY2_HANDLE_BACK__()) : false; })()"
+          ) { result ->
+            if (result != "true") {
+              runOnUiThread { handleDoubleTapExit() }
+            }
+          }
+        } else {
+          handleDoubleTapExit()
+        }
+      }
+    })
   }
 }
 """

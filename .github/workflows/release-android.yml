@@ -129,12 +129,13 @@ jobs:
 
           KS_PATH="/tmp/agy2-release.keystore"
           if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "Using persistent repository release keystore (seamless in-place overwrite upgrades enabled)..."
             echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KS_PATH"
             KS_PASS="${ANDROID_KEYSTORE_PASSWORD}"
             KEY_ALIAS="${ANDROID_KEY_ALIAS}"
             KEY_PASS="${ANDROID_KEY_PASSWORD:-$KS_PASS}"
           else
-            echo "No release keystore secret configured; generating deterministic self-signed APK signing key..."
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; generating ephemeral key (will require uninstall before update)."
             KS_PASS="agy2fundadvisory"
             KEY_ALIAS="agy2release"
             KEY_PASS="agy2fundadvisory"

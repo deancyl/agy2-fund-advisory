@@ -751,7 +751,7 @@ export interface PaperTradingTierSummary {
   excess_vs_hs300_pct: number;
   excess_vs_5050_pct: number;
   max_drawdown_pct: number;
-  sharpe: number;
+  sharpe: number | null;
   win_day_rate_pct: number;
   total_days: number;
   live_forward_days: number;

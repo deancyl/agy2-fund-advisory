@@ -83,7 +83,7 @@ jobs:
               dist_bundle/agy2-market-bundle-latest.tar.gz \
               dist_bundle/agy2-mobile-compact-v1.tar.gz \
               dist_bundle/manifest.json \
-              --title "AGY2 Latest Verified Public Market Data" \
+              --title "data-latest" \
               --notes "$NOTES" \
               --latest=false
           fi

@@ -51,14 +51,17 @@ def _solve_oos_tier_weights(
     nav_slice: pd.DataFrame,
     meta_map: Dict[str, Dict[str, Any]],
     tier: str,
+    incumbent_codes: Optional[set] = None,
 ) -> Dict[str, float]:
     """
     严格仅使用 nav_slice（截至 T-1 历史窗口，绝无未来数据）为指定风险档位求解跨资产低波动 ERC 组合权重：
       - 债券底仓严格限定 short_bond / pure_bond（严禁混入含权固收+可转债冒充纯债）；
       - 权益仓位按红利价值 (dividend_value) + 宽基核心 (broad_index) + 均衡/成长分层分散，
-        以“3年/全窗口回撤控制 + 费率效率 + 风险平价”选基，杜绝追高过去 1 年过热赛道。
+        以“3年/全窗口回撤控制 + 费率效率 + 风险平价”选基，杜绝追高过去 1 年过热赛道；
+      - 引入换基迟滞保护 (incumbent hysteresis +0.35)：已有持仓基金除非被显著超越，否则不频繁来回换基交 0.5% 赎回费。
     """
     spec = TIER_TARGET_SPECS[tier]
+    incumbents = incumbent_codes or set()
     tail_valid = nav_slice.iloc[-1].dropna()
     valid_cols = [c for c in tail_valid.index if nav_slice[c].dropna().shape[0] >= 120 and c in meta_map]
     if not valid_cols:
@@ -87,18 +90,19 @@ def _solve_oos_tier_weights(
         fee = float(meta_map[c].get("est_total_operating_fee") or 0.6)
         calmar = ann_ret / max(max_dd, 0.015)
         sharpe = (ann_ret - 0.018) / max(vol, 0.012)
+        hyst_bonus = 0.35 if c in incumbents else 0.0
         # Anti-chase institutional stability score: rewards low drawdown, low fee, high risk-adjusted consistency
-        stability_score = 0.45 * min(sharpe, 2.5) + 0.35 * min(calmar, 3.0) - 0.60 * fee - 0.80 * max_dd
+        stability_score = 0.45 * min(sharpe, 2.5) + 0.35 * min(calmar, 3.0) - 0.60 * fee - 0.80 * max_dd + hyst_bonus
 
         ac = str(meta_map[c].get("asset_class") or "equity").lower()
         b10 = str(meta_map[c].get("bucket_10") or "")
         fname = str(meta_map[c].get("fund_name") or "")
         if b10 in ("short_bond", "pure_bond") or (ac == "bond" and b10 != "fixed_income_plus" and vol <= 0.045):
             # Pure defensive bond: prioritize ultra-low vol + low fee
-            bond_score = -12.0 * vol - 2.0 * max_dd - 1.0 * fee + 0.4 * min(sharpe, 3.0)
+            bond_score = -12.0 * vol - 2.0 * max_dd - 1.0 * fee + 0.4 * min(sharpe, 3.0) + hyst_bonus
             sleeves["pure_bond"].append((c, bond_score, max(vol, 0.005)))
         elif ac == "gold" or b10 == "commodity_gold":
-            sleeves["gold"].append((c, -1.5 * fee + 0.3 * min(sharpe, 2.0), max(vol, 0.08)))
+            sleeves["gold"].append((c, -1.5 * fee + 0.3 * min(sharpe, 2.0) + hyst_bonus, max(vol, 0.08)))
         elif ac == "qdii" or b10 == "overseas_qdii":
             sleeves["qdii"].append((c, stability_score, max(vol, 0.10)))
         elif b10 == "dividend_value" or any(k in fname for k in ("红利", "低波", "高股息")):
@@ -174,7 +178,8 @@ def _compute_tier_metrics(history: List[Dict[str, Any]]) -> Dict[str, Any]:
     daily_rets = np.diff(navs) / np.maximum(navs[:-1], 1e-9) if len(navs) >= 2 else np.array([0.0])
     vol = float(np.std(daily_rets, ddof=1) * math.sqrt(252.0)) if len(daily_rets) >= 2 else 0.0
     mean_r = float(np.mean(daily_rets) * 252.0) if len(daily_rets) >= 1 else 0.0
-    sharpe = round((mean_r - 0.018) / vol, 2) if vol > 1e-6 else 0.0
+    # Avoid distorted annualized Sharpe on short <120d windows (small-sample noise)
+    sharpe = round((mean_r - 0.018) / vol, 2) if (len(history) >= 120 and vol > 1e-6) else None
     win_rate = round(float(np.mean(daily_rets > 0.0) * 100.0), 1) if len(daily_rets) >= 1 else 0.0
 
     last = history[-1]
@@ -360,14 +365,25 @@ def update_public_paper_trading_ledger(
             tot_drifted = sum(drifted_raw.values()) or 1.0
             drifted_w = {k: v / tot_drifted for k, v in drifted_raw.items()}
 
-            # Check monthly boundary OR weight drift >= 8% (rebalance executed at close T with real fees, takes effect T+1)
-            month_changed = dt[:7] != prev_date[:7]
+            # Quarterly re-selection (Jan/Apr/Jul/Oct) with incumbent hysteresis OR drift >= 8% weight-only rebalance
+            cur_q = (int(dt[5:7]) - 1) // 3
+            prev_q = (int(prev_date[5:7]) - 1) // 3
+            quarter_changed = (dt[:4] != prev_date[:4]) or (cur_q != prev_q)
             max_drift = max((abs(drifted_w.get(k, 0.0) - tgt_w.get(k, 0.0)) for k in set(drifted_w) | set(tgt_w)), default=0.0)
             fee_pct_today = 0.0
             did_reb = False
 
-            if month_changed or max_drift >= DRIFT_REBALANCE_THRESHOLD:
-                new_tgt = _solve_oos_tier_weights(nav_df.loc[:dt], meta_map, tier)
+            if quarter_changed or max_drift >= DRIFT_REBALANCE_THRESHOLD:
+                if quarter_changed:
+                    new_tgt = _solve_oos_tier_weights(
+                        nav_df.loc[:dt],
+                        meta_map,
+                        tier,
+                        incumbent_codes=set(cur_w.keys()),
+                    )
+                else:
+                    # Drift-only rebalance: restore target weights without churning incumbent funds
+                    new_tgt = dict(tgt_w)
                 if new_tgt:
                     all_c = set(drifted_w) | set(new_tgt)
                     buy_turn = sum(max(0.0, new_tgt.get(c, 0.0) - drifted_w.get(c, 0.0)) for c in all_c)
@@ -383,7 +399,7 @@ def update_public_paper_trading_ledger(
                         t_obj["cumulative_fee_pct"] = round(float(t_obj.get("cumulative_fee_pct", 0.0)) + fee_pct_today, 4)
                         t_obj.setdefault("rebalance_log", []).append({
                             "date": dt,
-                            "reason": "MONTHLY_SCHEDULE" if month_changed else "DRIFT_THRESHOLD",
+                            "reason": "QUARTERLY_SCHEDULE" if quarter_changed else "DRIFT_THRESHOLD",
                             "turnover_pct": round((buy_turn + sell_turn) * 50.0, 2),
                             "fee_pct": fee_pct_today,
                             "weights": dict(new_tgt),

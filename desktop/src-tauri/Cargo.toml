@@ -1,6 +1,6 @@
 [package]
 name = "agy2-desktop"
-version = "2.7.0"
+version = "2.7.1"
 description = "AGY2 智投工作台 · 中国场外公募基金量化投研与止盈调仓桌面端"
 authors = ["AGY2-FundAdvisory Contributors"]
 edition = "2021"

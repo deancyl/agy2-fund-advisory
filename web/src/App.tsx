@@ -16,12 +16,69 @@ import { HumanisticQuote } from './components/HumanisticQuote';
 function WorkbenchShell() {
   const {
     activeTab,
+    setActiveTab,
+    mobileDefaultTab,
     fullDetailFundCode,
     closeFullDetail,
+    inspectorFundCode,
+    closeInspector,
+    dataCenterTab,
+    closeDataCenter,
+    commandOpen,
+    setCommandOpen,
     confirmModal,
     closeConfirm,
     toasts,
   } = useWorkbench();
+
+  // Android 原生返回手势/物理返回键桥接：优先关闭弹窗/抽屉/详情页，其次回退到手机默认首页，最后由系统提示“再按一次退出”
+  useEffect(() => {
+    const w = window as unknown as { __AGY2_HANDLE_BACK__?: () => boolean };
+    w.__AGY2_HANDLE_BACK__ = () => {
+      if (confirmModal) {
+        closeConfirm();
+        return true;
+      }
+      if (commandOpen) {
+        setCommandOpen(false);
+        return true;
+      }
+      if (dataCenterTab) {
+        closeDataCenter();
+        return true;
+      }
+      if (inspectorFundCode) {
+        closeInspector();
+        return true;
+      }
+      if (fullDetailFundCode) {
+        closeFullDetail();
+        return true;
+      }
+      if (activeTab !== mobileDefaultTab) {
+        setActiveTab(mobileDefaultTab);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete w.__AGY2_HANDLE_BACK__;
+    };
+  }, [
+    confirmModal,
+    closeConfirm,
+    commandOpen,
+    setCommandOpen,
+    dataCenterTab,
+    closeDataCenter,
+    inspectorFundCode,
+    closeInspector,
+    fullDetailFundCode,
+    closeFullDetail,
+    activeTab,
+    mobileDefaultTab,
+    setActiveTab,
+  ]);
 
   // 懒加载 + 保活：首次进入某个工作区后保持挂载，切 Tab 零重载、后台求解零中断
   const [visited, setVisited] = useState<Record<MainTab, boolean>>(() => ({

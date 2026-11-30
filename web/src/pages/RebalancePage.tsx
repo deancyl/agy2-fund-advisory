@@ -401,7 +401,7 @@ export function RebalancePage() {
                 {data.goal_comparison.before.historical_hit_rate_pct.toFixed(1)}%
               </div>
               <div className="text-[11px] text-slate-400 mt-0.5">
-                P05 最差情景：{data.goal_comparison.before.p05_worst_return_pct.toFixed(2)}%
+                历史极差情况 (前5%最差)：{data.goal_comparison.before.p05_worst_return_pct.toFixed(2)}%
               </div>
             </div>
             <div className="p-4">
@@ -410,7 +410,7 @@ export function RebalancePage() {
                 {data.goal_comparison.after.historical_hit_rate_pct.toFixed(1)}%
               </div>
               <div className="text-[11px] text-slate-500 mt-0.5">
-                P05 最差情景：{data.goal_comparison.after.p05_worst_return_pct.toFixed(2)}%
+                历史极差情况 (前5%最差)：{data.goal_comparison.after.p05_worst_return_pct.toFixed(2)}%
               </div>
             </div>
             <div className="p-4 bg-slate-50/40">

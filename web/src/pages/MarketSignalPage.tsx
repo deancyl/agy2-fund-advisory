@@ -10,6 +10,7 @@ import {
 import { useWorkbench } from '../context/WorkbenchContext';
 import { CrowdingQuadrantChart } from '../components/charts/CrowdingQuadrantChart';
 import { HumanisticQuote } from '../components/HumanisticQuote';
+import { MetricTooltip } from '../components/MetricTooltip';
 
 function localizeSignal(raw: unknown): { label: string; tone: 'bull' | 'bear' | 'neutral' } {
   const s = String(raw || '').toUpperCase().trim();
@@ -227,9 +228,9 @@ export function MarketSignalPage() {
           <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <Activity className="w-4 h-4 text-blue-700 shrink-0" />
-              <h2 className="text-xs font-bold text-slate-900">十维量化宏观投票矩阵（中债/美债/ERP/动量/宽度）</h2>
+              <h2 className="text-xs font-bold text-slate-900">今日市场 10 项体检打分（估值 / 利率 / 趋势 / 情绪）</h2>
             </div>
-            <span className="text-[11px] text-slate-400 tabular-nums whitespace-nowrap shrink-0">{votes.length} 维度实算</span>
+            <span className="text-[11px] text-slate-400 tabular-nums whitespace-nowrap shrink-0">{votes.length} 项实算</span>
           </div>
 
           {loading ? (
@@ -392,7 +393,7 @@ export function MarketSignalPage() {
                     <thead className="sticky top-0 bg-white border-b border-slate-200 text-slate-500 z-10">
                       <tr>
                         <th className="py-2 px-3 font-semibold">场内 ETF</th>
-                        <th className="py-2 px-2 font-semibold text-right">现价 / IOPV</th>
+                        <th className="py-2 px-2 font-semibold text-right">现价 / 参考净值</th>
                         <th className="py-2 px-3 font-semibold text-right">溢价率</th>
                       </tr>
                     </thead>
@@ -424,18 +425,19 @@ export function MarketSignalPage() {
         </div>
       </section>
 
-      {/* 2.5 机构级三支柱看板：宏观信用/外储/事件排雷 + 公开云端纸面实盘验真榜 (C1~C5) */}
+      {/* 2.5 深入浅出双卡：宏观经济温度计 & 持仓排雷 + 系统策略真账本 (C1~C5) */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        {/* 左 6 列：宏观信用 · 外汇储备 · 组合结构化排雷 */}
+        {/* 左 6 列：宏观经济温度计 & 持仓排雷检查 */}
         <div className="lg:col-span-6 inst-panel rounded-lg overflow-hidden" data-testid="macro-fundamental-card">
           <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
               <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
-              <h2 className="text-xs font-bold text-slate-900">宏观信用 · 外储周期 · 结构化事件排雷</h2>
+              <h2 className="text-xs font-bold text-slate-900">宏观经济温度计 & 持仓排雷检查</h2>
+              <MetricTooltip specKey="macro_temp" />
             </div>
             {macroFundamental?.macro_credit && (
               <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[11px] font-bold tabular-nums">
-                景气分 {macroFundamental.macro_credit.macro_credit_score.toFixed(1)} · {macroFundamental.macro_credit.regime_label}
+                综合温度 {macroFundamental.macro_credit.macro_credit_score.toFixed(1)} 分 · {macroFundamental.macro_credit.regime_label}
               </span>
             )}
           </div>
@@ -456,13 +458,13 @@ export function MarketSignalPage() {
                 ))}
               </div>
             ) : (
-              <div className="text-xs text-slate-400 py-4 text-center">正在加载结构化宏观信用与外储指标...</div>
+              <div className="text-xs text-slate-400 py-4 text-center">正在加载宏观经济与持仓排雷数据...</div>
             )}
 
             {macroFundamental?.portfolio_events && macroFundamental.portfolio_events.alert_count > 0 ? (
               <div className="space-y-1.5 pt-1 border-t border-slate-100">
                 <div className="text-[11px] font-bold text-amber-800">
-                  持仓结构化风险排雷（检出 {macroFundamental.portfolio_events.alert_count} 项）
+                  持仓风险排雷（发现 {macroFundamental.portfolio_events.alert_count} 项需留意）
                 </div>
                 {macroFundamental.portfolio_events.alerts.slice(0, 4).map((al, idx) => (
                   <div
@@ -479,22 +481,23 @@ export function MarketSignalPage() {
               </div>
             ) : (
               <div className="px-3 py-2 rounded-md bg-emerald-50/60 border border-emerald-200/80 text-[11px] text-emerald-800">
-                当前持仓结构化事件排雷通过：无清盘红线（&lt;0.5亿）、严限购或高重叠抱团预警。
+                持仓排雷通过：暂未发现迷你清盘风险（&lt;0.5亿）、严限购或重仓高度雷同预警。
               </div>
             )}
           </div>
         </div>
 
-        {/* 右 6 列：公开云端纸面实盘验真榜 (C1~C5) */}
+        {/* 右 6 列：系统策略真账本 (C1~C5) */}
         <div className="lg:col-span-6 inst-panel rounded-lg overflow-hidden" data-testid="paper-trading-card">
           <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
               <Trophy className="w-4 h-4 text-amber-600 shrink-0" />
-              <h2 className="text-xs font-bold text-slate-900">公开纸面实盘验真榜（C1~C5 · 零未来函数 · 实扣申赎费）</h2>
+              <h2 className="text-xs font-bold text-slate-900">系统策略真账本（C1~C5 模拟实盘 · 实扣买卖费）</h2>
+              <MetricTooltip specKey="paper_ledger" align="right" />
             </div>
             {paperTrading?.inception_date && (
               <span className="text-[10px] font-mono text-slate-500 tabular-nums">
-                起点 {paperTrading.inception_date}
+                记录起点 {paperTrading.inception_date}
               </span>
             )}
           </div>
@@ -503,11 +506,11 @@ export function MarketSignalPage() {
               <table className="w-full text-xs text-left tabular-nums">
                 <thead>
                   <tr className="border-b border-slate-200 bg-white text-slate-500 text-[11px]">
-                    <th className="py-2 px-3 font-semibold whitespace-nowrap">模型档位</th>
-                    <th className="py-2 px-2 font-semibold text-right whitespace-nowrap">累计收益</th>
-                    <th className="py-2 px-2 font-semibold text-right whitespace-nowrap">超额沪深300</th>
-                    <th className="py-2 px-2 font-semibold text-right whitespace-nowrap">最大回撤</th>
-                    <th className="py-2 px-3 font-semibold text-right whitespace-nowrap">扣费/调仓</th>
+                    <th className="py-2 px-3 font-semibold whitespace-nowrap">稳健/进取档位</th>
+                    <th className="py-2 px-2 font-semibold text-right whitespace-nowrap">实际涨跌</th>
+                    <th className="py-2 px-2 font-semibold text-right whitespace-nowrap">跑赢沪深300</th>
+                    <th className="py-2 px-2 sm:px-3 font-semibold text-right whitespace-nowrap">最大跌过</th>
+                    <th className="hidden sm:table-cell py-2 px-3 font-semibold text-right whitespace-nowrap">扣费 / 调仓</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -527,10 +530,10 @@ export function MarketSignalPage() {
                         {t.excess_vs_hs300_pct >= 0 ? '+' : ''}
                         {t.excess_vs_hs300_pct.toFixed(2)}%
                       </td>
-                      <td className="py-2 px-2 text-right font-mono text-slate-700">
+                      <td className="py-2 px-2 sm:px-3 text-right font-mono text-slate-700">
                         {t.max_drawdown_pct.toFixed(2)}%
                       </td>
-                      <td className="py-2 px-3 text-right font-mono text-[11px] text-slate-500">
+                      <td className="hidden sm:table-cell py-2 px-3 text-right font-mono text-[11px] text-slate-500">
                         -{t.cumulative_fee_pct.toFixed(2)}% / {t.rebalance_count}次
                       </td>
                     </tr>
@@ -539,11 +542,11 @@ export function MarketSignalPage() {
               </table>
               <div className="px-3.5 py-2 bg-slate-50/70 border-t border-slate-100 text-[10px] text-slate-500">
                 同期沪深300全收益：{paperTrading.tiers[0].bench_hs300_return_pct >= 0 ? '+' : ''}
-                {paperTrading.tiers[0].bench_hs300_return_pct.toFixed(2)}% · 严格采用 T-1 锁定权重 × T 日官方收盘净值逐日验真（含 0.12% 申购 / 0.50% 赎回真实摩擦）。
+                {paperTrading.tiers[0].bench_hs300_return_pct.toFixed(2)}% · 每天用前一天锁定配比按官方收盘价真实记账，绝不马后炮，调仓实扣申购 0.12% / 赎回 0.50%。
               </div>
             </div>
           ) : (
-            <div className="p-4 text-xs text-slate-400 text-center">公开纸面实盘验真账本加载中...</div>
+            <div className="p-4 text-xs text-slate-400 text-center">系统策略真账本加载中...</div>
           )}
         </div>
       </section>
