@@ -1,5 +1,21 @@
 # Changelog
 
+## [v2.8.1] - 2026-12-01
+
+### 境内外 × 7 维精细资讯分类 × 真正主动三时段推送 × Android 阶段 B 系统通知与无头 JNI 后台计算 × Windows 通知加固
+- **资讯源境内外二级分层与中英文分类（Python & Rust `agy2-core` & `build_global_news_feed.py` 同构升级）**：
+  - 全量新闻条新增 `region_group`（`domestic` 境内 / `overseas` 境外）、7 大 `sub_category`（境内：`持仓官方公告`、`国内政策与宏观`、`A股市场与赛道`；境外：`海外央行政策`、`海外宏观数据`、`境外市场（中文）`、`境外一手原文（英文）`）及 `lang`（`zh` / `en`）结构化标注，简报 Schema 升级至 `1.1` 并输出 `grouped_news`；
+  - 新增 `english_source_mode` 三档偏好（默认 `summary_fold` 中文为主 + 境外英文一手参考折叠、`inline` 并排展示、`zh_only` 仅中文过滤英文原文），前端 `BriefingDrawer` 清晰分栏展示「境内资讯」与「境外资讯」及 `中文` / `EN` 语言徽标。
+- **让早/午/尾三时段真正「主动」起来**：
+  - 新增 `POST /api/v1/briefings/auto_prepare` 与 `auto_prepare_on_open`（默认开启）：交易日首次打开应用自动静默生成当前有效窗口简报（补推窗口拓宽至盘前 `10:30`、午休 `13:15`、尾盘 `14:55`）；
+  - 新增顶部轻量化可关闭 `ProactiveBriefingBanner` 主动简报条（支持「查看完整简报 / 稍后再看 / 不再提示」），未读即主动呈现在工作台上方，并新增 `GET /api/v1/briefings/diagnostics` 实时展示下次推送时间与通道心跳状态。
+- **Android 真正用上系统通知 + 阶段 B 无头 JNI 后台计算（根治 4 大断链）**：
+  - 排查并彻底修复 v2.8.0 Android 未触发系统通知的 4 大根因（设置页缺权限申请与测试按钮、`AGY2Native` 异步挂载竞态导致前端误判为 Web、静态低优先级接收器被国产 ROM 折叠/延迟、缺少后台无头计算）；
+  - `mobile/src-tauri` 引入 `jni = "0.21"` 导出 `Java_com_agy2_fundadvisory_BriefingBridge_computeBriefingJson`，`scripts/patch_android_edge_to_edge.py` 注入 `BriefingBridge.kt`、`BriefingWorker.kt`（`WorkManager` 后台唤醒直接调用 Rust 引擎生成真实简报卡片 + `IMPORTANCE_HIGH` `BigTextStyle` 锁屏/横幅系统通知）、精确闹钟 `setExactAndAllowWhileIdle`（`SCHEDULE_EXACT_ALARM` 降级保护）及 `agy2-native-ready` 就绪事件；
+  - 新增 4 项 Android 原生桥接能力（`getNotificationReadinessJson`、`requestNotificationPermission`、`openNotificationSettings`、`sendNativeSystemNotification`），设置中心直接展示通知权限/渠道/精确闹钟三项就绪灯并支持一键授权、同步闹钟与发送真实系统测试通知。
+- **Windows 桌面系统通知透明化诊断与 WinRT 原生兜底**：
+  - `desktop/src-tauri/src/main.rs` 停止静默吞掉 `tauri-plugin-notification` 异常，持久化诊断日志至 `<data_dir>/logs/notification.log`；插件失败时自动切换无黑框（`CREATE_NO_WINDOW`）WinRT `ToastNotificationManager` 原生兜底弹窗，并实时刷新托盘 Tooltip 与前端主动横幅（`window.__AGY2_REFRESH_BRIEFINGS__`）。
+
 ## [v2.8.0] - 2026-12-01
 
 ### 主动通知与每日三时段纯本地简报系统（阶段 A）× 四层金字塔消息源 × G1 全球权威双轨情报

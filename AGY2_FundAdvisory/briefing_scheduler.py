@@ -29,10 +29,10 @@ from trading_calendar import CalendarParser
 
 logger = logging.getLogger("agy2.briefing_scheduler")
 
-# 各时段补发截止边界（绝不超过 15:00 申赎红线）
+# 各时段补发截止边界（兼顾上班开机时间，尾盘严守绝不超过 15:00 申赎红线）
 CATCHUP_END_HHMM: Dict[str, str] = {
-    "pre_market": "09:25",
-    "midday": "12:35",
+    "pre_market": "10:30",
+    "midday": "13:15",
     "pre_close": "14:55",
 }
 
@@ -54,6 +54,24 @@ class BriefingScheduler:
         self._cond = threading.Condition()
         self._ephemeral_test_queue: Dict[str, List[Dict[str, Any]]] = {"desktop": [], "web": []}
         self._retry_tracker: Dict[str, Tuple[int, float]] = {}  # key -> (attempts, next_retry_ts)
+        self._last_tick_at: Optional[str] = None
+        self._last_poller_seen: Dict[str, float] = {}
+        self._last_triggered_slot: Optional[str] = None
+
+    def get_diagnostics(self) -> Dict[str, Any]:
+        now_ts = time.time()
+        desktop_seen = self._last_poller_seen.get("desktop")
+        web_seen = self._last_poller_seen.get("web")
+        return {
+            "scheduler_running": bool(self._thread is not None and self._thread.is_alive()),
+            "last_tick_at": self._last_tick_at,
+            "last_triggered_slot": self._last_triggered_slot,
+            "desktop_poller_connected": bool(desktop_seen is not None and (now_ts - desktop_seen) <= 45.0),
+            "desktop_poller_last_seen_sec": round(now_ts - desktop_seen, 1) if desktop_seen is not None else None,
+            "web_poller_connected": bool(web_seen is not None and (now_ts - web_seen) <= 45.0),
+            "web_poller_last_seen_sec": round(now_ts - web_seen, 1) if web_seen is not None else None,
+            "catchup_windows": dict(CATCHUP_END_HHMM),
+        }
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -107,6 +125,7 @@ class BriefingScheduler:
         now_dt: Optional[datetime] = None,
     ) -> List[Dict[str, Any]]:
         ch = str(channel or "web").strip().lower()
+        self._last_poller_seen[ch] = time.time()
         lid = str(ledger_id or "").strip() or self._active_ledger_fn()
         wait_clamped = max(0.0, min(25.0, float(wait_sec or 0.0)))
         deadline = time.monotonic() + wait_clamped
@@ -137,6 +156,7 @@ class BriefingScheduler:
     def tick(self, now_dt: Optional[datetime] = None, is_trade_day_override: Optional[bool] = None) -> List[str]:
         """单次调度检查（返回本次成功生成的 slot 列表，供后台循环与单测复用）。"""
         now_c = _now_cst(now_dt)
+        self._last_tick_at = now_c.strftime("%Y-%m-%dT%H:%M:%S+08:00")
         today_s = now_c.strftime("%Y-%m-%d")
         prefs = load_briefing_preferences(self._data_dir)
         if not prefs.get("enabled", True):
@@ -183,6 +203,7 @@ class BriefingScheduler:
                 else:
                     self._retry_tracker.pop(retry_key, None)
                 triggered.append(slot)
+                self._last_triggered_slot = slot
                 self.notify_new_briefing()
             except Exception as exc:
                 logger.warning("BriefingScheduler slot=%s failed: %s", slot, exc)

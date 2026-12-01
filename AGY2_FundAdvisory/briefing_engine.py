@@ -52,12 +52,118 @@ DEFAULT_PREFERENCES: Dict[str, Any] = {
     "empty_ledger_market_fallback": True,
     "enable_global_intel_pack": True,
     "browser_notification_enabled": False,
+    "english_source_mode": "summary_fold",  # summary_fold | inline | zh_only
+    "auto_prepare_on_open": True,
     "slots": {
         "pre_market": {"enabled": True, "time": "08:45"},
         "midday": {"enabled": True, "time": "11:35"},
         "pre_close": {"enabled": True, "time": "14:30"},
     },
 }
+
+SUB_CATEGORY_LABELS: Dict[str, str] = {
+    "domestic_fund_notice": "境内 · 持仓官方公告",
+    "domestic_policy_macro": "境内 · 宏观与政策",
+    "domestic_market_sector": "境内 · A股与赛道",
+    "overseas_central_bank": "境外 · 海外央行与官宣",
+    "overseas_macro_data": "境外 · 宏观预期差",
+    "overseas_market_zh": "境外 · 中文市场要闻",
+    "overseas_market_en": "境外 · 英文一手快讯",
+}
+
+_DOMESTIC_HINT_KW: Tuple[str, ...] = (
+    "中国人民银行", "央行", "证监会", "财政部", "统计局", "发改委", "国务院", "外管局",
+    "A股", "沪指", "深成指", "创业板", "科创50", "科创板", "沪深300", "中证", "北向资金",
+    "逆回购", "MLF", "LPR", "社融", "降准", "中国PMI", "中国CPI", "公募基金",
+)
+_OVERSEAS_HINT_KW: Tuple[str, ...] = (
+    "美联储", "鲍威尔", "FOMC", "美股", "纳斯达克", "纳指", "标普", "道琼斯", "美国", "特朗普", "白宫",
+    "英伟达", "苹果", "微软", "特斯拉", "欧洲央行", "欧元区", "日本央行", "日元", "英国央行",
+    "港股", "恒生", "香港金管局", "伦敦金", "COMEX", "布伦特", "WTI", "中东", "俄乌", "关税",
+)
+_OVERSEAS_CB_KW: Tuple[str, ...] = (
+    "美联储", "FOMC", "鲍威尔", "欧洲央行", "日本央行", "英国央行", "香港金管局", "联邦基金利率",
+)
+
+
+def classify_news_region_and_lang(
+    title: str,
+    source: str = "",
+    tags: Optional[Sequence[str]] = None,
+    matched_sectors: Optional[Sequence[str]] = None,
+    explicit_region: Optional[str] = None,
+    explicit_sub: Optional[str] = None,
+    explicit_lang: Optional[str] = None,
+) -> Tuple[str, str, str, str]:
+    """
+    两级正交分类：
+      1) 先分语言 lang: 'zh' | 'en'
+      2) 一级分 region_group: 'domestic'（境内） | 'overseas'（境外）
+      3) 二级细分 sub_category（7 细分）
+    """
+    src = str(source or "").strip().lower()
+    t = str(title or "").strip()
+    tag_list = list(tags or [])
+    sec_list = list(matched_sectors or [])
+
+    # 1. 语种判定（剥离前端注入的【...】中文标牌后再统计拉丁字母与汉字占比）
+    if explicit_lang in ("zh", "en"):
+        lang = explicit_lang
+    elif src in ("global_fed", "global_ecb", "global_cnbc"):
+        lang = "en"
+    else:
+        body_no_badge = re.sub(r"^【[^】]{1,20}】\s*", "", t)
+        latin_cnt = len(re.findall(r"[A-Za-z]", body_no_badge))
+        cjk_cnt = len(re.findall(r"[\u4e00-\u9fff]", body_no_badge))
+        lang = "en" if (latin_cnt >= 16 and latin_cnt > cjk_cnt * 2) else "zh"
+
+    # 2. 境内 / 境外一级分类
+    if explicit_region in ("domestic", "overseas") and src in (
+        "global_fed", "global_ecb", "global_hkma", "global_cnbc", "em_focus_105", "em_focus_106"
+    ):
+        region = explicit_region
+    elif src in ("global_fed", "global_ecb", "global_hkma", "global_cnbc", "em_focus_105", "em_focus_106"):
+        region = "overseas"
+    else:
+        dom_hits = sum(1 for k in _DOMESTIC_HINT_KW if k in t)
+        ovs_hits = sum(1 for k in _OVERSEAS_HINT_KW if k in t)
+        if any(s in ("us_sp500_nasdaq", "hstech") for s in sec_list):
+            ovs_hits += 1
+        if any(s in ("csi_300", "csi_500", "csi_1000", "star_50", "dividend_low_vol", "csi_dividend") for s in sec_list):
+            dom_hits += 1
+        if lang == "en":
+            region = "overseas"
+        elif dom_hits > ovs_hits:
+            region = "domestic"
+        elif ovs_hits > dom_hits:
+            region = "overseas"
+        elif explicit_region in ("domestic", "overseas"):
+            region = explicit_region
+        else:
+            region = "overseas" if src.startswith("wscn") or src.startswith("global_") else "domestic"
+
+    # 3. 二级细分
+    if region == "domestic":
+        if src == "em_f10_notice" or explicit_sub == "domestic_fund_notice":
+            sub = "domestic_fund_notice"
+        else:
+            is_pol = ("宏观流动性" in tag_list) or any(
+                k in t for k in ("央行", "证监会", "财政部", "统计局", "发改委", "国务院", "逆回购", "LPR", "MLF", "降准", "降息", "社融", "PMI", "CPI", "国债")
+            )
+            sub = "domestic_policy_macro" if is_pol else "domestic_market_sector"
+    else:
+        if src in ("global_fed", "global_ecb", "global_hkma") or any(k in t for k in _OVERSEAS_CB_KW):
+            sub = "overseas_central_bank"
+        elif lang == "en":
+            sub = "overseas_market_en"
+        elif explicit_sub in SUB_CATEGORY_LABELS and explicit_sub.startswith("overseas_"):
+            sub = explicit_sub
+        elif any(k in t for k in ("CPI", "PCE", "非农", "PMI", "GDP", "失业率", "初请", "零售销售", "通胀")):
+            sub = "overseas_macro_data"
+        else:
+            sub = "overseas_market_zh"
+
+    return region, sub, SUB_CATEGORY_LABELS.get(sub, sub), lang
 
 # 暴露桶 -> data_loader.py 真实 14 赛道键映射
 BUCKET_TO_SECTORS: Dict[str, Tuple[str, ...]] = {
@@ -200,9 +306,12 @@ def load_briefing_preferences(data_dir: Optional[Path] = None) -> Dict[str, Any]
             "empty_ledger_market_fallback",
             "enable_global_intel_pack",
             "browser_notification_enabled",
+            "auto_prepare_on_open",
         ):
             if k in saved:
                 merged[k] = bool(saved[k])
+        if saved.get("english_source_mode") in ("summary_fold", "inline", "zh_only"):
+            merged["english_source_mode"] = str(saved["english_source_mode"])
         saved_slots = saved.get("slots") if isinstance(saved.get("slots"), dict) else {}
         for slot in VALID_SLOTS:
             sc = saved_slots.get(slot)
@@ -225,9 +334,15 @@ def save_briefing_preferences(patch: Dict[str, Any], data_dir: Optional[Path] = 
         "empty_ledger_market_fallback",
         "enable_global_intel_pack",
         "browser_notification_enabled",
+        "auto_prepare_on_open",
     ):
         if k in patch:
             cur[k] = bool(patch[k])
+    if "english_source_mode" in patch:
+        mode = str(patch["english_source_mode"] or "").strip()
+        if mode not in ("summary_fold", "inline", "zh_only"):
+            raise ValueError("english_source_mode must be 'summary_fold', 'inline', or 'zh_only'")
+        cur["english_source_mode"] = mode
 
     slot_bounds = {
         "pre_market": ("07:00", "09:20"),
@@ -646,6 +761,7 @@ def _fetch_wscn_macro_surprises(now_dt: Optional[datetime] = None, timeout: floa
             rel_dt = datetime.fromtimestamp(pub_ts, tz=CST) if pub_ts > 0 else now_c
             out.append({
                 "region": country or "全球",
+                "region_group": "domestic" if country in ("中国", "中国大陆") else "overseas",
                 "indicator": title[:60],
                 "importance": imp,
                 "actual": f"{actual_s}{unit}" if (unit and unit not in actual_s) else actual_s,
@@ -809,12 +925,13 @@ def filter_and_rank_news(
     bucket_labels: Dict[str, List[str]],
     window_start: Optional[datetime] = None,
     macro_surprises: Optional[List[Dict[str, Any]]] = None,
-    max_items: int = 3,
+    max_items: int = 6,
     min_score: int = 25,
     allow_l4_fallback: bool = False,
+    english_source_mode: str = "summary_fold",
 ) -> List[Dict[str, Any]]:
     """
-    四层过滤与双源交叉印证排序（严格执行 L2 标红地缘放行 + L4 个股微噪声拦截）。
+    四层过滤与双源交叉印证排序 + 境内/境外两级细分 + 中英文语种策略（summary_fold / inline / zh_only）。
     """
     # 收集轨道 A 与轨道 B 各自命中的主题集合，用于双源交叉印证
     a_topics = set()
@@ -926,12 +1043,28 @@ def filter_and_rank_news(
         if score < min_score:
             continue
 
+        reg_group, sub_cat, sub_lbl, lang = classify_news_region_and_lang(
+            title=title,
+            source=str(it.get("source") or "eastmoney"),
+            tags=tags,
+            matched_sectors=secs,
+            explicit_region=it.get("region_group"),
+            explicit_sub=it.get("sub_category"),
+            explicit_lang=it.get("lang"),
+        )
+        if english_source_mode == "zh_only" and lang == "en":
+            continue
+
         scored.append({
             "title": title,
             "time": str(it.get("time") or (dt_str[-8:] if len(dt_str) >= 8 else "")),
             "datetime": dt_str,
             "source": str(it.get("source") or "eastmoney"),
             "source_tier": tier,
+            "region_group": reg_group,
+            "sub_category": sub_cat,
+            "sub_category_label": sub_lbl,
+            "lang": lang,
             "cross_verified": cross_verified,
             "tags": tags,
             "matched_sectors": secs,
@@ -949,18 +1082,111 @@ def filter_and_rank_news(
         reverse=True,
     )
 
-    # 前 12 字去重
-    deduped: List[Dict[str, Any]] = []
+    # 前 12 字去重 + 境内/境外配额均衡 + 中英文分层保留
+    deduped_zh_dom: List[Dict[str, Any]] = []
+    deduped_zh_ovs: List[Dict[str, Any]] = []
+    deduped_en_ovs: List[Dict[str, Any]] = []
+    deduped_inline: List[Dict[str, Any]] = []
     seen = set()
     for it in scored:
         norm = re.sub(r"[\s\[\]【】·:：,，。!！?？\"'“”]", "", it["title"])[:12].lower()
         if not norm or norm in seen:
             continue
         seen.add(norm)
-        deduped.append(it)
-        if len(deduped) >= max_items:
-            break
-    return deduped
+        if english_source_mode == "inline":
+            deduped_inline.append(it)
+            if len(deduped_inline) >= max_items:
+                break
+        else:
+            if it["lang"] == "en":
+                if len(deduped_en_ovs) < 3:
+                    deduped_en_ovs.append(it)
+            elif it["region_group"] == "domestic":
+                if len(deduped_zh_dom) < max(2, max_items // 2 + 1):
+                    deduped_zh_dom.append(it)
+            else:
+                if len(deduped_zh_ovs) < max(2, max_items // 2 + 1):
+                    deduped_zh_ovs.append(it)
+
+    if english_source_mode == "inline":
+        return deduped_inline
+    primary_zh = sorted(
+        deduped_zh_dom + deduped_zh_ovs,
+        key=lambda x: (int(x["relevance_score"]), 1 if x["cross_verified"] else 0, str(x.get("datetime") or "")),
+        reverse=True,
+    )[:max_items]
+    if english_source_mode == "summary_fold":
+        return primary_zh + deduped_en_ovs
+    return primary_zh
+
+
+def build_grouped_news(
+    matched_news: List[Dict[str, Any]],
+    holding_notices: List[Dict[str, Any]],
+    macro_surprises: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """按境内/境外一级分类 + 7 细分二级结构组织，供前端分栏展示与双端同构。"""
+    dom_policy: List[Dict[str, Any]] = []
+    dom_sector: List[Dict[str, Any]] = []
+    ovs_cb: List[Dict[str, Any]] = []
+    ovs_zh: List[Dict[str, Any]] = []
+    ovs_en: List[Dict[str, Any]] = []
+
+    for it in matched_news or []:
+        reg = str(it.get("region_group") or "domestic")
+        sub = str(it.get("sub_category") or "")
+        lang = str(it.get("lang") or "zh")
+        if reg == "domestic":
+            if sub == "domestic_policy_macro":
+                dom_policy.append(it)
+            else:
+                dom_sector.append(it)
+        else:
+            if sub == "overseas_central_bank":
+                ovs_cb.append(it)
+            elif lang == "en" or sub == "overseas_market_en":
+                ovs_en.append(it)
+            else:
+                ovs_zh.append(it)
+
+    dom_macro_data = [m for m in (macro_surprises or []) if m.get("region_group") == "domestic"]
+    ovs_macro_data = [m for m in (macro_surprises or []) if m.get("region_group") != "domestic"]
+    return {
+        "domestic": {
+            "label": "境内资讯",
+            "fund_notices": list(holding_notices or []),
+            "policy_macro": dom_policy,
+            "market_sector": dom_sector,
+            "macro_data": dom_macro_data,
+            "count": len(holding_notices or []) + len(dom_policy) + len(dom_sector),
+        },
+        "overseas": {
+            "label": "境外资讯",
+            "central_bank": ovs_cb,
+            "market_zh": ovs_zh,
+            "market_en": ovs_en,
+            "macro_data": ovs_macro_data,
+            "count": len(ovs_cb) + len(ovs_zh) + len(ovs_en),
+        },
+    }
+
+
+def resolve_current_proactive_slot(
+    now_dt: Optional[datetime] = None,
+    preferences: Optional[Dict[str, Any]] = None,
+) -> str:
+    """按当前北京时间解析“此刻最应主动呈现的时段”（早/午/晚全天覆盖，打开应用零空白）。"""
+    now_c = _now_cst(now_dt)
+    hhmm = now_c.strftime("%H:%M")
+    prefs = preferences or DEFAULT_PREFERENCES
+    slots_cfg = prefs.get("slots") or {}
+    t_mid = str((slots_cfg.get("midday") or {}).get("time") or "11:35")
+    t_close = str((slots_cfg.get("pre_close") or {}).get("time") or "14:30")
+    if hhmm < t_mid:
+        return "pre_market"
+    if hhmm < t_close:
+        return "midday"
+    return "pre_close"
 
 
 # =====================================================================
@@ -1275,6 +1501,7 @@ def generate_slot_briefing(
         if now_c.hour < 15:
             win_start = (now_c - timedelta(days=1)).replace(hour=15, minute=0, second=0, microsecond=0)
 
+        eng_mode = str(prefs.get("english_source_mode") or "summary_fold")
         matched_news = filter_and_rank_news(
             track_a_items=track_a_news,
             track_b_items=track_b_news,
@@ -1283,9 +1510,10 @@ def generate_slot_briefing(
             bucket_labels=bucket_labels,
             window_start=win_start,
             macro_surprises=macro_surprises,
-            max_items=3,
+            max_items=6,
             min_score=25,
             allow_l4_fallback=False,
+            english_source_mode=eng_mode,
         )
 
         pre_market_anchor = _build_pre_market_anchor(
@@ -1414,6 +1642,7 @@ def generate_slot_briefing(
 
         # 上午窗口 [09:00, now] 快讯匹配，L1/L2 不足 2 条时允许 L4（已过滤个股微噪声）补充
         morning_start = now_c.replace(hour=9, minute=0, second=0, microsecond=0)
+        eng_mode = str(prefs.get("english_source_mode") or "summary_fold")
         matched_news = filter_and_rank_news(
             track_a_items=track_a_news,
             track_b_items=track_b_news,
@@ -1422,9 +1651,10 @@ def generate_slot_briefing(
             bucket_labels=bucket_labels,
             window_start=morning_start,
             macro_surprises=macro_surprises,
-            max_items=3,
+            max_items=5,
             min_score=30,
             allow_l4_fallback=False,
+            english_source_mode=eng_mode,
         )
         if len(matched_news) < 2:
             l4_pool = ov.get("l4_news")
@@ -1446,9 +1676,10 @@ def generate_slot_briefing(
                     bucket_labels=bucket_labels,
                     window_start=morning_start,
                     macro_surprises=macro_surprises,
-                    max_items=3,
+                    max_items=5,
                     min_score=30,
                     allow_l4_fallback=True,
+                    english_source_mode=eng_mode,
                 )
 
         # 四档诚实归因模板（严禁编造涨跌理由！）
@@ -1586,8 +1817,13 @@ def generate_slot_briefing(
                 body_masked = "今日无需操作，继续持有（仓位偏差在滞回容忍内，无止盈或风控红灯）。"
                 body_full = body_masked
 
+    for ms in macro_surprises:
+        if "region_group" not in ms:
+            ms["region_group"] = "domestic" if str(ms.get("region") or "") in ("中国", "中国大陆") else "overseas"
+    grouped_news = build_grouped_news(matched_news, l1_notices, macro_surprises[:6])
+
     card: Dict[str, Any] = {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "briefing_id": briefing_id,
         "trade_date": trade_date,
         "slot": slot,
@@ -1606,6 +1842,7 @@ def generate_slot_briefing(
         "holding_notices": l1_notices,
         "macro_surprises": macro_surprises[:6],
         "matched_news": matched_news,
+        "grouped_news": grouped_news,
         "catalysts_found": bool(matched_news or l1_notices),
         "rule_summary": rule_summary,
         "priority_actions": priority_actions,
@@ -1636,6 +1873,7 @@ def get_today_briefings_overview(
 
     delivery = load_delivery_state(data_dir).get("items", {})
     unread_count = 0
+    latest_unread_card: Optional[Dict[str, Any]] = None
     out_slots: Dict[str, Any] = {}
     for s in VALID_SLOTS:
         c = slots_map.get(s)
@@ -1644,13 +1882,17 @@ def get_today_briefings_overview(
             bid = str(c.get("briefing_id") or "")
             if bid and not bool((delivery.get(bid) or {}).get("read", False)):
                 unread_count += 1
+                latest_unread_card = c
 
+    recommended_slot = resolve_current_proactive_slot(now_c, prefs)
     hhmm = now_c.strftime("%H:%M")
     next_slot: Optional[str] = None
+    next_slot_time: Optional[str] = None
     for s in VALID_SLOTS:
         sc = (prefs.get("slots") or {}).get(s) or {}
         if sc.get("enabled") and hhmm < str(sc.get("time") or "23:59"):
             next_slot = s
+            next_slot_time = str(sc.get("time") or "")
             break
 
     # 若今日非交易日，附带最近一个有归档的交易日方便前端展示
@@ -1664,8 +1906,11 @@ def get_today_briefings_overview(
         "trade_date": today_s,
         "is_trade_day": is_trade_day,
         "ledger_id": ledger_id,
+        "recommended_slot": recommended_slot,
         "next_slot": next_slot,
+        "next_slot_time": next_slot_time,
         "unread_count": unread_count,
+        "latest_unread_card": latest_unread_card,
         "slots": out_slots,
         "latest_archive": latest_archive,
         "preferences": prefs,

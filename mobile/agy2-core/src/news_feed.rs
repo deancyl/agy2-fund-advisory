@@ -90,6 +90,134 @@ pub struct NewsEntry {
     pub matched_sectors: Vec<String>,
     #[serde(default)]
     pub url: String,
+    #[serde(default)]
+    pub region_group: String,
+    #[serde(default)]
+    pub sub_category: String,
+    #[serde(default)]
+    pub lang: String,
+}
+
+const DOMESTIC_HINT_KW: &[&str] = &[
+    "中国人民银行", "央行", "证监会", "财政部", "统计局", "发改委", "国务院", "外管局",
+    "A股", "沪指", "深成指", "创业板", "科创50", "科创板", "沪深300", "中证", "北向资金",
+    "逆回购", "MLF", "LPR", "社融", "降准", "中国PMI", "中国CPI", "公募基金",
+];
+
+const OVERSEAS_HINT_KW: &[&str] = &[
+    "美联储", "鲍威尔", "FOMC", "美股", "纳斯达克", "纳指", "标普", "道琼斯", "美国", "特朗普", "白宫",
+    "英伟达", "苹果", "微软", "特斯拉", "欧洲央行", "欧元区", "日本央行", "日元", "英国央行",
+    "港股", "恒生", "香港金管局", "伦敦金", "COMEX", "布伦特", "WTI", "中东", "俄乌", "关税",
+];
+
+const OVERSEAS_CB_KW: &[&str] = &[
+    "美联储", "FOMC", "鲍威尔", "欧洲央行", "日本央行", "英国央行", "香港金管局", "联邦基金利率",
+];
+
+pub fn sub_category_label(sub: &str) -> &'static str {
+    match sub {
+        "domestic_fund_notice" => "境内 · 持仓官方公告",
+        "domestic_policy_macro" => "境内 · 宏观与政策",
+        "domestic_market_sector" => "境内 · A股与赛道",
+        "overseas_central_bank" => "境外 · 海外央行与官宣",
+        "overseas_macro_data" => "境外 · 宏观预期差",
+        "overseas_market_zh" => "境外 · 中文市场要闻",
+        "overseas_market_en" => "境外 · 英文一手快讯",
+        _ => "市场要闻",
+    }
+}
+
+pub fn classify_region_and_lang(
+    title: &str,
+    source: &str,
+    tags: &[String],
+    sectors: &[String],
+    explicit_region: &str,
+    explicit_sub: &str,
+    explicit_lang: &str,
+) -> (String, String, String, String) {
+    let src = source.trim().to_ascii_lowercase();
+    let lang = if explicit_lang == "zh" || explicit_lang == "en" {
+        explicit_lang.to_string()
+    } else if matches!(src.as_str(), "global_fed" | "global_ecb" | "global_cnbc") {
+        "en".to_string()
+    } else {
+        let stripped = if let Some(idx) = title.find('】') {
+            &title[idx + '】'.len_utf8()..]
+        } else {
+            title
+        };
+        let latin = stripped.chars().filter(|c| c.is_ascii_alphabetic()).count();
+        let cjk = stripped.chars().filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c)).count();
+        if latin >= 16 && latin > cjk * 2 {
+            "en".to_string()
+        } else {
+            "zh".to_string()
+        }
+    };
+
+    let region = if matches!(
+        src.as_str(),
+        "global_fed" | "global_ecb" | "global_hkma" | "global_cnbc" | "em_focus_105" | "em_focus_106"
+    ) {
+        "overseas".to_string()
+    } else if lang == "en" {
+        "overseas".to_string()
+    } else {
+        let mut dom_hits = DOMESTIC_HINT_KW.iter().filter(|k| title.contains(**k)).count();
+        let mut ovs_hits = OVERSEAS_HINT_KW.iter().filter(|k| title.contains(**k)).count();
+        if sectors.iter().any(|s| s == "us_sp500_nasdaq" || s == "hstech") {
+            ovs_hits += 1;
+        }
+        if sectors.iter().any(|s| matches!(s.as_str(), "csi_300" | "csi_500" | "csi_1000" | "star_50" | "dividend_low_vol" | "csi_dividend")) {
+            dom_hits += 1;
+        }
+        if dom_hits > ovs_hits {
+            "domestic".to_string()
+        } else if ovs_hits > dom_hits {
+            "overseas".to_string()
+        } else if explicit_region == "domestic" || explicit_region == "overseas" {
+            explicit_region.to_string()
+        } else if src.starts_with("wscn") || src.starts_with("global_") {
+            "overseas".to_string()
+        } else {
+            "domestic".to_string()
+        }
+    };
+
+    let sub = if region == "domestic" {
+        if src == "em_f10_notice" || explicit_sub == "domestic_fund_notice" {
+            "domestic_fund_notice".to_string()
+        } else {
+            let is_pol = tags.iter().any(|t| t == "宏观流动性")
+                || ["央行", "证监会", "财政部", "统计局", "发改委", "国务院", "逆回购", "LPR", "MLF", "降准", "降息", "社融", "PMI", "CPI", "国债"]
+                    .iter()
+                    .any(|k| title.contains(*k));
+            if is_pol {
+                "domestic_policy_macro".to_string()
+            } else {
+                "domestic_market_sector".to_string()
+            }
+        }
+    } else if matches!(src.as_str(), "global_fed" | "global_ecb" | "global_hkma")
+        || OVERSEAS_CB_KW.iter().any(|k| title.contains(*k))
+    {
+        "overseas_central_bank".to_string()
+    } else if lang == "en" {
+        "overseas_market_en".to_string()
+    } else if explicit_sub.starts_with("overseas_") {
+        explicit_sub.to_string()
+    } else if ["CPI", "PCE", "非农", "PMI", "GDP", "失业率", "初请", "零售销售", "通胀"]
+        .iter()
+        .any(|k| title.contains(*k))
+    {
+        "overseas_macro_data".to_string()
+    } else {
+        "overseas_market_zh".to_string()
+    };
+
+    let sub_lbl = sub_category_label(&sub).to_string();
+    (region, sub, sub_lbl, lang)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,7 +243,7 @@ fn make_agent(timeout_ms: u64) -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_millis(timeout_ms.min(2500)))
         .timeout(Duration::from_millis(timeout_ms))
-        .user_agent("Mozilla/5.0 (Linux; Android 14) AGY2-FundAdvisory/2.8.0")
+        .user_agent("Mozilla/5.0 (Linux; Android 14) AGY2-FundAdvisory/2.8.1")
         .build()
 }
 
@@ -343,6 +471,9 @@ pub fn fetch_em_kuaixun_col(col_id: &str, page: usize) -> Vec<NewsEntry> {
                 tags,
                 matched_sectors: sectors,
                 url: it["url_w"].as_str().unwrap_or("").to_string(),
+                region_group: if matches!(col_id, "105" | "106") { "overseas".to_string() } else { String::new() },
+                sub_category: String::new(),
+                lang: "zh".to_string(),
             });
         }
     }
@@ -395,6 +526,9 @@ pub fn fetch_wscn_red_lives() -> Vec<NewsEntry> {
                 tags,
                 matched_sectors: sectors,
                 url: it["uri"].as_str().unwrap_or("").to_string(),
+                region_group: String::new(),
+                sub_category: String::new(),
+                lang: "zh".to_string(),
             });
         }
     }
@@ -478,6 +612,7 @@ pub fn fetch_wscn_macro_surprises() -> Vec<Value> {
             };
             out.push(json!({
                 "region": if country.is_empty() { "全球" } else { country },
+                "region_group": if country == "中国" || country == "中国大陆" { "domestic" } else { "overseas" },
                 "indicator": title.chars().take(60).collect::<String>(),
                 "importance": imp,
                 "actual": fmt_v(actual),

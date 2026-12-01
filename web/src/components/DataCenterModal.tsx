@@ -15,19 +15,31 @@ import {
   Shield,
   Bell,
 } from 'lucide-react';
-import { api, type BriefingPreferences, type BriefingSlot } from '../api/client';
+import {
+  api,
+  type BriefingDiagnosticsResponse,
+  type BriefingPreferences,
+  type BriefingSlot,
+  type EnglishSourceMode,
+} from '../api/client';
 import { useWorkbench, type DataCenterTab, type MainTab } from '../context/WorkbenchContext';
 import {
   exportJsonNativeOrWeb,
   getNativeBiometricLock,
   getNativeCutoffReminder,
+  getNativeNotificationReadiness,
   getNativePrivacyShield,
   isAndroidNativeBridgeAvailable,
+  openNativeNotificationSettings,
+  requestNativeNotificationPermission,
+  sendNativeSystemNotification,
   setNativeBiometricLock,
   setNativeBriefingSchedule,
   setNativeCutoffReminder,
   setNativePrivacyShield,
+  subscribeAndroidNativeReady,
   triggerNativeHaptic,
+  type AndroidNotificationReadiness,
 } from '../utils/androidNative';
 import {
   getBrowserNotificationPermission,
@@ -116,16 +128,21 @@ export function DataCenterModal() {
   const [backups, setBackups] = useState<Array<{ snapshot_id: string; timestamp?: string; created_at?: string; reason?: string }>>([]);
   const [loadingBackups, setLoadingBackups] = useState(false);
 
-  // Android 原生隐私与提醒设置（均默认关闭，用户按需开启）
+  // Android 原生隐私与提醒设置（监听异步桥就绪，杜绝误判）
+  const [nativeReadyTick, setNativeReadyTick] = useState(0);
   const hasAndroidNative = isAndroidNativeBridgeAvailable();
   const [privacyShield, setPrivacyShieldState] = useState<boolean>(() => getNativePrivacyShield());
   const [biometricLock, setBiometricLockState] = useState<boolean>(() => getNativeBiometricLock());
   const [cutoffReminder, setCutoffReminderState] = useState<boolean>(() => getNativeCutoffReminder());
+  const [androidReadiness, setAndroidReadiness] = useState<AndroidNotificationReadiness | null>(() =>
+    getNativeNotificationReadiness()
+  );
   const [exportingLedger, setExportingLedger] = useState(false);
 
   // 主动三时段简报与通知设置
   const hostEnv = getNotificationHostEnvironment();
   const [briefingPrefs, setBriefingPrefs] = useState<BriefingPreferences | null>(null);
+  const [briefingDiag, setBriefingDiag] = useState<BriefingDiagnosticsResponse | null>(null);
   const [savingBriefingPrefs, setSavingBriefingPrefs] = useState(false);
   const [webNotifPerm, setWebNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
     getBrowserNotificationPermission()
@@ -133,31 +150,49 @@ export function DataCenterModal() {
   const [webNotifOptIn, setWebNotifOptInState] = useState<boolean>(() => getLocalWebNotifOptIn());
 
   useEffect(() => {
+    return subscribeAndroidNativeReady(() => {
+      setNativeReadyTick((t) => t + 1);
+      setPrivacyShieldState(getNativePrivacyShield());
+      setBiometricLockState(getNativeBiometricLock());
+      setCutoffReminderState(getNativeCutoffReminder());
+      setAndroidReadiness(getNativeNotificationReadiness());
+    });
+  }, []);
+
+  useEffect(() => {
     if (!isOpen || activeTab !== 'lakehouse') return;
     let alive = true;
     setWebNotifPerm(getBrowserNotificationPermission());
     setWebNotifOptInState(getLocalWebNotifOptIn());
+    setAndroidReadiness(getNativeNotificationReadiness());
     api
       .getBriefingPreferences()
       .then((p) => {
         if (alive) setBriefingPrefs(p);
       })
       .catch(() => {});
+    api
+      .getBriefingDiagnostics(activeLedgerId)
+      .then((d) => {
+        if (alive) setBriefingDiag(d);
+      })
+      .catch(() => {});
     return () => {
       alive = false;
     };
-  }, [isOpen, activeTab]);
+  }, [isOpen, activeTab, activeLedgerId, nativeReadyTick]);
 
   const updateBriefingPrefs = async (patch: Partial<BriefingPreferences>) => {
     setSavingBriefingPrefs(true);
     try {
       const saved = await api.saveBriefingPreferences(patch);
       setBriefingPrefs(saved);
-      if (hasAndroidNative) {
+      if (isAndroidNativeBridgeAvailable()) {
         setNativeBriefingSchedule({
           enabled: saved.enabled,
           slots: saved.slots,
         });
+        setAndroidReadiness(getNativeNotificationReadiness());
       }
       pushToast('主动简报与通知偏好已保存', 'success');
     } catch (e) {
@@ -191,10 +226,23 @@ export function DataCenterModal() {
   };
 
   const handleSendTestNotification = async () => {
+    if (hostEnv === 'android') {
+      const ok = sendNativeSystemNotification(
+        'AGY2 主动简报 · Android 系统通知测试',
+        'Android 系统通知通道与无头后台简报已接通，交易日盘前/午休/14:30 将准时在状态栏送达。',
+        'test'
+      );
+      setAndroidReadiness(getNativeNotificationReadiness());
+      pushToast(
+        ok ? '已发送 Android 系统顶部通知，请查看手机状态栏' : '请先授予 Android 系统通知权限后再试',
+        ok ? 'success' : 'warning'
+      );
+      return;
+    }
     if (hostEnv === 'desktop') {
       try {
         await api.testBriefingNotification('desktop');
-        pushToast('已发送 Windows 系统托盘测试通知，请留意右下角弹窗', 'success');
+        pushToast('已发送 Windows 系统通知，请留意屏幕右下角与通知中心', 'success');
       } catch (e) {
         pushToast(e instanceof Error ? e.message : '发送桌面测试通知失败', 'error');
       }
@@ -1017,24 +1065,90 @@ export function DataCenterModal() {
                           {briefingPrefs.enable_global_intel_pack ? '已开启' : '仅国内源'}
                         </button>
                       </div>
+
+                      <div className="py-2 flex items-center justify-between gap-3">
+                        <div>
+                          <div className="font-semibold text-slate-800">打开工作台自动就绪当前时段简报</div>
+                          <div className="text-slate-500">开启后进入页面自动准备最新时段卡片并在顶部呈现速递条，无需手动点刷新</div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={savingBriefingPrefs}
+                          onClick={() =>
+                            void updateBriefingPrefs({
+                              auto_prepare_on_open: !(briefingPrefs.auto_prepare_on_open ?? true),
+                            })
+                          }
+                          className={`px-2.5 py-1 rounded text-[11px] font-semibold border shrink-0 cursor-pointer ${
+                            (briefingPrefs.auto_prepare_on_open ?? true)
+                              ? 'bg-[#0A1628] text-white border-[#0A1628]'
+                              : 'bg-slate-50 text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          {(briefingPrefs.auto_prepare_on_open ?? true) ? '自动就绪' : '仅手动'}
+                        </button>
+                      </div>
+
+                      <div className="py-2 space-y-1.5">
+                        <div>
+                          <div className="font-semibold text-slate-800">境外英文一手源展示策略</div>
+                          <div className="text-slate-500">境内与境外已独立分栏，按习惯选择英文原题的呈现方式</div>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5" data-testid="english-source-mode-group">
+                          {(
+                            [
+                              { id: 'summary_fold', label: '英文折叠参考（默认）' },
+                              { id: 'inline', label: '中英按相关度并列' },
+                              { id: 'zh_only', label: '仅看中文源' },
+                            ] as Array<{ id: EnglishSourceMode; label: string }>
+                          ).map((opt) => {
+                            const active = (briefingPrefs.english_source_mode || 'summary_fold') === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                disabled={savingBriefingPrefs}
+                                onClick={() => void updateBriefingPrefs({ english_source_mode: opt.id })}
+                                className={`py-1.5 px-2 rounded text-[10px] font-semibold border cursor-pointer ${
+                                  active
+                                    ? 'bg-[#0A1628] text-white border-[#0A1628]'
+                                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                     </div>
 
-                    {/* 环境自适应送达通道卡片 */}
+                    {/* 环境自适应送达通道与系统通知自检卡片 */}
                     <div className="rounded-md bg-slate-50 border border-slate-200 p-2.5 space-y-2">
                       {hostEnv === 'desktop' ? (
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div>
-                            <div className="font-semibold text-slate-800">Windows 系统托盘原生通知 · 运行中</div>
-                            <div className="text-slate-500">关闭主窗口隐藏到托盘后仍按时弹出，已自动禁用浏览器重复弹窗</div>
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="font-semibold text-slate-800">
+                                Windows 系统托盘原生通知 ·{' '}
+                                {briefingDiag?.desktop_poller_connected ? '长轮询已连接' : '等待托盘握手'}
+                              </div>
+                              <div className="text-slate-500">
+                                关闭窗口隐藏到托盘后仍准点弹系统 Toast（内置 WinRT 兜底）；
+                                {briefingDiag?.next_slot_time
+                                  ? `下次主动推送 ${briefingDiag.next_slot_time}`
+                                  : '今日交易时段已结束'}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              data-testid="btn-test-desktop-notification"
+                              onClick={() => void handleSendTestNotification()}
+                              className="px-3 py-1.5 rounded bg-[#0A1628] text-white font-semibold hover:bg-slate-800 cursor-pointer shrink-0"
+                            >
+                              发送系统测试通知
+                            </button>
                           </div>
-                          <button
-                            type="button"
-                            data-testid="btn-test-desktop-notification"
-                            onClick={() => void handleSendTestNotification()}
-                            className="px-3 py-1.5 rounded bg-[#0A1628] text-white font-semibold hover:bg-slate-800 cursor-pointer shrink-0"
-                          >
-                            发送测试通知
-                          </button>
                         </div>
                       ) : hostEnv === 'web' ? (
                         <div className="space-y-1.5">
@@ -1052,7 +1166,8 @@ export function DataCenterModal() {
                                 ）
                               </div>
                               <div className="text-slate-500">
-                                浏览器通知需保持至少一个 AGY2 页面标签开启；关闭后可在顶部「简报」随时补看当日全部归档
+                                需保持至少一个 AGY2 页面标签开启；
+                                {briefingDiag?.next_slot_time ? `下次主动推送 ${briefingDiag.next_slot_time}` : '关闭后可随时于顶部「简报」补看'}
                               </div>
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
@@ -1080,8 +1195,96 @@ export function DataCenterModal() {
                           </div>
                         </div>
                       ) : (
-                        <div className="text-slate-600">
-                          Android 端已同步三时段 A 股交易日历闹钟（休市日自动跳过），点击通知直达对应时段简报卡片。
+                        <div className="space-y-2" data-testid="android-system-notification-panel">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="font-semibold text-slate-800">
+                                Android 系统级通知与无头后台简报（WorkManager + JNI）
+                              </div>
+                              <div className="text-slate-500">
+                                到点无需打开界面即可在后台实算并弹出高优先级系统通知（锁屏可见、默认隐藏金额）
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                data-testid="btn-android-sync-alarms"
+                                onClick={() => {
+                                  const ok = setNativeBriefingSchedule({
+                                    enabled: briefingPrefs.enabled,
+                                    slots: briefingPrefs.slots,
+                                  });
+                                  setAndroidReadiness(getNativeNotificationReadiness());
+                                  pushToast(
+                                    ok ? '已同步三时段精确闹钟到 Android 系统' : '请先授予系统通知权限',
+                                    ok ? 'success' : 'warning'
+                                  );
+                                }}
+                                className="px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
+                              >
+                                同步闹钟
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="btn-test-android-notification"
+                                onClick={() => void handleSendTestNotification()}
+                                className="px-2.5 py-1.5 rounded bg-[#0A1628] text-white font-semibold cursor-pointer"
+                              >
+                                发送系统测试通知
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 text-[10px]">
+                            <div className="rounded bg-white border border-slate-200 px-2 py-1.5 flex items-center justify-between gap-1">
+                              <span>
+                                系统通知：
+                                <b className={androidReadiness?.notifications_enabled && androidReadiness?.post_permission_granted ? 'text-emerald-700' : 'text-rose-600'}>
+                                  {androidReadiness?.notifications_enabled && androidReadiness?.post_permission_granted ? '已放行' : '未开启'}
+                                </b>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  requestNativeNotificationPermission();
+                                  setTimeout(() => setAndroidReadiness(getNativeNotificationReadiness()), 400);
+                                }}
+                                className="text-blue-600 font-semibold cursor-pointer"
+                              >
+                                去开启
+                              </button>
+                            </div>
+                            <div className="rounded bg-white border border-slate-200 px-2 py-1.5 flex items-center justify-between gap-1">
+                              <span>
+                                精确闹钟：
+                                <b className={androidReadiness?.can_schedule_exact_alarms ? 'text-emerald-700' : 'text-amber-700'}>
+                                  {androidReadiness?.can_schedule_exact_alarms ? '准点' : '省电延迟'}
+                                </b>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => openNativeNotificationSettings('exact_alarm')}
+                                className="text-blue-600 font-semibold cursor-pointer"
+                              >
+                                去授权
+                              </button>
+                            </div>
+                            <div className="rounded bg-white border border-slate-200 px-2 py-1.5 flex items-center justify-between gap-1">
+                              <span>
+                                省电白名单：
+                                <b className={androidReadiness?.ignoring_battery_optimizations ? 'text-emerald-700' : 'text-amber-700'}>
+                                  {androidReadiness?.ignoring_battery_optimizations ? '已加白' : '建议开启'}
+                                </b>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => openNativeNotificationSettings('battery')}
+                                className="text-blue-600 font-semibold cursor-pointer"
+                              >
+                                去设置
+                              </button>
+                            </div>
+                          </div>
                         </div>
                       )}
                     </div>

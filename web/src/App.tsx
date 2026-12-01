@@ -8,6 +8,7 @@ import { RebalancePage } from './pages/RebalancePage';
 import { FundDetailPage } from './pages/FundDetailPage';
 import { FundInspectorDrawer } from './components/FundInspectorDrawer';
 import { BriefingDrawer } from './components/BriefingDrawer';
+import { ProactiveBriefingBanner } from './components/ProactiveBriefingBanner';
 import { DataCenterModal } from './components/DataCenterModal';
 import { CommandPalette } from './components/CommandPalette';
 import { ConfirmDialog } from './components/ConfirmDialog';
@@ -109,6 +110,7 @@ function WorkbenchShell() {
       <TopBar />
 
       <main className="flex-1 max-w-[1480px] w-full mx-auto px-3 sm:px-5 py-3.5 sm:py-5 pb-20 lg:pb-5">
+        <ProactiveBriefingBanner />
         {fullDetailFundCode ? (
           <FundDetailPage fundCode={fullDetailFundCode} onBack={closeFullDetail} />
         ) : (

@@ -8,6 +8,10 @@ export interface Agy2AndroidNativeBridge {
   setCutoffReminder?: (enabled: boolean) => boolean;
   getBriefingScheduleJson?: () => string;
   setBriefingScheduleJson?: (json: string) => boolean;
+  getNotificationReadinessJson?: () => string;
+  requestNotificationPermission?: () => boolean;
+  openNotificationSettings?: (kind: 'notification' | 'exact_alarm' | 'battery') => boolean;
+  sendNativeSystemNotification?: (title: string, body: string, slot: string) => boolean;
   consumePendingBriefingSlot?: () => string;
   shareText?: (title: string, text: string) => boolean;
   exportFile?: (filename: string, mimeType: string, content: string) => boolean;
@@ -119,6 +123,69 @@ export function consumeNativePendingBriefingSlot(): string | null {
   } catch {
     return null;
   }
+}
+
+export interface AndroidNotificationReadiness {
+  notifications_enabled: boolean;
+  post_permission_granted: boolean;
+  can_schedule_exact_alarms: boolean;
+  ignoring_battery_optimizations: boolean;
+  scheduled_active: boolean;
+  sdk_int?: number;
+}
+
+export function getNativeNotificationReadiness(): AndroidNotificationReadiness | null {
+  try {
+    const raw = getBridge()?.getNotificationReadinessJson?.();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      return parsed as AndroidNotificationReadiness;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function requestNativeNotificationPermission(): boolean {
+  try {
+    return Boolean(getBridge()?.requestNotificationPermission?.());
+  } catch {
+    return false;
+  }
+}
+
+export function openNativeNotificationSettings(kind: 'notification' | 'exact_alarm' | 'battery'): boolean {
+  try {
+    return Boolean(getBridge()?.openNotificationSettings?.(kind));
+  } catch {
+    return false;
+  }
+}
+
+export function sendNativeSystemNotification(title: string, body: string, slot = 'test'): boolean {
+  try {
+    return Boolean(getBridge()?.sendNativeSystemNotification?.(title, body, slot));
+  } catch {
+    return false;
+  }
+}
+
+export function isAndroidTauriHost(): boolean {
+  if (isAndroidNativeBridgeAvailable()) return true;
+  if (typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)) {
+    const w = window as unknown as { __TAURI_INTERNALS__?: unknown; __TAURI__?: unknown };
+    if (w.__TAURI_INTERNALS__ || w.__TAURI__) return true;
+  }
+  return false;
+}
+
+export function subscribeAndroidNativeReady(cb: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handler = () => cb();
+  window.addEventListener('agy2-native-ready', handler);
+  return () => window.removeEventListener('agy2-native-ready', handler);
 }
 
 export async function shareTextNativeOrCopy(title: string, text: string): Promise<'native' | 'web_share' | 'copied'> {

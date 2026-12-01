@@ -231,12 +231,18 @@ def _fetch_rss_items(
             if source_key == "hkma" and "hstech" not in sectors:
                 sectors.append("hstech")
             dt_use = pub_dt or now_cst
+            lang = "zh" if source_key == "hkma" else "en"
+            sub_cat = "overseas_central_bank" if source_key in ("fed", "ecb", "hkma") else "overseas_market_en"
             out.append({
                 "title": display_title[:140],
+                "raw_title": raw_title[:140],
                 "time": dt_use.strftime("%H:%M:%S"),
                 "datetime": dt_use.strftime("%Y-%m-%d %H:%M:%S"),
                 "source": f"global_{source_key}",
                 "source_tier": "track_b_official" if source_key in ("fed", "ecb", "hkma") else "track_b_global",
+                "region_group": "overseas",
+                "sub_category": sub_cat,
+                "lang": lang,
                 "is_important": source_key in ("fed", "ecb", "hkma"),
                 "tags": tags,
                 "matched_sectors": sectors,
@@ -295,6 +301,7 @@ def _fetch_macro_surprises(now_cst: datetime) -> Tuple[List[Dict[str, Any]], Dic
             unit = str(it.get("unit") or "").strip()
             out.append({
                 "region": country or "全球",
+                "region_group": "domestic" if country in ("中国", "中国大陆") else "overseas",
                 "indicator": title[:60],
                 "importance": imp,
                 "actual": f"{actual_s}{unit}" if (unit and unit not in actual_s) else actual_s,
@@ -341,6 +348,9 @@ def _fetch_wscn_red_backup(now_cst: datetime) -> Tuple[List[Dict[str, Any]], Dic
                 "datetime": dt.strftime("%Y-%m-%d %H:%M:%S"),
                 "source": "wscn_red",
                 "source_tier": "L2_red_headline",
+                "region_group": "overseas",
+                "sub_category": "overseas_market_zh",
+                "lang": "zh",
                 "is_important": True,
                 "tags": tags,
                 "matched_sectors": sectors,
@@ -375,6 +385,9 @@ def _fetch_em_focus_backup(now_cst: datetime) -> Tuple[List[Dict[str, Any]], Dic
                 "datetime": tm,
                 "source": "em_focus_101",
                 "source_tier": "L2_red_headline",
+                "region_group": "domestic",
+                "sub_category": "domestic_policy_macro" if "宏观流动性" in tags else "domestic_market_sector",
+                "lang": "zh",
                 "is_important": True,
                 "tags": tags,
                 "matched_sectors": sectors,

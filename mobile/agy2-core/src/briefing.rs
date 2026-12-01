@@ -1,10 +1,10 @@
 use crate::ledger_store::LedgerRecord;
 use crate::live_net::LiveFundQuote;
 use crate::news_feed::{
-    fetch_em_kuaixun_col, fetch_l1_holding_notices, fetch_overnight_live_snapshot,
-    fetch_track_b_global_intel, fetch_wscn_macro_surprises, fetch_wscn_red_lives,
-    tag_news_text, HoldingNotice, NewsEntry, OvernightItem, AUTHORITY_KEYWORDS,
-    MICRO_NOISE_PATTERNS, NEWS_BLACKLIST,
+    classify_region_and_lang, fetch_em_kuaixun_col, fetch_l1_holding_notices,
+    fetch_overnight_live_snapshot, fetch_track_b_global_intel, fetch_wscn_macro_surprises,
+    fetch_wscn_red_lives, tag_news_text, HoldingNotice, NewsEntry, OvernightItem,
+    AUTHORITY_KEYWORDS, MICRO_NOISE_PATTERNS, NEWS_BLACKLIST,
 };
 use crate::trade_calendar::TradeCalendar;
 use chrono::{Duration, FixedOffset, Utc};
@@ -60,6 +60,8 @@ pub fn default_preferences() -> Value {
         "empty_ledger_market_fallback": true,
         "enable_global_intel_pack": true,
         "browser_notification_enabled": false,
+        "english_source_mode": "summary_fold",
+        "auto_prepare_on_open": true,
         "slots": {
             "pre_market": { "enabled": true, "time": "08:45" },
             "midday": { "enabled": true, "time": "11:35" },
@@ -95,9 +97,15 @@ pub fn load_preferences(data_dir: &Path) -> Value {
             "empty_ledger_market_fallback",
             "enable_global_intel_pack",
             "browser_notification_enabled",
+            "auto_prepare_on_open",
         ] {
             if let Some(b) = obj.get(k).and_then(|v| v.as_bool()) {
                 cur[k] = json!(b);
+            }
+        }
+        if let Some(m) = obj.get("english_source_mode").and_then(|v| v.as_str()) {
+            if matches!(m, "summary_fold" | "inline" | "zh_only") {
+                cur["english_source_mode"] = json!(m);
             }
         }
         if let Some(slots) = obj.get("slots").and_then(|v| v.as_object()) {
@@ -127,10 +135,17 @@ pub fn save_preferences(data_dir: &Path, patch: &Value) -> Result<Value, String>
         "empty_ledger_market_fallback",
         "enable_global_intel_pack",
         "browser_notification_enabled",
+        "auto_prepare_on_open",
     ] {
         if let Some(b) = obj.get(k).and_then(|v| v.as_bool()) {
             cur[k] = json!(b);
         }
+    }
+    if let Some(m) = obj.get("english_source_mode").and_then(|v| v.as_str()) {
+        if !matches!(m, "summary_fold" | "inline" | "zh_only") {
+            return Err("english_source_mode must be 'summary_fold', 'inline', or 'zh_only'".to_string());
+        }
+        cur["english_source_mode"] = json!(m);
     }
     let bounds = [
         ("pre_market", "07:00", "09:20"),
@@ -289,6 +304,7 @@ pub fn get_today_overview(data_dir: &Path, calendar: &TradeCalendar, ledger_id: 
 
     let mut out_slots = serde_json::Map::new();
     let mut unread_count = 0usize;
+    let mut latest_unread_card = Value::Null;
     for s in VALID_SLOTS {
         let c = arch["ledgers"][ledger_id]["slots"][s].clone();
         if c.is_object() {
@@ -296,6 +312,7 @@ pub fn get_today_overview(data_dir: &Path, calendar: &TradeCalendar, ledger_id: 
                 let is_read = delivery["items"][bid]["read"].as_bool().unwrap_or(false);
                 if !is_read {
                     unread_count += 1;
+                    latest_unread_card = c.clone();
                 }
             }
             out_slots.insert(s.to_string(), c);
@@ -304,13 +321,16 @@ pub fn get_today_overview(data_dir: &Path, calendar: &TradeCalendar, ledger_id: 
         }
     }
 
+    let recommended_slot = resolve_current_proactive_slot(&prefs);
     let hhmm = now_c.format("%H:%M").to_string();
     let mut next_slot: Option<&str> = None;
+    let mut next_slot_time: Option<String> = None;
     for s in VALID_SLOTS {
         let en = prefs["slots"][s]["enabled"].as_bool().unwrap_or(true);
         let t = prefs["slots"][s]["time"].as_str().unwrap_or("23:59");
         if en && hhmm.as_str() < t {
             next_slot = Some(s);
+            next_slot_time = Some(t.to_string());
             break;
         }
     }
@@ -325,8 +345,11 @@ pub fn get_today_overview(data_dir: &Path, calendar: &TradeCalendar, ledger_id: 
         "trade_date": today_s,
         "is_trade_day": is_trade_day,
         "ledger_id": ledger_id,
+        "recommended_slot": recommended_slot,
         "next_slot": next_slot,
+        "next_slot_time": next_slot_time,
         "unread_count": unread_count,
+        "latest_unread_card": latest_unread_card,
         "slots": Value::Object(out_slots),
         "latest_archive": latest_archive,
         "preferences": prefs,
@@ -438,6 +461,7 @@ fn rank_news(
     bucket_labels: &HashMap<String, Vec<String>>,
     macro_surprises: &[Value],
     min_score: i64,
+    english_source_mode: &str,
 ) -> Vec<Value> {
     let mut a_topics: HashSet<String> = HashSet::new();
     let mut b_topics: HashSet<String> = HashSet::new();
@@ -544,6 +568,18 @@ fn rank_news(
         if score < min_score {
             continue;
         }
+        let (reg_group, sub_cat, sub_lbl, lang) = classify_region_and_lang(
+            &it.title,
+            &it.source,
+            &tags,
+            &secs,
+            &it.region_group,
+            &it.sub_category,
+            &it.lang,
+        );
+        if english_source_mode == "zh_only" && lang == "en" {
+            continue;
+        }
         scored.push((
             score,
             cv,
@@ -554,6 +590,10 @@ fn rank_news(
                 "datetime": it.datetime,
                 "source": it.source,
                 "source_tier": it.source_tier,
+                "region_group": reg_group,
+                "sub_category": sub_cat,
+                "sub_category_label": sub_lbl,
+                "lang": lang,
                 "cross_verified": cv,
                 "tags": tags,
                 "matched_sectors": secs,
@@ -566,7 +606,10 @@ fn rank_news(
 
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(b.2.cmp(&a.2)));
     let mut seen: HashSet<String> = HashSet::new();
-    let mut out = Vec::new();
+    let mut zh_dom = Vec::new();
+    let mut zh_ovs = Vec::new();
+    let mut en_ovs = Vec::new();
+    let mut inline_out = Vec::new();
     for (_, _, _, v) in scored {
         let key: String = v["title"]
             .as_str()
@@ -578,12 +621,106 @@ fn rank_news(
         if key.is_empty() || !seen.insert(key) {
             continue;
         }
-        out.push(v);
-        if out.len() >= 3 {
-            break;
+        if english_source_mode == "inline" {
+            inline_out.push(v);
+            if inline_out.len() >= 6 {
+                break;
+            }
+        } else if v["lang"].as_str() == Some("en") {
+            if en_ovs.len() < 3 {
+                en_ovs.push(v);
+            }
+        } else if v["region_group"].as_str() == Some("domestic") {
+            if zh_dom.len() < 4 {
+                zh_dom.push(v);
+            }
+        } else if zh_ovs.len() < 4 {
+            zh_ovs.push(v);
         }
     }
-    out
+    if english_source_mode == "inline" {
+        return inline_out;
+    }
+    let mut primary = zh_dom;
+    primary.extend(zh_ovs);
+    primary.truncate(6);
+    if english_source_mode == "summary_fold" {
+        primary.extend(en_ovs);
+    }
+    primary
+}
+
+fn build_grouped_news(
+    matched_news: &[Value],
+    holding_notices: &[HoldingNotice],
+    macro_surprises: &[Value],
+) -> Value {
+    let mut dom_pol = Vec::new();
+    let mut dom_sec = Vec::new();
+    let mut ovs_cb = Vec::new();
+    let mut ovs_zh = Vec::new();
+    let mut ovs_en = Vec::new();
+    for it in matched_news {
+        let reg = it["region_group"].as_str().unwrap_or("domestic");
+        let sub = it["sub_category"].as_str().unwrap_or("");
+        let lang = it["lang"].as_str().unwrap_or("zh");
+        if reg == "domestic" {
+            if sub == "domestic_policy_macro" {
+                dom_pol.push(it.clone());
+            } else {
+                dom_sec.push(it.clone());
+            }
+        } else if sub == "overseas_central_bank" {
+            ovs_cb.push(it.clone());
+        } else if lang == "en" || sub == "overseas_market_en" {
+            ovs_en.push(it.clone());
+        } else {
+            ovs_zh.push(it.clone());
+        }
+    }
+    let dom_m: Vec<Value> = macro_surprises
+        .iter()
+        .filter(|m| m["region_group"].as_str() == Some("domestic"))
+        .cloned()
+        .collect();
+    let ovs_m: Vec<Value> = macro_surprises
+        .iter()
+        .filter(|m| m["region_group"].as_str() != Some("domestic"))
+        .cloned()
+        .collect();
+    let dom_cnt = holding_notices.len() + dom_pol.len() + dom_sec.len();
+    let ovs_cnt = ovs_cb.len() + ovs_zh.len() + ovs_en.len();
+    json!({
+        "domestic": {
+            "label": "境内资讯",
+            "fund_notices": holding_notices,
+            "policy_macro": dom_pol,
+            "market_sector": dom_sec,
+            "macro_data": dom_m,
+            "count": dom_cnt,
+        },
+        "overseas": {
+            "label": "境外资讯",
+            "central_bank": ovs_cb,
+            "market_zh": ovs_zh,
+            "market_en": ovs_en,
+            "macro_data": ovs_m,
+            "count": ovs_cnt,
+        },
+    })
+}
+
+pub fn resolve_current_proactive_slot(prefs: &Value) -> &'static str {
+    let hhmm = now_cst().format("%H:%M").to_string();
+    let t_mid = prefs["slots"]["midday"]["time"].as_str().unwrap_or("11:35");
+    let t_close = prefs["slots"]["pre_close"]["time"].as_str().unwrap_or("14:30");
+    if hhmm.as_str() < t_mid {
+        "pre_market"
+    } else if hhmm.as_str() < t_close {
+        "midday"
+    } else {
+        "pre_close"
+    }
 }
 
 pub fn generate_slot_briefing(
@@ -756,7 +893,8 @@ pub fn generate_slot_briefing(
             "impact_note": "纯本地十维模型最新状态",
         }));
 
-        matched_news = rank_news(&track_a_news, &track_b_news, scope, &bucket_weights, &b_lbl, &macro_surprises, 25);
+        let eng_mode = prefs["english_source_mode"].as_str().unwrap_or("summary_fold");
+        matched_news = rank_news(&track_a_news, &track_b_news, scope, &bucket_weights, &b_lbl, &macro_surprises, 25, eng_mode);
 
         let ndx_chg = overnight.get("us_nasdaq").and_then(|x| if x.is_live { x.chg_pct } else { None }).unwrap_or(0.0);
         let proxy = (ndx_chg * bucket_weights.get("us_global").copied().unwrap_or(0.15)).clamp(-3.0, 3.0);
@@ -859,7 +997,8 @@ pub fn generate_slot_briefing(
                 "baseline_source": bsrc,
                 "explanation": expl,
             });
-            matched_news = rank_news(&track_a_news, &track_b_news, scope, &bucket_weights, &b_lbl, &macro_surprises, 30);
+            let eng_mode = prefs["english_source_mode"].as_str().unwrap_or("summary_fold");
+            matched_news = rank_news(&track_a_news, &track_b_news, scope, &bucket_weights, &b_lbl, &macro_surprises, 30, eng_mode);
             if matched_news.is_empty() {
                 headline = format!("上午 {act:+.2}%（{st_lbl}），无显著突发消息");
                 rule_summary = format!("{expl}无显著突发消息，属常规情绪/跟盘波动。");
@@ -933,8 +1072,10 @@ pub fn generate_slot_briefing(
         "midday" => format!("AGY2 午休复盘 · {mmdd}"),
         _ => format!("AGY2 尾盘定调 · {mmdd}"),
     };
+    let macro_top: Vec<Value> = macro_surprises.into_iter().take(6).collect();
+    let grouped_news = build_grouped_news(&matched_news, &l1_notices, &macro_top);
     let card = json!({
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "briefing_id": format!("{trade_date}:{slot}:{lid}"),
         "trade_date": trade_date,
         "slot": slot,
@@ -955,8 +1096,9 @@ pub fn generate_slot_briefing(
         "quant_signals": quant_signals,
         "expectation_check": expectation_check,
         "holding_notices": l1_notices,
-        "macro_surprises": macro_surprises.into_iter().take(6).collect::<Vec<_>>(),
+        "macro_surprises": macro_top,
         "matched_news": matched_news,
+        "grouped_news": grouped_news,
         "catalysts_found": !matched_news.is_empty() || !l1_notices.is_empty(),
         "rule_summary": rule_summary,
         "priority_actions": priority_actions,

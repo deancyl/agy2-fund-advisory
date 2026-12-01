@@ -369,7 +369,7 @@ except Exception:
     pass
 
 
-app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.8.0", lifespan=_lifespan)
+app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.8.1", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_ALLOWED_CORS_ORIGINS,
@@ -644,7 +644,7 @@ class RebalanceExecuteRequest(BaseModel):
 @app.get("/api/health", deprecated=True)
 def api_health() -> Dict[str, Any]:
     health = data_resilience_guard.DataSourceHealthRegistry.get_health_summary()
-    return {"status": "ok", "version": "2.8.0", "data_sources": health}
+    return {"status": "ok", "version": "2.8.1", "data_sources": health}
 
 
 @app.get("/api/v1/health")
@@ -652,7 +652,7 @@ async def api_v1_health() -> Dict[str, Any]:
     """轻量级本地探针（供 Tauri 2 桌面客户端 Sidecar 启动检测，< 2ms 响应）。"""
     return {
         "status": "ok",
-        "version": "2.8.0",
+        "version": "2.8.1",
         "pid": os.getpid(),
         "data_dir": str(runtime_paths.get_data_dir()),
         "web_dist_ready": bool((_WEB_DIST_DIR / "index.html").exists()),
@@ -3692,6 +3692,62 @@ def api_v1_briefings_test(req: BriefingTestRequest) -> Dict[str, Any]:
         "status": "ready",
         "channel": ch,
         "item": {"briefing_id": f"test:{int(time.time() * 1000)}:{ch}", "title": title, "body": body, "is_test": True},
+    })
+
+
+class BriefingAutoPrepareRequest(BaseModel):
+    ledger_id: Optional[str] = None
+
+
+@app.post("/api/v1/briefings/auto_prepare")
+def api_v1_briefings_auto_prepare(req: BriefingAutoPrepareRequest) -> Dict[str, Any]:
+    """
+    打开工作台时主动静默就绪：
+    若已启用主动简报且当前应呈现时段尚未生成，自动生成该时段最新事实卡（无需用户点“立即生成”）。
+    """
+    from briefing_engine import (
+        get_today_briefings_overview,
+        load_briefing_preferences,
+        resolve_current_proactive_slot,
+    )
+
+    _, lid, _, _ = _get_active_context(req.ledger_id)
+    prefs = load_briefing_preferences()
+    today = get_today_briefings_overview(ledger_id=lid)
+    slot = resolve_current_proactive_slot(preferences=prefs)
+    prepared = False
+    card = (today.get("slots") or {}).get(slot)
+    if prefs.get("enabled", True) and prefs.get("auto_prepare_on_open", True):
+        if card is None or (isinstance(card, dict) and card.get("data_quality") == "degraded_offline"):
+            try:
+                card = _generate_live_slot_briefing(slot=slot, ledger_id=lid, force_refresh=False)
+                prepared = True
+                today = get_today_briefings_overview(ledger_id=lid)
+            except Exception as exc:
+                logger.warning("auto_prepare slot=%s skipped: %s", slot, exc)
+    return _sanitize_v1_payload({
+        "prepared": prepared,
+        "slot": slot,
+        "card": card,
+        "today": today,
+    })
+
+
+@app.get("/api/v1/briefings/diagnostics")
+def api_v1_briefings_diagnostics(ledger_id: Optional[str] = None) -> Dict[str, Any]:
+    from briefing_engine import get_today_briefings_overview
+
+    _, lid, _, _ = _get_active_context(ledger_id)
+    sched = _get_briefing_scheduler(auto_start=False)
+    today = get_today_briefings_overview(ledger_id=lid)
+    diag = sched.get_diagnostics()
+    return _sanitize_v1_payload({
+        "ledger_id": lid,
+        "is_trade_day": today.get("is_trade_day"),
+        "recommended_slot": today.get("recommended_slot"),
+        "next_slot": today.get("next_slot"),
+        "next_slot_time": today.get("next_slot_time"),
+        **diag,
     })
 
 

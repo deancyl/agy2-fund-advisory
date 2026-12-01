@@ -136,6 +136,63 @@ fn open_briefing_drawer(app: &AppHandle, slot: Option<&str>) {
     }
 }
 
+fn append_notification_log(data_dir: &PathBuf, line: &str) {
+    let log_dir = data_dir.join("logs");
+    let _ = std::fs::create_dir_all(&log_dir);
+    let log_path = log_dir.join("notification.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    {
+        use std::io::Write;
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(f, "[{}] {}", ts, line);
+    }
+}
+
+#[cfg(windows)]
+fn show_windows_toast_fallback(title: &str, body: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;")
+    };
+    let ps_script = format!(
+        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
+         [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
+         $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
+         $xml.LoadXml('<toast><visual><binding template=\"ToastText02\"><text id=\"1\">{}</text><text id=\"2\">{}</text></binding></visual></toast>'); \
+         $toast = New-Object Windows.UI.Notifications.ToastNotification $xml; \
+         $aumid = '{{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}}\\WindowsPowerShell\\v1.0\\powershell.exe'; \
+         [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($aumid).Show($toast);",
+        esc(title),
+        esc(body)
+    );
+    let status = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps_script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map_err(|e| format!("fallback spawn error: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("fallback exit code: {:?}", status.code()))
+    }
+}
+
+#[cfg(not(windows))]
+fn show_windows_toast_fallback(_title: &str, _body: &str) -> Result<(), String> {
+    Err("not windows".to_string())
+}
+
 fn spawn_desktop_briefing_poller(
     app: AppHandle,
     sidecar: Arc<Mutex<SidecarManager>>,
@@ -149,9 +206,16 @@ fn spawn_desktop_briefing_poller(
                 .timeout(Duration::from_secs(32))
                 .build();
             while !stop_flag.load(Ordering::Relaxed) {
-                let (port, token) = match sidecar.lock() {
-                    Ok(g) => g.current_endpoint(),
-                    Err(p) => p.into_inner().current_endpoint(),
+                let (port, token, data_dir) = match sidecar.lock() {
+                    Ok(g) => {
+                        let (p, t) = g.current_endpoint();
+                        (p, t, g.data_dir.clone())
+                    }
+                    Err(p) => {
+                        let g = p.into_inner();
+                        let (pt, tk) = g.current_endpoint();
+                        (pt, tk, g.data_dir.clone())
+                    }
                 };
                 if port == 0 {
                     std::thread::sleep(Duration::from_secs(2));
@@ -172,12 +236,30 @@ fn spawn_desktop_briefing_poller(
                                     let title = it["title"].as_str().unwrap_or("AGY2 智投简报");
                                     let body = it["body"].as_str().unwrap_or("");
                                     if !title.is_empty() && !body.is_empty() {
-                                        let _ = app
+                                        match app
                                             .notification()
                                             .builder()
                                             .title(title)
                                             .body(body)
-                                            .show();
+                                            .show()
+                                        {
+                                            Ok(()) => {
+                                                append_notification_log(&data_dir, &format!("OK tauri-toast bid={} title={}", bid, title));
+                                            }
+                                            Err(err) => {
+                                                append_notification_log(&data_dir, &format!("WARN tauri-toast failed ({}); trying WinRT fallback", err));
+                                                match show_windows_toast_fallback(title, body) {
+                                                    Ok(()) => append_notification_log(&data_dir, &format!("OK winrt-fallback bid={}", bid)),
+                                                    Err(fe) => append_notification_log(&data_dir, &format!("ERR winrt-fallback failed: {}", fe)),
+                                                }
+                                            }
+                                        }
+                                        if let Some(tray) = app.tray_by_id("agy2-tray") {
+                                            let _ = tray.set_tooltip(Some(format!("AGY2 智投 · {}", title)));
+                                        }
+                                        if let Some(win) = app.get_webview_window("main") {
+                                            let _ = win.eval("window.__AGY2_REFRESH_BRIEFINGS__ && window.__AGY2_REFRESH_BRIEFINGS__();");
+                                        }
                                     }
                                     if !bid.is_empty() {
                                         let ack_url = format!("http://{}/api/v1/briefings/ack", host);

@@ -537,7 +537,64 @@ mod tests {
 
         let today = engine.dispatch("GET", "/api/v1/briefings/today", None).unwrap();
         assert!(today["slots"]["pre_close"].is_object());
+        assert!(today["recommended_slot"].is_string());
+        assert!(today.get("next_slot_time").is_some());
         let hist = engine.dispatch("GET", "/api/v1/briefings/history?days=7", None).unwrap();
         assert!(hist["items"].as_array().unwrap().len() >= 1);
+
+        // 6. v2.8.1 region/lang taxonomy, grouped_news, auto_prepare & diagnostics parity
+        let (r1, s1, _, l1) = news_feed::classify_region_and_lang(
+            "关于暂停大额申购业务的公告",
+            "em_f10_notice",
+            &[],
+            &[],
+            "",
+            "",
+            "",
+        );
+        assert_eq!((r1.as_str(), s1.as_str(), l1.as_str()), ("domestic", "domestic_fund_notice", "zh"));
+
+        let (r2, s2, _, l2) = news_feed::classify_region_and_lang(
+            "Fed FOMC minutes keep rates steady",
+            "global_fed",
+            &[],
+            &[],
+            "",
+            "",
+            "",
+        );
+        assert_eq!((r2.as_str(), s2.as_str(), l2.as_str()), ("overseas", "overseas_central_bank", "en"));
+
+        let (r3, s3, _, l3) = news_feed::classify_region_and_lang(
+            "美国核心CPI超预期，美股纳斯达克回调",
+            "wscn_red",
+            &[],
+            &[],
+            "",
+            "",
+            "",
+        );
+        assert_eq!((r3.as_str(), s3.as_str(), l3.as_str()), ("overseas", "overseas_macro_data", "zh"));
+        assert_eq!(card["schema_version"], "1.1");
+        assert!(card["grouped_news"]["domestic"]["policy_macro"].is_array());
+        assert!(card["grouped_news"]["overseas"]["market_zh"].is_array());
+        assert!(card["grouped_news"]["overseas"]["market_en"].is_array());
+
+        let pref_zh = engine
+            .dispatch(
+                "POST",
+                "/api/v1/briefings/preferences",
+                Some(r#"{"english_source_mode":"zh_only","auto_prepare_on_open":true}"#),
+            )
+            .unwrap();
+        assert_eq!(pref_zh["english_source_mode"], "zh_only");
+        assert_eq!(pref_zh["auto_prepare_on_open"], true);
+
+        let diag = engine.dispatch("GET", "/api/v1/briefings/diagnostics", None).unwrap();
+        assert!(diag.get("next_slot_time").is_some());
+        assert!(diag["recommended_slot"].is_string());
+
+        let auto_prep = engine.dispatch("POST", "/api/v1/briefings/auto_prepare", Some("{}")).unwrap();
+        assert!(auto_prep["prepared"].is_boolean());
     }
 }

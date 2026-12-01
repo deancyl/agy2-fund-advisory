@@ -6,6 +6,7 @@ import {
   type BlueprintItem,
   type BlueprintResponse,
   type BriefingSlot,
+  type DailyBriefingCard,
   type LakehouseStatus,
   type LedgerMeta,
   type OverviewResponse,
@@ -13,10 +14,16 @@ import {
   type UniverseMode,
 } from '../api/client';
 import type { ConfirmModalConfig } from '../components/ConfirmDialog';
-import { consumeNativePendingBriefingSlot } from '../utils/androidNative';
+import {
+  consumeNativePendingBriefingSlot,
+  getNativeNotificationReadiness,
+  setNativeBriefingSchedule,
+  subscribeAndroidNativeReady,
+} from '../utils/androidNative';
 import {
   getBrowserNotificationPermission,
   getLocalWebNotifOptIn,
+  getNotificationHostEnvironment,
   isBrowserNotificationSupported,
   showBrowserNotification,
 } from '../utils/browserNotification';
@@ -193,8 +200,10 @@ interface WorkbenchContextValue {
   briefingSlot: BriefingSlot;
   setBriefingSlot: (s: BriefingSlot) => void;
   briefingUnreadCount: number;
+  latestUnreadBriefing: DailyBriefingCard | null;
   openBriefingDrawer: (slot?: BriefingSlot) => void;
   closeBriefingDrawer: () => void;
+  dismissUnreadBriefing: (card: DailyBriefingCard) => Promise<void>;
   refreshBriefingsOverview: () => Promise<void>;
   confirmModal: ConfirmModalConfig | null;
   openConfirm: (cfg: ConfirmModalConfig) => void;
@@ -782,6 +791,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     return 'pre_close';
   });
   const [briefingUnreadCount, setBriefingUnreadCount] = useState(0);
+  const [latestUnreadBriefing, setLatestUnreadBriefing] = useState<DailyBriefingCard | null>(null);
+  const autoPreparedLedgerRef = useRef<string>('');
 
   const openBriefingDrawer = useCallback((slot?: BriefingSlot) => {
     if (slot === 'pre_market' || slot === 'midday' || slot === 'pre_close') {
@@ -799,15 +810,72 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     try {
       const res = await api.getTodayBriefings(activeLedgerId);
       setBriefingUnreadCount(Number(res.unread_count || 0));
+      setLatestUnreadBriefing(res.latest_unread_card || null);
     } catch {
       // ignore transient errors
     }
   }, [activeLedgerId]);
 
+  const dismissUnreadBriefing = useCallback(
+    async (card: DailyBriefingCard) => {
+      setLatestUnreadBriefing(null);
+      setBriefingUnreadCount((c) => Math.max(0, c - 1));
+      try {
+        await api.ackBriefing(card.briefing_id, getNotificationHostEnvironment(), 'read');
+        await refreshBriefingsOverview();
+      } catch {
+        // ignore
+      }
+    },
+    [refreshBriefingsOverview]
+  );
+
+  // 打开工作台时主动静默准备当前时段简报（无需用户手动点“立即生成”）
+  useEffect(() => {
+    if (!activeLedgerId) return;
+    if (autoPreparedLedgerRef.current === activeLedgerId) return;
+    autoPreparedLedgerRef.current = activeLedgerId;
+    let alive = true;
+    api
+      .autoPrepareBriefing(activeLedgerId)
+      .then((res) => {
+        if (!alive) return;
+        const t = res.today;
+        setBriefingUnreadCount(Number(t?.unread_count || 0));
+        setLatestUnreadBriefing(t?.latest_unread_card || null);
+        if (res.slot) setBriefingSlot(res.slot);
+      })
+      .catch(() => {
+        if (alive) void refreshBriefingsOverview();
+      });
+    return () => {
+      alive = false;
+    };
+  }, [activeLedgerId, refreshBriefingsOverview]);
+
+  // Android 原生桥就绪后自动把已授权的三时段偏好同步到系统 AlarmManager
+  useEffect(() => {
+    const syncAndroidAlarmsIfGranted = () => {
+      const readiness = getNativeNotificationReadiness();
+      if (!readiness || !readiness.notifications_enabled || !readiness.post_permission_granted) return;
+      api
+        .getBriefingPreferences()
+        .then((p) => {
+          if (p.enabled) {
+            setNativeBriefingSchedule({ enabled: p.enabled, slots: p.slots });
+          }
+        })
+        .catch(() => {});
+    };
+    syncAndroidAlarmsIfGranted();
+    return subscribeAndroidNativeReady(syncAndroidAlarmsIfGranted);
+  }, []);
+
   // 托盘/Android 通知点击桥接 + 窗口聚焦刷新未读数
   useEffect(() => {
     const w = window as unknown as {
       __AGY2_OPEN_BRIEFING__?: (slot?: string) => void;
+      __AGY2_REFRESH_BRIEFINGS__?: () => void;
       __AGY2_PENDING_BRIEFING_SLOT__?: string;
     };
     w.__AGY2_OPEN_BRIEFING__ = (slot?: string) => {
@@ -816,6 +884,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       } else {
         openBriefingDrawer();
       }
+    };
+    w.__AGY2_REFRESH_BRIEFINGS__ = () => {
+      void refreshBriefingsOverview();
     };
     const pendingFromNative = w.__AGY2_PENDING_BRIEFING_SLOT__ || consumeNativePendingBriefingSlot();
     if (pendingFromNative) {
@@ -828,13 +899,10 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     window.addEventListener('focus', onFocus);
     return () => {
       delete w.__AGY2_OPEN_BRIEFING__;
+      delete w.__AGY2_REFRESH_BRIEFINGS__;
       window.removeEventListener('focus', onFocus);
     };
   }, [openBriefingDrawer, refreshBriefingsOverview]);
-
-  useEffect(() => {
-    void refreshBriefingsOverview();
-  }, [refreshBriefingsOverview]);
 
   // 纯 Web 浏览器版本：当用户主动开启浏览器通知后，每 30 秒轮询 /api/v1/briefings/pending?channel=web 并去重弹窗
   useEffect(() => {
@@ -952,8 +1020,10 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     briefingSlot,
     setBriefingSlot,
     briefingUnreadCount,
+    latestUnreadBriefing,
     openBriefingDrawer,
     closeBriefingDrawer,
+    dismissUnreadBriefing,
     refreshBriefingsOverview,
     confirmModal,
     openConfirm: (cfg) => setConfirmModal(cfg),

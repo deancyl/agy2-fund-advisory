@@ -1,4 +1,4 @@
-import { isAndroidNativeBridgeAvailable } from './androidNative';
+import { isAndroidTauriHost } from './androidNative';
 
 const WEB_NOTIFIED_PREFIX = 'agy2_web_notified:';
 const WEB_NOTIF_LOCAL_PREF_KEY = 'agy2_web_browser_notif_enabled';
@@ -10,7 +10,7 @@ export function isTauriDesktopShell(): boolean {
 }
 
 export function getNotificationHostEnvironment(): 'desktop' | 'android' | 'web' {
-  if (isAndroidNativeBridgeAvailable()) return 'android';
+  if (isAndroidTauriHost()) return 'android';
   if (isTauriDesktopShell()) return 'desktop';
   return 'web';
 }

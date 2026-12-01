@@ -446,8 +446,166 @@ def test_global_news_feed_script_skip_network_and_api_desktop_meta(tmp_path):
                 r_html = client.get("/")
                 assert r_html.status_code == 200
                 assert 'meta name="agy2-desktop-shell" content="1"' in r_html.text
+
+            # v2.8.1 新增：主动诊断与 auto_prepare 端点契约验证
+            r_diag = client.get("/api/v1/briefings/diagnostics")
+            assert r_diag.status_code == 200
+            diag = r_diag.json()
+            assert "scheduler_running" in diag
+            assert "recommended_slot" in diag
+            assert "next_slot_time" in diag
+            assert "desktop_poller_connected" in diag
+
+            r_auto = client.post("/api/v1/briefings/auto_prepare", json={})
+            assert r_auto.status_code == 200
+            auto_data = r_auto.json()
+            assert "prepared" in auto_data
+            assert "slot" in auto_data
+            assert "today" in auto_data
     finally:
         if old_shell is None:
             os.environ.pop("AGY2_DESKTOP_SHELL", None)
         else:
             os.environ["AGY2_DESKTOP_SHELL"] = old_shell
+
+
+def test_v281_news_region_lang_taxonomy_and_english_modes(tmp_path):
+    # 1. 境内外 + 7 大细分 + 中英文语言分类验证
+    rg, sub, _, lang = be.classify_news_region_and_lang(
+        "关于暂停大额申购业务的公告", source="em_f10_notice"
+    )
+    assert (rg, sub, lang) == ("domestic", "domestic_fund_notice", "zh")
+
+    rg, sub, _, lang = be.classify_news_region_and_lang(
+        "央行宣布下调存款准备金率 0.5 个百分点", source="em_focus_101"
+    )
+    assert (rg, sub, lang) == ("domestic", "domestic_policy_macro", "zh")
+
+    rg, sub, _, lang = be.classify_news_region_and_lang(
+        "沪深300与科创50新能源板块午后走强", source="em_focus_101"
+    )
+    assert (rg, sub, lang) == ("domestic", "domestic_market_sector", "zh")
+
+    rg, sub, _, lang = be.classify_news_region_and_lang(
+        "【美联储·货币政策】FOMC minutes signal steady rates", source="global_fed"
+    )
+    assert (rg, sub, lang) == ("overseas", "overseas_central_bank", "en")
+
+    rg, sub, _, lang = be.classify_news_region_and_lang(
+        "美国核心CPI年率高于预期，纳斯达克期货承压", source="wscn_red"
+    )
+    assert (rg, sub, lang) == ("overseas", "overseas_macro_data", "zh")
+
+    rg, sub, _, lang = be.classify_news_region_and_lang(
+        "US Treasury yields climb as Nvidia leads Nasdaq rally", source="global_cnbc"
+    )
+    assert (rg, sub, lang) == ("overseas", "overseas_market_en", "en")
+
+    # 2. 英文源三种展示模式（summary_fold / inline / zh_only）+ grouped_news 分组结构
+    now_dt = datetime(2026, 12, 1, 8, 45, 0, tzinfo=CST)
+    fresh_utc = (now_dt - timedelta(minutes=30)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    overrides = {
+        "is_trade_day": True,
+        "overnight": {"us_nasdaq": {"label": "纳斯达克", "chg_pct": 1.1, "price": 24500, "is_live": True}},
+        "track_a_news": [
+            {
+                "title": "央行流动性投放呵护年末资金面，纯债市场偏暖",
+                "datetime": "2026-12-01 07:45:00",
+                "source": "em_focus_101",
+                "source_tier": "L2_red_headline",
+                "is_important": True,
+                "tags": ["宏观流动性"],
+                "matched_sectors": ["pure_bond"],
+            },
+            {
+                "title": "隔夜美股纳斯达克科技股普涨，费城半导体收高",
+                "datetime": "2026-12-01 06:30:00",
+                "source": "wscn_red",
+                "source_tier": "L2_red_headline",
+                "is_important": True,
+                "tags": ["赛道催化"],
+                "matched_sectors": ["us_sp500_nasdaq"],
+            },
+        ],
+        "track_b_payload": {
+            "generated_at_utc": fresh_utc,
+            "freshness_ttl_sec": 21600,
+            "global_headlines": [
+                {
+                    "title": "Fed officials reiterate patient path on rate cuts",
+                    "datetime": "2026-12-01 05:10:00",
+                    "source": "global_fed",
+                    "source_tier": "track_b_official",
+                    "is_important": True,
+                    "tags": ["宏观流动性"],
+                    "matched_sectors": ["us_sp500_nasdaq"],
+                }
+            ],
+            "macro_surprises": [],
+        },
+    }
+
+    # summary_fold（默认）保留境内外与英文一手参考并分类到 grouped_news
+    be.save_briefing_preferences({"english_source_mode": "summary_fold", "auto_prepare_on_open": True}, data_dir=tmp_path)
+    card_fold = be.generate_slot_briefing(
+        slot="pre_market",
+        ledger_id="tax_led",
+        holdings=_sample_holdings(),
+        now_dt=now_dt,
+        data_dir=tmp_path,
+        fetcher_overrides=overrides,
+    )
+    assert card_fold["schema_version"] == "1.1"
+    gn = card_fold["grouped_news"]
+    dom_items = gn["domestic"]["policy_macro"] + gn["domestic"]["market_sector"]
+    ovs_zh_items = gn["overseas"]["market_zh"]
+    ovs_cb_or_en = gn["overseas"]["central_bank"] + gn["overseas"]["market_en"]
+    assert len(dom_items) >= 1
+    assert len(ovs_zh_items) >= 1
+    assert len(ovs_cb_or_en) >= 1
+    assert all(x["region_group"] == "domestic" for x in dom_items)
+    assert any(x["region_group"] == "overseas" and x["lang"] == "en" for x in ovs_cb_or_en)
+
+    # zh_only 模式严格不出现 lang == "en" 的英文一手条
+    be.save_briefing_preferences({"english_source_mode": "zh_only"}, data_dir=tmp_path)
+    card_zh = be.generate_slot_briefing(
+        slot="pre_market",
+        ledger_id="tax_led",
+        holdings=_sample_holdings(),
+        now_dt=now_dt,
+        data_dir=tmp_path,
+        fetcher_overrides=overrides,
+    )
+    assert len(card_zh["grouped_news"]["overseas"]["market_en"]) == 0
+    assert all(x.get("lang") != "en" for x in card_zh["matched_news"])
+
+
+def test_v281_android_patcher_system_notification_and_jni_contract():
+    patcher = (ROOT_DIR / "scripts" / "patch_android_edge_to_edge.py").read_text(encoding="utf-8")
+    # 确认 Android 真实系统通知与阶段 B 无头 JNI WorkManager 全部静态契约就位
+    for token in [
+        "BriefingBridge.kt",
+        "BriefingWorker.kt",
+        "computeBriefingJson",
+        "androidx.work:work-runtime-ktx",
+        "SCHEDULE_EXACT_ALARM",
+        "IMPORTANCE_HIGH",
+        "BigTextStyle",
+        "setExactAndAllowWhileIdle",
+        "getNotificationReadinessJson",
+        "requestNotificationPermission",
+        "openNotificationSettings",
+        "sendNativeSystemNotification",
+        "agy2-native-ready",
+    ]:
+        assert token in patcher, f"Missing required Android v2.8.1 contract token: {token}"
+
+    # 确认桌面壳通知日志与 WinRT Toast 兜底就位
+    desktop_main = (ROOT_DIR / "desktop" / "src-tauri" / "src" / "main.rs").read_text(encoding="utf-8")
+    for token in [
+        "append_notification_log",
+        "show_windows_toast_fallback",
+        "CREATE_NO_WINDOW",
+        "__AGY2_REFRESH_BRIEFINGS__",
+    ]:
+        assert token in desktop_main, f"Missing required Windows v2.8.1 contract token: {token}"

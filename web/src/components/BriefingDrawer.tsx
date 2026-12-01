@@ -16,9 +16,12 @@ import {
   Globe,
   Megaphone,
   ExternalLink,
+  Building2,
+  Languages,
 } from 'lucide-react';
 import {
   api,
+  type BriefingNewsItem,
   type BriefingSlot,
   type DailyBriefingCard,
   type TodayBriefingsResponse,
@@ -32,7 +35,7 @@ const SLOT_META: Array<{ id: BriefingSlot; label: string; defaultTime: string }>
   { id: 'pre_close', label: '尾盘定调', defaultTime: '14:30' },
 ];
 
-function sourceBadge(item: { source: string; source_tier: string; cross_verified: boolean }) {
+function sourceBadge(item: BriefingNewsItem) {
   if (item.cross_verified) {
     return { text: '双源印证', cls: 'bg-blue-50 text-blue-700 border-blue-200' };
   }
@@ -58,6 +61,63 @@ function qualityBadge(q: DailyBriefingCard['data_quality']) {
   return { text: '离线降级', cls: 'bg-rose-50 text-rose-700 border-rose-200' };
 }
 
+function NewsCardRow({ item }: { item: BriefingNewsItem }) {
+  const b = sourceBadge(item);
+  const isEn = item.lang === 'en';
+  return (
+    <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-2.5 space-y-1.5">
+      <div className="flex items-center justify-between gap-2 text-[10px]">
+        <div className="flex items-center gap-1 flex-wrap">
+          <span className={`px-1.5 py-0.5 rounded border font-semibold ${b.cls}`}>
+            {b.text}
+          </span>
+          {item.sub_category_label && (
+            <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600 font-medium">
+              {item.sub_category_label}
+            </span>
+          )}
+          <span
+            className={`px-1.5 py-0.5 rounded font-mono font-bold ${
+              isEn
+                ? 'bg-indigo-100 text-indigo-800'
+                : 'bg-emerald-50 text-emerald-700'
+            }`}
+          >
+            {isEn ? 'EN' : '中文'}
+          </span>
+        </div>
+        <span className="font-mono text-slate-400 shrink-0">{item.time}</span>
+      </div>
+      <div className="text-xs font-medium text-slate-900 leading-snug flex items-start justify-between gap-1.5">
+        <span>{item.title}</span>
+        {item.url && item.url.startsWith('http') && (
+          <a
+            href={item.url}
+            target="_blank"
+            rel="noreferrer"
+            aria-label="查看新闻来源"
+            className="text-slate-400 hover:text-blue-600 shrink-0 mt-0.5"
+          >
+            <ExternalLink className="w-3 h-3" />
+          </a>
+        )}
+      </div>
+      {item.related_holdings && item.related_holdings.length > 0 && (
+        <div className="flex flex-wrap gap-1">
+          {item.related_holdings.map((h) => (
+            <span
+              key={h}
+              className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] text-slate-600"
+            >
+              {h}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function BriefingDrawer() {
   const {
     briefingOpen,
@@ -74,6 +134,7 @@ export function BriefingDrawer() {
   const [todayData, setTodayData] = useState<TodayBriefingsResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [generatingSlot, setGeneratingSlot] = useState<BriefingSlot | null>(null);
+  const [enRefOpen, setEnRefOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyItems, setHistoryItems] = useState<
     Array<{ trade_date: string; slots: Partial<Record<BriefingSlot, DailyBriefingCard>> }>
@@ -98,7 +159,6 @@ export function BriefingDrawer() {
 
   const activeCard: DailyBriefingCard | null = todayData?.slots?.[briefingSlot] ?? null;
 
-  // 打开某时段卡片时自动标记已读
   useEffect(() => {
     if (!briefingOpen || !activeCard?.briefing_id) return;
     const ch = getNotificationHostEnvironment();
@@ -145,6 +205,19 @@ export function BriefingDrawer() {
   if (!briefingOpen) return null;
 
   const prefSlots = todayData?.preferences?.slots;
+  const grouped = activeCard?.grouped_news;
+  const domPolicy = grouped?.domestic?.policy_macro || [];
+  const domSector = grouped?.domestic?.market_sector || [];
+  const domNotices = grouped?.domestic?.fund_notices || activeCard?.holding_notices || [];
+  const domMacroData = grouped?.domestic?.macro_data || [];
+  const ovsCb = grouped?.overseas?.central_bank || [];
+  const ovsZh = grouped?.overseas?.market_zh || [];
+  const ovsEn = grouped?.overseas?.market_en || [];
+  const ovsMacroData = grouped?.overseas?.macro_data || [];
+
+  const fallbackUnclassified = !grouped ? (activeCard?.matched_news || []) : [];
+  const hasAnyDomestic = domNotices.length > 0 || domPolicy.length > 0 || domSector.length > 0 || domMacroData.length > 0;
+  const hasAnyOverseas = ovsCb.length > 0 || ovsZh.length > 0 || ovsEn.length > 0 || ovsMacroData.length > 0;
 
   return (
     <div
@@ -174,7 +247,9 @@ export function BriefingDrawer() {
                 )}
               </div>
               <p className="text-[11px] text-slate-300 truncate">
-                纯本地量化事实卡 · 无显著催化不编造理由
+                {todayData?.next_slot_time
+                  ? `主动值守中 · 下次推送 ${todayData.next_slot_time}`
+                  : '纯本地量化事实卡 · 境内外分级归类'}
               </p>
             </div>
           </div>
@@ -257,7 +332,7 @@ export function BriefingDrawer() {
           {todayData && !todayData.is_trade_day && (
             <div className="rounded-lg bg-slate-100 border border-slate-200 px-3.5 py-2.5 text-xs text-slate-600 flex items-center gap-2">
               <Clock className="w-4 h-4 text-slate-500 shrink-0" />
-              <span>今日为 A 股非交易日，主动通知自动静默；你仍可手动刷新查看当前外盘/持仓状态或翻阅历史归档。</span>
+              <span>今日为 A 股非交易日，系统定时推送自动静默；你仍可手动刷新查看外盘/持仓或翻阅历史归档。</span>
             </div>
           )}
 
@@ -265,9 +340,9 @@ export function BriefingDrawer() {
             <div className="py-12 text-center text-xs text-slate-500">正在读取当日简报归档...</div>
           ) : !activeCard ? (
             <div className="rounded-xl bg-white border border-slate-200 p-6 text-center space-y-3">
-              <div className="text-sm font-bold text-slate-800">本时段简报尚未生成</div>
+              <div className="text-sm font-bold text-slate-800">本时段简报尚未到达触发窗口</div>
               <p className="text-xs text-slate-500 leading-relaxed">
-                系统将在交易日设定时间点自动按需拉取并推送，你也可以点击上方「立即生成」手动获取此刻的纯本地事实卡片。
+                系统将在交易日设定时间点主动推送，你也可以点击下方按钮立即获取此刻的境内外事实卡片。
               </p>
               <button
                 type="button"
@@ -320,7 +395,6 @@ export function BriefingDrawer() {
                   {activeCard.headline}
                 </h3>
 
-                {/* 区块三结论前置高亮 */}
                 <p className="text-xs text-slate-700 leading-relaxed bg-slate-50 rounded-lg p-2.5 border border-slate-100">
                   {activeCard.rule_summary}
                 </p>
@@ -397,40 +471,22 @@ export function BriefingDrawer() {
                 </section>
               )}
 
-              {/* 全球宏观公布值（预期 vs 实际） */}
-              {activeCard.macro_surprises && activeCard.macro_surprises.length > 0 && (
-                <section className="rounded-xl bg-white border border-slate-200 p-3.5 space-y-2">
-                  <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                    <Globe className="w-3.5 h-3.5 text-blue-600" />
-                    <span>全球高星级宏观数据（预期 vs 公布）</span>
-                  </div>
-                  <div className="divide-y divide-slate-100 text-[11px]">
-                    {activeCard.macro_surprises.slice(0, 4).map((m, i) => (
-                      <div key={`${m.region}_${m.indicator}_${i}`} className="py-1.5 flex items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <span className="font-semibold text-slate-700 mr-1">[{m.region}]</span>
-                          <span className="text-slate-800">{m.indicator}</span>
-                        </div>
-                        <div className="shrink-0 font-mono text-right">
-                          <span className="font-bold text-slate-900">实 {m.actual}</span>
-                          <span className="text-slate-400 ml-1.5">预 {m.forecast}</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              )}
-
-              {/* 区块二：L1 持仓官方公告 + 双轨匹配要闻原条 */}
-              <section className="rounded-xl bg-white border border-slate-200 p-3.5 space-y-2.5">
+              {/* 区块二：境内资讯（官方公告 / 宏观政策 / A股赛道） */}
+              <section
+                className="rounded-xl bg-white border border-slate-200 p-3.5 space-y-2.5"
+                data-testid="briefing-section-domestic"
+              >
                 <div className="text-xs font-bold text-slate-800 flex items-center justify-between">
-                  <span>二、持仓官方公告与双轨要闻原条</span>
-                  <span className="text-[10px] font-normal text-slate-400">国内直连 + 全球情报轨</span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Building2 className="w-3.5 h-3.5 text-amber-600" />
+                    <span>二、境内资讯（官方公告 · 政策 · 赛道）</span>
+                  </span>
+                  <span className="text-[10px] font-normal text-slate-400">中文直读</span>
                 </div>
 
-                {activeCard.holding_notices && activeCard.holding_notices.length > 0 && (
+                {domNotices.length > 0 && (
                   <div className="space-y-1.5">
-                    {activeCard.holding_notices.map((n, idx) => (
+                    {domNotices.map((n, idx) => (
                       <div
                         key={`${n.fund_code}_${idx}`}
                         className="rounded-lg bg-amber-50/80 border border-amber-200 px-3 py-2 text-xs space-y-0.5"
@@ -438,7 +494,7 @@ export function BriefingDrawer() {
                         <div className="flex items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1 font-bold text-amber-900">
                             <Megaphone className="w-3 h-3" />
-                            <span>官方公告 · {n.notice_label}</span>
+                            <span>境内 · 官方公告 · {n.notice_label}</span>
                           </span>
                           <span className="text-[10px] font-mono text-amber-700">{n.date}</span>
                         </div>
@@ -451,55 +507,134 @@ export function BriefingDrawer() {
                   </div>
                 )}
 
-                {activeCard.matched_news.length === 0 ? (
-                  <div className="rounded-lg bg-slate-50 border border-slate-100 px-3 py-2.5 text-xs text-slate-500 flex items-center gap-2">
-                    <ShieldAlert className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    <span>本时段未检出与持仓高度相关的突发要闻（坚守诚实底线，不凑无关新闻）。</span>
+                {domMacroData.length > 0 && (
+                  <div className="rounded-lg bg-slate-50 border border-slate-100 px-2.5 py-1.5 divide-y divide-slate-100 text-[11px]">
+                    {domMacroData.slice(0, 3).map((m, i) => (
+                      <div key={`dom_m_${i}`} className="py-1 flex items-center justify-between gap-2">
+                        <span className="text-slate-800 font-medium truncate">[{m.region}] {m.indicator}</span>
+                        <span className="font-mono shrink-0">
+                          <b className="text-slate-900">实 {m.actual}</b>
+                          <span className="text-slate-400 ml-1.5">预 {m.forecast}</span>
+                        </span>
+                      </div>
+                    ))}
                   </div>
-                ) : (
+                )}
+
+                {domPolicy.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">
+                      境内 · 宏观与政策
+                    </div>
+                    {domPolicy.map((it, idx) => (
+                      <NewsCardRow key={`dp_${idx}`} item={it} />
+                    ))}
+                  </div>
+                )}
+
+                {domSector.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">
+                      境内 · A股与赛道催化
+                    </div>
+                    {domSector.map((it, idx) => (
+                      <NewsCardRow key={`ds_${idx}`} item={it} />
+                    ))}
+                  </div>
+                )}
+
+                {!hasAnyDomestic && fallbackUnclassified.length === 0 && (
+                  <div className="rounded-lg bg-slate-50 border border-slate-100 px-3 py-2 text-xs text-slate-500 flex items-center gap-2">
+                    <ShieldAlert className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span>本时段境内未检出与持仓高度相关的突发催化（不凑无关流水）。</span>
+                  </div>
+                )}
+              </section>
+
+              {/* 区块三：境外资讯（海外央行 / 宏观预期差 / 境外中文要闻 / 境外英文一手参考） */}
+              <section
+                className="rounded-xl bg-white border border-slate-200 p-3.5 space-y-2.5"
+                data-testid="briefing-section-overseas"
+              >
+                <div className="text-xs font-bold text-slate-800 flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Globe className="w-3.5 h-3.5 text-blue-600" />
+                    <span>三、境外资讯（央行 · 宏观 · 市场）</span>
+                  </span>
+                  <span className="text-[10px] font-normal text-slate-400">中英文分离归类</span>
+                </div>
+
+                {ovsMacroData.length > 0 && (
+                  <div className="rounded-lg bg-blue-50/50 border border-blue-100 px-2.5 py-1.5 divide-y divide-blue-100/70 text-[11px]">
+                    <div className="pb-1 text-[10px] font-bold text-blue-800">境外 · 宏观数据预期差（全中文）</div>
+                    {ovsMacroData.slice(0, 4).map((m, i) => (
+                      <div key={`ovs_m_${i}`} className="py-1 flex items-center justify-between gap-2">
+                        <span className="text-slate-800 truncate">
+                          <b className="text-slate-700 mr-1">[{m.region}]</b>
+                          {m.indicator}
+                        </span>
+                        <span className="font-mono shrink-0">
+                          <b className="text-slate-900">实 {m.actual}</b>
+                          <span className="text-slate-400 ml-1.5">预 {m.forecast}</span>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {ovsCb.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-bold text-slate-500">境外 · 海外央行与官方机构</div>
+                    {ovsCb.map((it, idx) => (
+                      <NewsCardRow key={`ocb_${idx}`} item={it} />
+                    ))}
+                  </div>
+                )}
+
+                {ovsZh.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-bold text-slate-500">境外 · 中文市场要闻</div>
+                    {ovsZh.map((it, idx) => (
+                      <NewsCardRow key={`ozh_${idx}`} item={it} />
+                    ))}
+                  </div>
+                )}
+
+                {ovsEn.length > 0 && (
+                  <div className="rounded-lg border border-indigo-100 bg-indigo-50/40 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setEnRefOpen((v) => !v)}
+                      className="w-full px-3 py-2 text-[11px] font-semibold text-indigo-900 flex items-center justify-between cursor-pointer hover:bg-indigo-50/80"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <Languages className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>境外 · 英文一手快讯参考（{ovsEn.length} 条，已附中文导读标牌）</span>
+                      </span>
+                      {enRefOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                    </button>
+                    {enRefOpen && (
+                      <div className="p-2.5 pt-0 space-y-2">
+                        {ovsEn.map((it, idx) => (
+                          <NewsCardRow key={`oen_${idx}`} item={it} />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {!hasAnyOverseas && fallbackUnclassified.length === 0 && (
+                  <div className="rounded-lg bg-slate-50 border border-slate-100 px-3 py-2 text-xs text-slate-500 flex items-center gap-2">
+                    <ShieldAlert className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span>本时段境外未检出显著新增催化。</span>
+                  </div>
+                )}
+
+                {fallbackUnclassified.length > 0 && (
                   <div className="space-y-2">
-                    {activeCard.matched_news.map((item, idx) => {
-                      const b = sourceBadge(item);
-                      return (
-                        <div
-                          key={`${item.title.slice(0, 16)}_${idx}`}
-                          className="rounded-lg border border-slate-150 bg-slate-50/70 p-2.5 space-y-1.5"
-                        >
-                          <div className="flex items-center justify-between gap-2 text-[10px]">
-                            <span className={`px-1.5 py-0.5 rounded border font-semibold ${b.cls}`}>
-                              {b.text}
-                            </span>
-                            <span className="font-mono text-slate-400">{item.time}</span>
-                          </div>
-                          <div className="text-xs font-medium text-slate-900 leading-snug flex items-start justify-between gap-1.5">
-                            <span>{item.title}</span>
-                            {item.url && item.url.startsWith('http') && (
-                              <a
-                                href={item.url}
-                                target="_blank"
-                                rel="noreferrer"
-                                aria-label="查看新闻来源"
-                                className="text-slate-400 hover:text-blue-600 shrink-0 mt-0.5"
-                              >
-                                <ExternalLink className="w-3 h-3" />
-                              </a>
-                            )}
-                          </div>
-                          {item.related_holdings && item.related_holdings.length > 0 && (
-                            <div className="flex flex-wrap gap-1">
-                              {item.related_holdings.map((h) => (
-                                <span
-                                  key={h}
-                                  className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] text-slate-600"
-                                >
-                                  {h}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
+                    {fallbackUnclassified.map((it, idx) => (
+                      <NewsCardRow key={`fb_${idx}`} item={it} />
+                    ))}
                   </div>
                 )}
               </section>

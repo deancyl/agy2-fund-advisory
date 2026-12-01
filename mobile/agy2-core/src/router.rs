@@ -196,7 +196,7 @@ impl Agy2Engine {
         match (m.as_str(), path) {
             ("GET", "/api/v1/health") => Ok(json!({
                 "status": "ok",
-                "version": "2.8.0",
+                "version": "2.8.1",
                 "engine": "rust_full_quant_core",
                 "fund_count": lh.meta.n_funds,
                 "latest_date": lh.meta.end_date,
@@ -898,10 +898,95 @@ impl Agy2Engine {
                     "channel": ch,
                     "item": {
                         "briefing_id": format!("test:android:{ch}"),
-                        "title": "AGY2 主动简报 · 通道测试",
-                        "body": "通知通道工作正常：交易日 08:45 盘前、11:35 午休、14:30 尾盘将按时送达（默认隐藏金额防旁窥）。",
+                        "title": "AGY2 主动简报 · 系统通知测试",
+                        "body": "Android 系统通知通道工作正常：交易日盘前、午休、尾盘将按时在后台实算并送达。",
                         "is_test": true
                     }
+                }))
+            }
+
+            ("POST", "/api/v1/briefings/auto_prepare") => {
+                let book = self.store.load_book();
+                let ledger = self.store.resolve_ledger(&book, body["ledger_id"].as_str());
+                let cal = TradeCalendar::from_dates(&lh.meta.trade_calendar);
+                let prefs = briefing::load_preferences(&self.store.data_dir);
+                let slot = briefing::resolve_current_proactive_slot(&prefs);
+                let mut today = briefing::get_today_overview(&self.store.data_dir, &cal, &ledger.id);
+                let existing = today["slots"][slot].clone();
+                let mut prepared = false;
+                let mut card = existing.clone();
+                let need_gen = existing.is_null() || existing["data_quality"].as_str() == Some("degraded_offline");
+                if prefs["enabled"].as_bool().unwrap_or(true)
+                    && prefs["auto_prepare_on_open"].as_bool().unwrap_or(true)
+                    && need_gen
+                {
+                    let live_q = if slot == "midday" || slot == "pre_close" {
+                        self.quotes_for_ledger(ledger, false)
+                    } else {
+                        HashMap::new()
+                    };
+                    let mut idx_chgs: HashMap<String, f64> = HashMap::new();
+                    if self.allow_network && slot == "midday" {
+                        for (k, v) in live_net::fetch_live_index_quotes() {
+                            if let Some(c) = v["change_pct"].as_f64() {
+                                idx_chgs.insert(k, c);
+                            }
+                        }
+                    }
+                    let cutoff_opt = if slot == "pre_close" {
+                        let (items, tp_sum, _, _, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger, &live_q);
+                        Some(build_cutoff_brief(ledger, &items, &tp_sum, &lh.meta.end_date))
+                    } else {
+                        None
+                    };
+                    let (_, bull, _, bear, valid, _) = self.compute_ten_dim_votes(&lh);
+                    let verdict_lbl = if valid >= 5 && bull > bear + 1 {
+                        "偏多进攻"
+                    } else if valid >= 5 && bear > bull + 1 {
+                        "偏空防御"
+                    } else {
+                        "均衡观察"
+                    };
+                    if let Ok(gen_c) = briefing::generate_slot_briefing(
+                        &self.store.data_dir,
+                        &cal,
+                        slot,
+                        ledger,
+                        verdict_lbl,
+                        None,
+                        &live_q,
+                        &idx_chgs,
+                        cutoff_opt.as_ref(),
+                        self.allow_network,
+                        false,
+                    ) {
+                        card = gen_c;
+                        prepared = true;
+                        today = briefing::get_today_overview(&self.store.data_dir, &cal, &ledger.id);
+                    }
+                }
+                Ok(json!({
+                    "prepared": prepared,
+                    "slot": slot,
+                    "card": card,
+                    "today": today,
+                }))
+            }
+
+            ("GET", "/api/v1/briefings/diagnostics") => {
+                let book = self.store.load_book();
+                let ledger = self.store.resolve_ledger(&book, params.get("ledger_id").map(|s| s.as_str()));
+                let cal = TradeCalendar::from_dates(&lh.meta.trade_calendar);
+                let today = briefing::get_today_overview(&self.store.data_dir, &cal, &ledger.id);
+                Ok(json!({
+                    "ledger_id": ledger.id,
+                    "is_trade_day": today["is_trade_day"],
+                    "recommended_slot": today["recommended_slot"],
+                    "next_slot": today["next_slot"],
+                    "next_slot_time": today["next_slot_time"],
+                    "scheduler_running": true,
+                    "desktop_poller_connected": false,
+                    "web_poller_connected": false,
                 }))
             }
 

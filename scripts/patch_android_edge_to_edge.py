@@ -4,20 +4,22 @@ Patch Tauri 2 generated Android project (`mobile/src-tauri/gen/android/`) so:
 1. Security hardening in AndroidManifest.xml:
    - `android:allowBackup="false"` (prevents ADB / cloud extraction of private ledgers)
    - `android:usesCleartextTraffic="false"` (blocks plaintext HTTP MITM)
-   - Permissions: INTERNET, USE_BIOMETRIC, POST_NOTIFICATIONS, RECEIVE_BOOT_COMPLETED
-   - Registers non-exported `CutoffReminderReceiver` (3-slot A-share calendar-aware alarms)
+   - Permissions: INTERNET, USE_BIOMETRIC, POST_NOTIFICATIONS, RECEIVE_BOOT_COMPLETED, SCHEDULE_EXACT_ALARM
+   - Registers non-exported `CutoffReminderReceiver` (3-slot A-share calendar-aware exact alarms)
      & `BootReceiver` (restores enabled alarms after device reboot)
-2. Native edge-to-edge system bar insets (#0A1628 navy status bar + crisp white nav bar)
-3. Native Android platform bridge (`window.AGY2Native`):
+2. Headless JNI + WorkManager real system notification pipeline (v2.8.1):
+   - Injects `androidx.work:work-runtime-ktx:2.9.1` into `app/build.gradle.kts`
+   - Generates `BriefingBridge.kt` loading `agy2_mobile_lib` for headless Rust briefing computation
+   - Generates `BriefingWorker.kt` posting `IMPORTANCE_HIGH` `BigTextStyle` Android system notifications
+     with real calculated briefing content (falling back gracefully if offline)
+3. Native edge-to-edge system bar insets (#0A1628 navy status bar + crisp white nav bar)
+4. Native Android platform bridge (`window.AGY2Native`) + `agy2-native-ready` event dispatch:
    - `FLAG_SECURE` privacy shield (**default OFF**, persisted in SharedPreferences)
    - Device screen-lock / biometric unlock on resume (**default OFF**, opt-in)
-   - Native system share sheet (`Intent.ACTION_SEND`)
-   - Native SAF file export (`Intent.ACTION_CREATE_DOCUMENT`)
-   - 3-slot A-share calendar-aware briefing alarms (`pre_market` / `midday` / `pre_close`, **default OFF**)
-     + backward-compatible `getCutoffReminder`/`setCutoffReminder`
-     + notification tap `briefing_slot` forwarding into WebView (`consumePendingBriefingSlot`)
-   - Native haptic feedback (`HapticFeedbackConstants`)
-   - Native back-gesture handling (`OnBackPressedCallback` + double-tap exit Toast)
+   - Real Android system notification diagnostics, permission request, system settings shortcuts,
+     immediate native test/alert notification (`sendNativeSystemNotification`), and 3-slot calendar alarms
+   - Native system share sheet (`Intent.ACTION_SEND`) & SAF file export (`Intent.ACTION_CREATE_DOCUMENT`)
+   - Native haptic feedback & back-gesture handling
 """
 
 from __future__ import annotations
@@ -26,16 +28,158 @@ import re
 import sys
 from pathlib import Path
 
-CUTOFF_RECEIVER_KT = """package com.agy2.fundadvisory
+BRIEFING_BRIDGE_KT = """package com.agy2.fundadvisory
+
+object BriefingBridge {
+  @Volatile
+  private var loaded: Boolean = false
+
+  private fun ensureLoaded() {
+    if (!loaded) {
+      synchronized(this) {
+        if (!loaded) {
+          System.loadLibrary("agy2_mobile_lib")
+          loaded = true
+        }
+      }
+    }
+  }
+
+  fun computeBriefingSafe(dataDir: String, slot: String): String {
+    ensureLoaded()
+    return computeBriefingJson(dataDir, slot)
+  }
+
+  @JvmStatic
+  external fun computeBriefingJson(dataDir: String, slot: String): String
+}
+"""
+
+BRIEFING_WORKER_KT = """package com.agy2.fundadvisory
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.work.Worker
+import androidx.work.WorkerParameters
+import org.json.JSONObject
+
+class BriefingWorker(
+  appContext: Context,
+  params: WorkerParameters
+) : Worker(appContext, params) {
+
+  override fun doWork(): Result {
+    val slot = inputData.getString(CutoffReminderReceiver.EXTRA_BRIEFING_SLOT)
+      ?.takeIf { it.isNotBlank() } ?: "pre_close"
+
+    var title = defaultTitle(slot)
+    var body = defaultFallbackBody(slot)
+    try {
+      val raw = BriefingBridge.computeBriefingSafe(applicationContext.filesDir.absolutePath, slot)
+      val obj = JSONObject(raw)
+      if (obj.optBoolean("ok", false)) {
+        val t = obj.optString("title", "").trim()
+        val b = obj.optString("body", "").trim()
+        if (t.isNotEmpty()) title = t
+        if (b.isNotEmpty()) body = b
+      }
+    } catch (_: Throwable) {
+      // 网络受限或内核异常时优雅回退为清晰提醒，确保不遗漏关键时间点
+    }
+
+    postSystemNotification(applicationContext, slot, title, body)
+    return Result.success()
+  }
+
+  companion object {
+    const val CHANNEL_ID = "agy2_daily_briefing_v2"
+
+    fun notifIdForSlot(slot: String): Int = when (slot) {
+      "pre_market" -> 1401
+      "midday" -> 1402
+      "test" -> 1499
+      else -> 1403
+    }
+
+    fun defaultTitle(slot: String): String = when (slot) {
+      "pre_market" -> "AGY2 盘前简报 · 隔夜境内外要闻"
+      "midday" -> "AGY2 午休复盘 · 半日走势与预期核对"
+      else -> "AGY2 尾盘定调 · 15:00 前必达操作建议"
+    }
+
+    fun defaultFallbackBody(slot: String): String = when (slot) {
+      "pre_market" -> "盘前时段已到，点开 AGY2 查看昨夜外盘与持仓相关要闻摘要。"
+      "midday" -> "午休复盘窗口已到，点开 AGY2 核对上午涨跌归因与盘前预期偏差。"
+      else -> "距离 15:00 申赎截止不足 30 分钟，点开 AGY2 确认今日操作建议或按兵不动。"
+    }
+
+    fun ensureChannel(context: Context) {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val ch = NotificationChannel(
+          CHANNEL_ID,
+          "AGY2 交易日三时段主动简报",
+          NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+          description = "A股交易日盘前、午休与 14:30 尾盘操作定调（法定休市日自动静默，默认金额脱敏）"
+          enableVibration(true)
+          lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+        }
+        nm.createNotificationChannel(ch)
+      }
+    }
+
+    fun postSystemNotification(context: Context, slot: String, title: String, body: String): Boolean {
+      return try {
+        ensureChannel(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val notifId = notifIdForSlot(slot)
+        val targetSlot = if (slot == "test") "pre_close" else slot
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+          flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+          putExtra(CutoffReminderReceiver.EXTRA_BRIEFING_SLOT, targetSlot)
+        }
+        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+        val openPi = PendingIntent.getActivity(context, notifId, openIntent, piFlags)
+
+        val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+          .setSmallIcon(android.R.drawable.ic_dialog_info)
+          .setContentTitle(title)
+          .setContentText(body)
+          .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+          .setPriority(NotificationCompat.PRIORITY_HIGH)
+          .setCategory(NotificationCompat.CATEGORY_REMINDER)
+          .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+          .setDefaults(NotificationCompat.DEFAULT_ALL)
+          .setAutoCancel(true)
+          .setContentIntent(openPi)
+          .build()
+        nm.notify(notifId, notif)
+        true
+      } catch (_: Throwable) {
+        false
+      }
+    }
+  }
+}
+"""
+
+CUTOFF_RECEIVER_KT = """package com.agy2.fundadvisory
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import androidx.work.Data
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
@@ -50,57 +194,29 @@ class CutoffReminderReceiver : BroadcastReceiver() {
 
     val cal = Calendar.getInstance()
     if (isChineseTradingDay(context, cal)) {
-      val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        val ch = NotificationChannel(
-          CHANNEL_ID,
-          "AGY2 交易日三时段简报提醒",
-          NotificationManager.IMPORTANCE_DEFAULT
-        ).apply {
-          description = "A股交易日盘前、午休与尾盘操作定调提醒（法定休市日自动静默）"
-        }
-        nm.createNotificationChannel(ch)
-      }
-
-      val (notifId, title, body) = when (slot) {
-        "pre_market" -> Triple(
-          1401,
-          "AGY2 盘前简报 · 隔夜影响已就绪",
-          "点击打开查看昨夜外盘/宏观与持仓相关要闻摘要（已默认脱敏保护隐私）。"
+      try {
+        val data = Data.Builder()
+          .putString(EXTRA_BRIEFING_SLOT, slot)
+          .build()
+        val req = OneTimeWorkRequestBuilder<BriefingWorker>()
+          .setInputData(data)
+          .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+          "agy2_briefing_$slot",
+          ExistingWorkPolicy.REPLACE,
+          req
         )
-        "midday" -> Triple(
-          1402,
-          "AGY2 午休复盘 · 半日走势与预期核对",
-          "点击打开查看上午持仓估算、涨跌归因以及与盘前预期的偏差核对。"
-        )
-        else -> Triple(
-          1403,
-          "AGY2 尾盘定调 · 15:00 前操作建议",
-          "距基金申赎截止不足 30 分钟，点击打开核对今日必达操作建议或按兵不动确认。"
+      } catch (_: Throwable) {
+        BriefingWorker.postSystemNotification(
+          context,
+          slot,
+          BriefingWorker.defaultTitle(slot),
+          BriefingWorker.defaultFallbackBody(slot)
         )
       }
-
-      val openIntent = Intent(context, MainActivity::class.java).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-        putExtra(EXTRA_BRIEFING_SLOT, slot)
-      }
-      val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
-      val openPi = PendingIntent.getActivity(context, notifId, openIntent, piFlags)
-
-      val notif = NotificationCompat.Builder(context, CHANNEL_ID)
-        .setSmallIcon(android.R.drawable.ic_dialog_info)
-        .setContentTitle(title)
-        .setContentText(body)
-        .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-        .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-        .setAutoCancel(true)
-        .setContentIntent(openPi)
-        .build()
-      nm.notify(notifId, notif)
     }
 
-    // Re-schedule next trading-day alarm cleanly for this slot
+    // Re-schedule next trading-day exact alarm cleanly for this slot
     MainActivity.scheduleSlotAlarm(context, slot)
   }
 
@@ -109,7 +225,7 @@ class CutoffReminderReceiver : BroadcastReceiver() {
     const val KEY_CUTOFF_REMINDER = "cutoff_reminder_enabled"
     const val KEY_BRIEFING_SCHEDULE = "briefing_schedule_json"
     const val EXTRA_BRIEFING_SLOT = "briefing_slot"
-    const val CHANNEL_ID = "agy2_daily_briefing"
+    const val CHANNEL_ID = BriefingWorker.CHANNEL_ID
 
     fun isChineseTradingDay(context: Context, cal: Calendar): Boolean {
       val dow = cal.get(Calendar.DAY_OF_WEEK)
@@ -178,6 +294,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
@@ -187,6 +305,7 @@ import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -240,20 +359,19 @@ class MainActivity : TauriActivity() {
     val schedJson = pendingScheduleAfterPerm
     pendingScheduleAfterPerm = null
     if (granted) {
-      if (!schedJson.isNullOrBlank()) {
-        prefs().edit()
-          .putString(CutoffReminderReceiver.KEY_BRIEFING_SCHEDULE, schedJson)
-          .putBoolean(CutoffReminderReceiver.KEY_CUTOFF_REMINDER, true)
-          .apply()
-      } else {
-        prefs().edit().putBoolean(CutoffReminderReceiver.KEY_CUTOFF_REMINDER, true).apply()
-      }
+      val finalSched = if (!schedJson.isNullOrBlank()) schedJson else defaultScheduleJson(true)
+      prefs().edit()
+        .putString(CutoffReminderReceiver.KEY_BRIEFING_SCHEDULE, finalSched)
+        .putBoolean(CutoffReminderReceiver.KEY_CUTOFF_REMINDER, true)
+        .apply()
+      BriefingWorker.ensureChannel(this)
       rescheduleAllBriefingAlarms(this)
-      Toast.makeText(this, "已开启交易日三时段简报提醒（休市日自动静默）", Toast.LENGTH_SHORT).show()
+      Toast.makeText(this, "已授予系统通知权限并排程三时段主动简报", Toast.LENGTH_SHORT).show()
     } else {
       prefs().edit().putBoolean(CutoffReminderReceiver.KEY_CUTOFF_REMINDER, false).apply()
-      Toast.makeText(this, "未授予通知权限，无法推送定时简报提醒", Toast.LENGTH_SHORT).show()
+      Toast.makeText(this, "未授予通知权限，可在系统设置中开启", Toast.LENGTH_SHORT).show()
     }
+    notifyWebViewNativeReady()
   }
 
   private fun prefs(): SharedPreferences =
@@ -279,6 +397,17 @@ class MainActivity : TauriActivity() {
     return null
   }
 
+  private fun notifyWebViewNativeReady() {
+    val root = findViewById<View>(android.R.id.content) ?: return
+    val wv = findFirstWebView(root) ?: return
+    wv.post {
+      wv.evaluateJavascript(
+        "(function(){ window.dispatchEvent(new CustomEvent('agy2-native-ready')); })();",
+        null
+      )
+    }
+  }
+
   private fun dispatchPendingSlotToWebView(root: View) {
     val slot = pendingBriefingSlot ?: return
     val wv = findFirstWebView(root) ?: return
@@ -290,17 +419,21 @@ class MainActivity : TauriActivity() {
   }
 
   private fun attachNativeBridgeWithRetry(root: View, attempt: Int = 0) {
-    if (bridgeAttached || attempt > 20) {
-      if (bridgeAttached) dispatchPendingSlotToWebView(root)
+    if (bridgeAttached || attempt > 25) {
+      if (bridgeAttached) {
+        notifyWebViewNativeReady()
+        dispatchPendingSlotToWebView(root)
+      }
       return
     }
     val wv = findFirstWebView(root)
     if (wv != null) {
       wv.addJavascriptInterface(Agy2NativeBridge(), "AGY2Native")
       bridgeAttached = true
+      notifyWebViewNativeReady()
       dispatchPendingSlotToWebView(root)
     } else {
-      root.postDelayed({ attachNativeBridgeWithRetry(root, attempt + 1) }, 150L)
+      root.postDelayed({ attachNativeBridgeWithRetry(root, attempt + 1) }, 120L)
     }
   }
 
@@ -339,9 +472,15 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  private fun hasPostNotifPermission(): Boolean {
+    if (Build.VERSION.SDK_INT < 33) return true
+    return ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     captureBriefingSlotFromIntent(intent)
+    BriefingWorker.ensureChannel(this)
 
     // FLAG_SECURE privacy shield strictly defaults to OFF (false) unless user enables it
     applyPrivacyShield(prefs().getBoolean(KEY_PRIVACY_SHIELD, false))
@@ -454,12 +593,9 @@ class MainActivity : TauriActivity() {
         cancelAllBriefingAlarms(this@MainActivity)
         return false
       }
-      if (Build.VERSION.SDK_INT >= 33) {
-        val perm = ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS)
-        if (perm != PackageManager.PERMISSION_GRANTED) {
-          runOnUiThread { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
-          return false
-        }
+      if (!hasPostNotifPermission()) {
+        runOnUiThread { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        return false
       }
       prefs().edit().putBoolean(CutoffReminderReceiver.KEY_CUTOFF_REMINDER, true).apply()
       rescheduleAllBriefingAlarms(this@MainActivity)
@@ -476,24 +612,109 @@ class MainActivity : TauriActivity() {
     fun setBriefingScheduleJson(jsonStr: String): Boolean {
       val parsed = try { JSONObject(jsonStr) } catch (_: Exception) { return false }
       val masterEnabled = parsed.optBoolean("enabled", false)
-      if (masterEnabled && Build.VERSION.SDK_INT >= 33) {
-        val perm = ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS)
-        if (perm != PackageManager.PERMISSION_GRANTED) {
-          pendingScheduleAfterPerm = jsonStr
-          runOnUiThread { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
-          return false
-        }
+      if (masterEnabled && !hasPostNotifPermission()) {
+        pendingScheduleAfterPerm = jsonStr
+        runOnUiThread { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        return false
       }
       prefs().edit()
         .putString(CutoffReminderReceiver.KEY_BRIEFING_SCHEDULE, jsonStr)
         .putBoolean(CutoffReminderReceiver.KEY_CUTOFF_REMINDER, masterEnabled)
         .apply()
       if (masterEnabled) {
+        BriefingWorker.ensureChannel(this@MainActivity)
         rescheduleAllBriefingAlarms(this@MainActivity)
       } else {
         cancelAllBriefingAlarms(this@MainActivity)
       }
       return masterEnabled
+    }
+
+    @JavascriptInterface
+    fun getNotificationReadinessJson(): String {
+      val notifEnabled = NotificationManagerCompat.from(this@MainActivity).areNotificationsEnabled()
+      val postPerm = hasPostNotifPermission()
+      val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+      val exactOk = if (Build.VERSION.SDK_INT >= 31) {
+        try { am?.canScheduleExactAlarms() ?: false } catch (_: Throwable) { false }
+      } else true
+      val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+      val batteryOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        try { pm?.isIgnoringBatteryOptimizations(packageName) ?: false } catch (_: Throwable) { false }
+      } else true
+      val schedActive = prefs().getBoolean(CutoffReminderReceiver.KEY_CUTOFF_REMINDER, false)
+      return JSONObject().apply {
+        put("notifications_enabled", notifEnabled)
+        put("post_permission_granted", postPerm)
+        put("can_schedule_exact_alarms", exactOk)
+        put("ignoring_battery_optimizations", batteryOk)
+        put("scheduled_active", schedActive)
+        put("sdk_int", Build.VERSION.SDK_INT)
+      }.toString()
+    }
+
+    @JavascriptInterface
+    fun requestNotificationPermission(): Boolean {
+      if (Build.VERSION.SDK_INT >= 33 && !hasPostNotifPermission()) {
+        runOnUiThread { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        return false
+      }
+      if (!NotificationManagerCompat.from(this@MainActivity).areNotificationsEnabled()) {
+        openNotificationSettings("notification")
+        return false
+      }
+      prefs().edit().putBoolean(CutoffReminderReceiver.KEY_CUTOFF_REMINDER, true).apply()
+      rescheduleAllBriefingAlarms(this@MainActivity)
+      return true
+    }
+
+    @JavascriptInterface
+    fun openNotificationSettings(kind: String): Boolean {
+      runOnUiThread {
+        try {
+          val intent = when (kind) {
+            "exact_alarm" -> if (Build.VERSION.SDK_INT >= 31) {
+              Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                data = Uri.parse("package:$packageName")
+              }
+            } else {
+              Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            }
+            "battery" -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            else -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+              Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            } else {
+              Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:$packageName")
+              }
+            }
+          }
+          startActivity(intent)
+        } catch (_: Throwable) {
+          Toast.makeText(this@MainActivity, "请在系统设置 → 应用管理 → AGY2 中手动开启权限", Toast.LENGTH_LONG).show()
+        }
+      }
+      return true
+    }
+
+    @JavascriptInterface
+    fun sendNativeSystemNotification(title: String, body: String, slot: String): Boolean {
+      if (!hasPostNotifPermission()) {
+        runOnUiThread { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        return false
+      }
+      if (!NotificationManagerCompat.from(this@MainActivity).areNotificationsEnabled()) {
+        runOnUiThread {
+          Toast.makeText(this@MainActivity, "系统通知开关已关闭，请先在设置中允许 AGY2 通知", Toast.LENGTH_LONG).show()
+        }
+        return false
+      }
+      return BriefingWorker.postSystemNotification(
+        this@MainActivity,
+        slot.ifBlank { "test" },
+        title.ifBlank { "AGY2 智投系统通知" },
+        body.ifBlank { "Android 系统通知通道工作正常。" }
+      )
     }
 
     @JavascriptInterface
@@ -631,7 +852,14 @@ class MainActivity : TauriActivity() {
           guard++
         }
       }
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+      val canExact = Build.VERSION.SDK_INT < 31 || try { am.canScheduleExactAlarms() } catch (_: Throwable) { false }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && canExact) {
+        try {
+          am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+        } catch (_: SecurityException) {
+          am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+        }
+      } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
         am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
       } else {
         am.set(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
@@ -665,6 +893,20 @@ def _ensure_manifest_attr(app_open_tag: str, attr: str, value: str) -> str:
     return app_open_tag.rstrip(">") + f' {attr}="{value}">'
 
 
+def _patch_app_gradle(gradle_path: Path) -> None:
+    if not gradle_path.is_file():
+        return
+    txt = gradle_path.read_text(encoding="utf-8")
+    dep = '    implementation("androidx.work:work-runtime-ktx:2.9.1")'
+    if "work-runtime-ktx" not in txt:
+        m = re.search(r"dependencies\s*\{", txt)
+        if m:
+            idx = m.end()
+            txt = txt[:idx] + "\n" + dep + txt[idx:]
+            gradle_path.write_text(txt, encoding="utf-8")
+            print(f"[OK] Added androidx.work:work-runtime-ktx to {gradle_path}")
+
+
 def patch_android_project(android_gen_dir: Path) -> None:
     if not android_gen_dir.is_dir():
         raise FileNotFoundError(f"Generated Android project not found: {android_gen_dir}")
@@ -676,9 +918,13 @@ def patch_android_project(android_gen_dir: Path) -> None:
 
     for kt_path in matches:
         kt_path.write_text(MAIN_ACTIVITY_KT, encoding="utf-8")
+        (kt_path.parent / "BriefingBridge.kt").write_text(BRIEFING_BRIDGE_KT, encoding="utf-8")
+        (kt_path.parent / "BriefingWorker.kt").write_text(BRIEFING_WORKER_KT, encoding="utf-8")
         (kt_path.parent / "CutoffReminderReceiver.kt").write_text(CUTOFF_RECEIVER_KT, encoding="utf-8")
         (kt_path.parent / "BootReceiver.kt").write_text(BOOT_RECEIVER_KT, encoding="utf-8")
-        print(f"[OK] Patched MainActivity.kt, CutoffReminderReceiver.kt & BootReceiver.kt in {kt_path.parent}")
+        print(f"[OK] Patched MainActivity, BriefingBridge, BriefingWorker, CutoffReminderReceiver & BootReceiver in {kt_path.parent}")
+
+    _patch_app_gradle(android_gen_dir / "app" / "build.gradle.kts")
 
     manifest_path = android_gen_dir / "app" / "src" / "main" / "AndroidManifest.xml"
     if manifest_path.is_file():
@@ -688,6 +934,7 @@ def patch_android_project(android_gen_dir: Path) -> None:
             "android.permission.USE_BIOMETRIC",
             "android.permission.POST_NOTIFICATIONS",
             "android.permission.RECEIVE_BOOT_COMPLETED",
+            "android.permission.SCHEDULE_EXACT_ALARM",
         ]
         for perm in perms:
             if perm not in manifest:
@@ -723,7 +970,7 @@ def patch_android_project(android_gen_dir: Path) -> None:
             manifest = manifest.replace("</application>", boot_xml, 1)
 
         manifest_path.write_text(manifest, encoding="utf-8")
-        print("[OK] Hardened AndroidManifest.xml (allowBackup=false, usesCleartextTraffic=false, permissions & 3-slot receivers)")
+        print("[OK] Hardened AndroidManifest.xml (allowBackup=false, usesCleartextTraffic=false, WorkManager & exact alarm permissions)")
 
 
 def main() -> int:

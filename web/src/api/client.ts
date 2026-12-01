@@ -990,6 +990,7 @@ export interface BriefingHoldingNotice {
 
 export interface BriefingMacroSurprise {
   region: string;
+  region_group?: 'domestic' | 'overseas';
   indicator: string;
   importance?: number;
   actual: string;
@@ -1004,12 +1005,35 @@ export interface BriefingNewsItem {
   datetime?: string;
   source: string;
   source_tier: string;
+  region_group?: 'domestic' | 'overseas';
+  sub_category?: string;
+  sub_category_label?: string;
+  lang?: 'zh' | 'en';
   cross_verified: boolean;
   tags: string[];
   matched_sectors: string[];
   related_holdings: string[];
   relevance_score: number;
   url?: string;
+}
+
+export interface BriefingGroupedNews {
+  domestic: {
+    label: string;
+    fund_notices: BriefingHoldingNotice[];
+    policy_macro: BriefingNewsItem[];
+    market_sector: BriefingNewsItem[];
+    macro_data: BriefingMacroSurprise[];
+    count: number;
+  };
+  overseas: {
+    label: string;
+    central_bank: BriefingNewsItem[];
+    market_zh: BriefingNewsItem[];
+    market_en: BriefingNewsItem[];
+    macro_data: BriefingMacroSurprise[];
+    count: number;
+  };
 }
 
 export interface DailyBriefingCard {
@@ -1036,11 +1060,14 @@ export interface DailyBriefingCard {
   holding_notices: BriefingHoldingNotice[];
   macro_surprises: BriefingMacroSurprise[];
   matched_news: BriefingNewsItem[];
+  grouped_news?: BriefingGroupedNews;
   catalysts_found: boolean;
   rule_summary: string;
   priority_actions: CutoffPriorityAction[];
   stale_reasons: string[];
 }
+
+export type EnglishSourceMode = 'summary_fold' | 'inline' | 'zh_only';
 
 export interface BriefingPreferences {
   enabled: boolean;
@@ -1048,6 +1075,8 @@ export interface BriefingPreferences {
   empty_ledger_market_fallback: boolean;
   enable_global_intel_pack: boolean;
   browser_notification_enabled: boolean;
+  english_source_mode?: EnglishSourceMode;
+  auto_prepare_on_open?: boolean;
   slots: {
     pre_market: { enabled: boolean; time: string };
     midday: { enabled: boolean; time: string };
@@ -1059,8 +1088,11 @@ export interface TodayBriefingsResponse {
   trade_date: string;
   is_trade_day: boolean;
   ledger_id: string;
+  recommended_slot?: BriefingSlot;
   next_slot: BriefingSlot | null;
+  next_slot_time?: string | null;
   unread_count: number;
+  latest_unread_card?: DailyBriefingCard | null;
   slots: {
     pre_market: DailyBriefingCard | null;
     midday: DailyBriefingCard | null;
@@ -1071,6 +1103,21 @@ export interface TodayBriefingsResponse {
     slots: Partial<Record<BriefingSlot, DailyBriefingCard>>;
   } | null;
   preferences: BriefingPreferences;
+}
+
+export interface BriefingDiagnosticsResponse {
+  ledger_id: string;
+  is_trade_day: boolean;
+  recommended_slot?: BriefingSlot;
+  next_slot?: BriefingSlot | null;
+  next_slot_time?: string | null;
+  scheduler_running: boolean;
+  last_tick_at?: string | null;
+  last_triggered_slot?: string | null;
+  desktop_poller_connected: boolean;
+  desktop_poller_last_seen_sec?: number | null;
+  web_poller_connected: boolean;
+  web_poller_last_seen_sec?: number | null;
 }
 
 export interface BriefingPendingItem {
@@ -1707,4 +1754,18 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ channel }),
     }),
+  autoPrepareBriefing: (ledgerId?: string) =>
+    requestJson<{
+      prepared: boolean;
+      slot: BriefingSlot;
+      card: DailyBriefingCard | null;
+      today: TodayBriefingsResponse;
+    }>('/api/v1/briefings/auto_prepare', {
+      method: 'POST',
+      body: JSON.stringify({ ledger_id: ledgerId }),
+    }),
+  getBriefingDiagnostics: (ledgerId?: string) =>
+    requestJson<BriefingDiagnosticsResponse>(
+      `/api/v1/briefings/diagnostics${ledgerId ? `?ledger_id=${encodeURIComponent(ledgerId)}` : ''}`
+    ),
 };
