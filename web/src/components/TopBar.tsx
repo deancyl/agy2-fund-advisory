@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { RefreshCw, Database, Search, Activity, FlaskConical, PieChart, ClipboardCheck, HeartHandshake, MoreHorizontal } from 'lucide-react';
+import { RefreshCw, Database, Search, Activity, FlaskConical, PieChart, ClipboardCheck, HeartHandshake, MoreHorizontal, Bell } from 'lucide-react';
 import { useWorkbench, type MainTab } from '../context/WorkbenchContext';
 import {
   isHumanisticCareEnabled,
@@ -30,6 +30,8 @@ export function TopBar() {
     syncLakehouseDaily,
     openDataCenter,
     setCommandOpen,
+    briefingUnreadCount,
+    openBriefingDrawer,
     pushToast,
   } = useWorkbench();
 
@@ -150,6 +152,24 @@ export function TopBar() {
 
             <button
               type="button"
+              onClick={() => openBriefingDrawer()}
+              data-testid="btn-open-briefings"
+              title="今日三时段投顾简报（盘前 / 午休 / 14:30 尾盘）"
+              aria-label="打开今日三时段简报"
+              className="hidden md:flex relative h-8 px-2.5 rounded-md items-center gap-1.5 bg-white/10 border border-white/15 text-slate-200 hover:bg-white/20 transition-colors cursor-pointer shrink-0 text-xs"
+            >
+              <Bell className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="text-[11px] text-slate-200">简报</span>
+              {briefingUnreadCount > 0 && (
+                <span
+                  data-testid="briefing-unread-dot"
+                  className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-amber-400"
+                />
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={toggleCare}
               data-testid="btn-toggle-humanistic-care"
               title={careEnabled ? '人文陪伴语录已开启（点击切换静默模式）' : '人文陪伴语录已关闭（点击开启）'}
@@ -183,15 +203,35 @@ export function TopBar() {
                 data-testid="btn-mobile-more-menu"
                 aria-label="更多功能菜单"
                 aria-expanded={mobileMenuOpen}
-                className="h-8 w-8 rounded-md flex items-center justify-center bg-white/10 border border-white/15 text-slate-100 hover:bg-white/20 transition-colors cursor-pointer"
+                className="relative h-8 w-8 rounded-md flex items-center justify-center bg-white/10 border border-white/15 text-slate-100 hover:bg-white/20 transition-colors cursor-pointer"
               >
                 <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+                {briefingUnreadCount > 0 && (
+                  <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-amber-400" />
+                )}
               </button>
               {mobileMenuOpen && (
                 <div
                   data-testid="mobile-more-dropdown"
                   className="absolute right-0 mt-1.5 w-48 rounded-lg bg-white text-slate-800 shadow-xl border border-slate-200 py-1 z-50 text-xs"
                 >
+                  <button
+                    type="button"
+                    data-testid="btn-mobile-open-briefings"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      openBriefingDrawer();
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-center justify-between font-semibold text-slate-900 border-b border-slate-100 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Bell className="w-3.5 h-3.5 text-blue-600" aria-hidden="true" />
+                      <span>今日三时段简报</span>
+                    </span>
+                    {briefingUnreadCount > 0 && (
+                      <span className="w-2 h-2 rounded-full bg-amber-500" />
+                    )}
+                  </button>
                   <button
                     type="button"
                     onClick={() => {

@@ -1,6 +1,6 @@
 [package]
 name = "agy2-mobile"
-version = "2.7.3"
+version = "2.8.0"
 description = "AGY2 智投工作台 · Android 纯本地量化投研与止盈调仓客户端"
 authors = ["AGY2-FundAdvisory Contributors"]
 edition = "2021"

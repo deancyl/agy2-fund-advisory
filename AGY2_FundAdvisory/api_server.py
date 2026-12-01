@@ -222,14 +222,144 @@ def _warmup_engine_background() -> None:
         pass
 
 
+_BRIEFING_SCHEDULER: Optional[Any] = None
+_BRIEFING_SCHEDULER_LOCK = threading.Lock()
+
+
+def _resolve_active_ledger_id_safe() -> str:
+    try:
+        mlm = MultiLedgerManager.get_instance()
+        return str(mlm.get_active_ledger_id() or "main_live")
+    except Exception:
+        return "main_live"
+
+
+def _generate_live_slot_briefing(
+    slot: str,
+    ledger_id: Optional[str] = None,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
+    from briefing_engine import generate_slot_briefing, load_daily_archive, _now_cst
+    from data_loader import fetch_market_turnover_and_sentiment
+    from market_lakehouse import load_elite_lakehouse
+    from phase2_workflow_engine import build_cutoff_quick_brief, evaluate_holding_take_profit_radar
+
+    _, lid, pm, snap = _get_active_context(ledger_id)
+    today_s = _now_cst().strftime("%Y-%m-%d")
+    if not force_refresh:
+        arch = load_daily_archive(today_s)
+        existing = (((arch.get("ledgers") or {}).get(lid) or {}).get("slots") or {}).get(slot)
+        if isinstance(existing, dict) and existing.get("data_quality") != "degraded_offline":
+            return existing
+
+    holdings = getattr(pm, "holdings", {}) or {}
+    verdict = _arbitrate_market_verdict(snap)
+
+    index_quotes: Dict[str, Any] = {}
+    turnover_info: Optional[Dict[str, Any]] = None
+    holding_quotes: Optional[Dict[str, Any]] = None
+    cutoff_brief: Optional[Dict[str, Any]] = None
+
+    if slot in ("midday", "pre_close"):
+        codes = [str(c).strip().zfill(6) for c in holdings.keys()]
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            f_q = pool.submit(prefetch_batch_fund_quotes, codes) if codes else None
+            f_idx = {
+                sym: pool.submit(fetch_realtime_index_quote, sym, True)
+                for sym in ("sh000300", "sh000688", "sh000922")
+            }
+            f_turn = pool.submit(fetch_market_turnover_and_sentiment) if slot == "midday" else None
+            if f_q is not None:
+                try:
+                    holding_quotes = f_q.result() or {}
+                except Exception:
+                    holding_quotes = {}
+            for sym, fut in f_idx.items():
+                try:
+                    index_quotes[sym] = fut.result() or {}
+                except Exception:
+                    index_quotes[sym] = {}
+            if f_turn is not None:
+                try:
+                    turnover_info = f_turn.result()
+                except Exception:
+                    turnover_info = None
+
+    if slot == "pre_close":
+        nav_df_tp, _, _ = load_elite_lakehouse()
+        tp_map = evaluate_holding_take_profit_radar(holdings, nav_matrix=nav_df_tp, ledger_id=lid)
+        h_rows = [
+            {
+                "fund_code": str(code).strip().zfill(6),
+                "fund_name": str(getattr(h, "fund_name", code)),
+                "take_profit": tp_map.get(str(code).strip().zfill(6), {}),
+            }
+            for code, h in holdings.items()
+        ]
+        reb_summary: Optional[Dict[str, Any]] = None
+        try:
+            if holdings:
+                reb_summary = api_v1_rebalance(ledger_id=lid)
+        except Exception:
+            reb_summary = None
+        cutoff_brief = build_cutoff_quick_brief(
+            holdings_rows=h_rows,
+            rebalance_summary=reb_summary,
+            market_verdict=verdict,
+        )
+
+    card = generate_slot_briefing(
+        slot=slot,
+        ledger_id=lid,
+        holdings=holdings,
+        market_verdict=verdict,
+        index_quotes=index_quotes,
+        turnover_info=turnover_info,
+        holding_quotes=holding_quotes,
+        cutoff_brief=cutoff_brief,
+    )
+    sched = _get_briefing_scheduler(auto_start=False)
+    if sched is not None:
+        sched.notify_new_briefing()
+    return card
+
+
+def _get_briefing_scheduler(auto_start: bool = False):
+    global _BRIEFING_SCHEDULER
+    with _BRIEFING_SCHEDULER_LOCK:
+        if _BRIEFING_SCHEDULER is None:
+            from briefing_scheduler import BriefingScheduler
+            _BRIEFING_SCHEDULER = BriefingScheduler(
+                generator_fn=lambda slot: _generate_live_slot_briefing(slot, ledger_id=None, force_refresh=True),
+                active_ledger_fn=_resolve_active_ledger_id_safe,
+            )
+        if auto_start:
+            _BRIEFING_SCHEDULER.start()
+        return _BRIEFING_SCHEDULER
+
+
 @asynccontextmanager
 async def _lifespan(app_inst: FastAPI):
     try:
         runtime_paths.bootstrap_public_seeds()
     except Exception as exc:
         logger.warning("启动种子自举异常（已跳过）: %s", exc)
-    threading.Thread(target=_warmup_engine_background, name="agy2-api-warmup", daemon=True).start()
-    yield
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        threading.Thread(target=_warmup_engine_background, name="agy2-api-warmup", daemon=True).start()
+    sched = None
+    if os.environ.get("AGY2_DISABLE_BRIEFING_SCHEDULER", "").strip() != "1" and not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            sched = _get_briefing_scheduler(auto_start=True)
+        except Exception as exc:
+            logger.warning("简报调度器启动异常（已跳过）: %s", exc)
+    try:
+        yield
+    finally:
+        if sched is not None:
+            try:
+                sched.stop(timeout=2.0)
+            except Exception:
+                pass
 
 
 # 模块加载时也幂等执行一次种子自举（保障非 lifespan 测试或单测挂载空 AGY2_DATA_DIR 时立即可用）
@@ -239,7 +369,7 @@ except Exception:
     pass
 
 
-app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.7.3", lifespan=_lifespan)
+app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.8.0", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_ALLOWED_CORS_ORIGINS,
@@ -514,7 +644,7 @@ class RebalanceExecuteRequest(BaseModel):
 @app.get("/api/health", deprecated=True)
 def api_health() -> Dict[str, Any]:
     health = data_resilience_guard.DataSourceHealthRegistry.get_health_summary()
-    return {"status": "ok", "version": "2.7.3", "data_sources": health}
+    return {"status": "ok", "version": "2.8.0", "data_sources": health}
 
 
 @app.get("/api/v1/health")
@@ -522,7 +652,7 @@ async def api_v1_health() -> Dict[str, Any]:
     """轻量级本地探针（供 Tauri 2 桌面客户端 Sidecar 启动检测，< 2ms 响应）。"""
     return {
         "status": "ok",
-        "version": "2.7.3",
+        "version": "2.8.0",
         "pid": os.getpid(),
         "data_dir": str(runtime_paths.get_data_dir()),
         "web_dist_ready": bool((_WEB_DIST_DIR / "index.html").exists()),
@@ -3456,6 +3586,115 @@ def api_v1_trading_cutoff_brief(
     return _sanitize_v1_payload(brief)
 
 
+# =====================================================================
+# Proactive Three-Slot Briefings & Notification REST Contract (v2.8)
+# =====================================================================
+
+class BriefingGenerateRequest(BaseModel):
+    slot: str
+    ledger_id: Optional[str] = None
+    force_refresh: bool = False
+
+
+class BriefingAckRequest(BaseModel):
+    briefing_id: str
+    channel: str = "web"
+    action: str = "delivered"
+
+
+class BriefingTestRequest(BaseModel):
+    channel: str = "desktop"
+
+
+@app.get("/api/v1/briefings/today")
+def api_v1_briefings_today(ledger_id: Optional[str] = None) -> Dict[str, Any]:
+    from briefing_engine import get_today_briefings_overview
+
+    _, lid, _, _ = _get_active_context(ledger_id)
+    return _sanitize_v1_payload(get_today_briefings_overview(ledger_id=lid))
+
+
+@app.post("/api/v1/briefings/generate")
+def api_v1_briefings_generate(req: BriefingGenerateRequest) -> Dict[str, Any]:
+    try:
+        card = _generate_live_slot_briefing(
+            slot=str(req.slot or "").strip(),
+            ledger_id=req.ledger_id,
+            force_refresh=bool(req.force_refresh),
+        )
+        return _sanitize_v1_payload(card)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/v1/briefings/history")
+def api_v1_briefings_history(ledger_id: Optional[str] = None, days: int = 7) -> Dict[str, Any]:
+    from briefing_engine import list_briefing_history
+
+    _, lid, _, _ = _get_active_context(ledger_id)
+    items = list_briefing_history(ledger_id=lid, days=days)
+    return _sanitize_v1_payload({"ledger_id": lid, "days": len(items), "items": items})
+
+
+@app.get("/api/v1/briefings/preferences")
+def api_v1_briefings_preferences_get() -> Dict[str, Any]:
+    from briefing_engine import load_briefing_preferences
+
+    return _sanitize_v1_payload(load_briefing_preferences())
+
+
+@app.post("/api/v1/briefings/preferences")
+def api_v1_briefings_preferences_set(payload: Dict[str, Any]) -> Dict[str, Any]:
+    from briefing_engine import save_briefing_preferences
+
+    try:
+        saved = save_briefing_preferences(payload)
+        return _sanitize_v1_payload(saved)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/v1/briefings/pending")
+def api_v1_briefings_pending(
+    channel: str = "web",
+    ledger_id: Optional[str] = None,
+    wait_sec: float = 0.0,
+) -> Dict[str, Any]:
+    lid = str(ledger_id or "").strip() or _resolve_active_ledger_id_safe()
+    sched = _get_briefing_scheduler(auto_start=False)
+    items = sched.pop_pending(channel=channel, ledger_id=lid, wait_sec=wait_sec)
+    return _sanitize_v1_payload({"channel": channel, "ledger_id": lid, "items": items})
+
+
+@app.post("/api/v1/briefings/ack")
+def api_v1_briefings_ack(req: BriefingAckRequest) -> Dict[str, Any]:
+    from briefing_engine import record_delivery_ack
+
+    if str(req.briefing_id or "").startswith("test:"):
+        return _sanitize_v1_payload({"status": "ok", "briefing_id": req.briefing_id, "is_test": True})
+    try:
+        res = record_delivery_ack(briefing_id=req.briefing_id, channel=req.channel, action=req.action)
+        return _sanitize_v1_payload({"status": "ok", **res})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/v1/briefings/test")
+def api_v1_briefings_test(req: BriefingTestRequest) -> Dict[str, Any]:
+    ch = str(req.channel or "desktop").strip().lower()
+    title = "AGY2 主动简报 · 通道测试"
+    body = "通知通道工作正常：交易日 08:45 盘前、11:35 午休、14:30 尾盘将按时送达（默认隐藏金额防旁窥）。"
+    if ch == "desktop":
+        sched = _get_briefing_scheduler(auto_start=False)
+        item = sched.enqueue_test_notification("desktop", title, body)
+        return _sanitize_v1_payload({"status": "queued", "channel": "desktop", "item": item})
+    return _sanitize_v1_payload({
+        "status": "ready",
+        "channel": ch,
+        "item": {"briefing_id": f"test:{int(time.time() * 1000)}:{ch}", "title": title, "body": body, "is_test": True},
+    })
+
+
 @app.get("/api/v1/ledger/cashflows")
 def api_v1_ledger_cashflows_get(ledger_id: Optional[str] = None) -> Dict[str, Any]:
     from phase2_workflow_engine import summarize_ledger_xirr
@@ -3571,14 +3810,20 @@ if (_WEB_DIST_DIR / "index.html").exists():
     def _build_spa_index_response():
         index_path = _WEB_DIST_DIR / "index.html"
         tok = _get_required_auth_token()
-        if not tok:
+        is_desktop_shell = os.environ.get("AGY2_DESKTOP_SHELL", "").strip() == "1"
+        if not tok and not is_desktop_shell:
             return FileResponse(str(index_path))
         html_raw = index_path.read_text(encoding="utf-8")
-        meta_tag = f'<meta name="agy2-session-token" content="{tok}" />'
+        meta_tags: List[str] = []
+        if tok:
+            meta_tags.append(f'<meta name="agy2-session-token" content="{tok}" />')
+        if is_desktop_shell:
+            meta_tags.append('<meta name="agy2-desktop-shell" content="1" />')
+        inject_str = "\n  ".join(meta_tags)
         if "</head>" in html_raw:
-            html_raw = html_raw.replace("</head>", f"  {meta_tag}\n  </head>", 1)
+            html_raw = html_raw.replace("</head>", f"  {inject_str}\n  </head>", 1)
         else:
-            html_raw = meta_tag + html_raw
+            html_raw = inject_str + html_raw
         return HTMLResponse(
             content=html_raw,
             status_code=200,

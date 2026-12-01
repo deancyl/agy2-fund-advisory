@@ -5,6 +5,7 @@ import {
   type BenchmarkHorizonSummary,
   type BlueprintItem,
   type BlueprintResponse,
+  type BriefingSlot,
   type LakehouseStatus,
   type LedgerMeta,
   type OverviewResponse,
@@ -12,6 +13,13 @@ import {
   type UniverseMode,
 } from '../api/client';
 import type { ConfirmModalConfig } from '../components/ConfirmDialog';
+import { consumeNativePendingBriefingSlot } from '../utils/androidNative';
+import {
+  getBrowserNotificationPermission,
+  getLocalWebNotifOptIn,
+  isBrowserNotificationSupported,
+  showBrowserNotification,
+} from '../utils/browserNotification';
 
 export type MainTab = 'quant_lab' | 'market' | 'holdings' | 'rebalance';
 export type DataCenterTab = 'import' | 'ledgers' | 'backups' | 'lakehouse';
@@ -181,6 +189,13 @@ interface WorkbenchContextValue {
   closeDataCenter: () => void;
   commandOpen: boolean;
   setCommandOpen: (v: boolean | ((p: boolean) => boolean)) => void;
+  briefingOpen: boolean;
+  briefingSlot: BriefingSlot;
+  setBriefingSlot: (s: BriefingSlot) => void;
+  briefingUnreadCount: number;
+  openBriefingDrawer: (slot?: BriefingSlot) => void;
+  closeBriefingDrawer: () => void;
+  refreshBriefingsOverview: () => Promise<void>;
   confirmModal: ConfirmModalConfig | null;
   openConfirm: (cfg: ConfirmModalConfig) => void;
   closeConfirm: () => void;
@@ -759,6 +774,103 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     return blueprint.items.find((it) => it.fund_code === inspectorFundCode) || null;
   }, [inspectorFundCode, blueprint]);
 
+  const [briefingOpen, setBriefingOpen] = useState(false);
+  const [briefingSlot, setBriefingSlot] = useState<BriefingSlot>(() => {
+    const h = new Date().getHours();
+    if (h < 11) return 'pre_market';
+    if (h < 14) return 'midday';
+    return 'pre_close';
+  });
+  const [briefingUnreadCount, setBriefingUnreadCount] = useState(0);
+
+  const openBriefingDrawer = useCallback((slot?: BriefingSlot) => {
+    if (slot === 'pre_market' || slot === 'midday' || slot === 'pre_close') {
+      setBriefingSlot(slot);
+    }
+    setBriefingOpen(true);
+  }, []);
+
+  const closeBriefingDrawer = useCallback(() => {
+    setBriefingOpen(false);
+  }, []);
+
+  const refreshBriefingsOverview = useCallback(async () => {
+    if (!activeLedgerId) return;
+    try {
+      const res = await api.getTodayBriefings(activeLedgerId);
+      setBriefingUnreadCount(Number(res.unread_count || 0));
+    } catch {
+      // ignore transient errors
+    }
+  }, [activeLedgerId]);
+
+  // 托盘/Android 通知点击桥接 + 窗口聚焦刷新未读数
+  useEffect(() => {
+    const w = window as unknown as {
+      __AGY2_OPEN_BRIEFING__?: (slot?: string) => void;
+      __AGY2_PENDING_BRIEFING_SLOT__?: string;
+    };
+    w.__AGY2_OPEN_BRIEFING__ = (slot?: string) => {
+      if (slot === 'pre_market' || slot === 'midday' || slot === 'pre_close') {
+        openBriefingDrawer(slot);
+      } else {
+        openBriefingDrawer();
+      }
+    };
+    const pendingFromNative = w.__AGY2_PENDING_BRIEFING_SLOT__ || consumeNativePendingBriefingSlot();
+    if (pendingFromNative) {
+      delete w.__AGY2_PENDING_BRIEFING_SLOT__;
+      w.__AGY2_OPEN_BRIEFING__(pendingFromNative);
+    }
+    const onFocus = () => {
+      void refreshBriefingsOverview();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      delete w.__AGY2_OPEN_BRIEFING__;
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [openBriefingDrawer, refreshBriefingsOverview]);
+
+  useEffect(() => {
+    void refreshBriefingsOverview();
+  }, [refreshBriefingsOverview]);
+
+  // 纯 Web 浏览器版本：当用户主动开启浏览器通知后，每 30 秒轮询 /api/v1/briefings/pending?channel=web 并去重弹窗
+  useEffect(() => {
+    if (!activeLedgerId) return;
+    if (!isBrowserNotificationSupported()) return;
+    let disposed = false;
+    const pollOnce = async () => {
+      if (disposed) return;
+      if (!getLocalWebNotifOptIn() || getBrowserNotificationPermission() !== 'granted') return;
+      try {
+        const res = await api.getPendingBriefings('web', activeLedgerId);
+        for (const item of res.items || []) {
+          const shown = showBrowserNotification({
+            briefingId: item.briefing_id,
+            title: item.title,
+            body: item.body,
+            onClick: () => openBriefingDrawer(item.slot),
+          });
+          if (shown) {
+            await api.ackBriefing(item.briefing_id, 'web', 'delivered').catch(() => {});
+          }
+        }
+        if ((res.items || []).length > 0) {
+          await refreshBriefingsOverview();
+        }
+      } catch {
+        // ignore network hiccup
+      }
+    };
+    const timer = window.setInterval(() => void pollOnce(), 30_000);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, [activeLedgerId, openBriefingDrawer, refreshBriefingsOverview]);
+
   const currentLedger = useMemo(() => ledgers.find((l) => l.id === activeLedgerId), [ledgers, activeLedgerId]);
 
   const value: WorkbenchContextValue = {
@@ -836,6 +948,13 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     closeDataCenter: () => setDataCenterTab(null),
     commandOpen,
     setCommandOpen,
+    briefingOpen,
+    briefingSlot,
+    setBriefingSlot,
+    briefingUnreadCount,
+    openBriefingDrawer,
+    closeBriefingDrawer,
+    refreshBriefingsOverview,
     confirmModal,
     openConfirm: (cfg) => setConfirmModal(cfg),
     closeConfirm: () => setConfirmModal(null),

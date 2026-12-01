@@ -275,8 +275,32 @@ def _build_mobile_compact_archive(data_dir: Path, out_tar: Path) -> Dict[str, An
     except Exception:
         paper_trading_compact = {}
 
+    # Embed A-share trading calendar (ISO YYYY-MM-DD, last 2 years through next year) for Android Rust Core & Kotlin alarm
+    trade_calendar_iso: List[str] = []
+    try:
+        cal_path = data_dir / "cache" / "cn_trade_dates.json"
+        if cal_path.exists():
+            raw_cal = json.loads(cal_path.read_text(encoding="utf-8"))
+            if isinstance(raw_cal, list):
+                cur_year = datetime.date.today().year
+                min_y = str(cur_year - 2)
+                max_y = str(cur_year + 2)
+                seen_cal = set()
+                for item in raw_cal:
+                    digits = str(item or "").replace("-", "").strip()[:8]
+                    if len(digits) == 8 and digits.isdigit():
+                        yr = digits[:4]
+                        if min_y <= yr <= max_y:
+                            iso = f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}"
+                            if iso not in seen_cal:
+                                seen_cal.add(iso)
+                                trade_calendar_iso.append(iso)
+                trade_calendar_iso.sort()
+    except Exception:
+        trade_calendar_iso = []
+
     meta_payload = {
-        "schema_version": "1.2",
+        "schema_version": "1.3",
         "dtype": "float32_le",
         "layout": "row_major_dates_x_funds",
         "n_dates": int(len(dates)),
@@ -289,6 +313,7 @@ def _build_mobile_compact_archive(data_dir: Path, out_tar: Path) -> Dict[str, An
         "macro_snapshot": macro_snapshot,
         "macro_credit": macro_credit_compact,
         "paper_trading": paper_trading_compact,
+        "trade_calendar": trade_calendar_iso,
     }
 
     with tempfile.TemporaryDirectory(prefix="agy2_mobile_") as td:
@@ -373,7 +398,18 @@ def build_daily_public_bundle(output_dir: Path, skip_network: bool = False) -> D
         print(f"[WARN] Paper trading ledger update error: {exc}", file=sys.stderr)
         network_report["paper_trading"] = {"status": "error", "error": str(exc)}
 
-    # 校验白名单 9 个纯公开文件全部就绪
+    # 确保 A 股真实交易日历 cache/cn_trade_dates.json 存在（供白名单打包与双端跳过法定休市日）
+    cal_file = data_dir / "cache" / "cn_trade_dates.json"
+    if not cal_file.exists():
+        try:
+            from trading_calendar import CalendarParser
+            cp = CalendarParser()
+            cal_file.parent.mkdir(parents=True, exist_ok=True)
+            cal_file.write_text(json.dumps(cp._trade_days_str), encoding="utf-8")
+        except Exception as exc:
+            print(f"[WARN] Trade calendar seed error: {exc}", file=sys.stderr)
+
+    # 校验白名单全部纯公开文件就绪
     missing: List[str] = []
     for rel in PUBLIC_BUNDLE_WHITELIST:
         p = data_dir / rel

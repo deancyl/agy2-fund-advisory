@@ -6,6 +6,9 @@ export interface Agy2AndroidNativeBridge {
   setBiometricLock?: (enabled: boolean) => boolean;
   getCutoffReminder?: () => boolean;
   setCutoffReminder?: (enabled: boolean) => boolean;
+  getBriefingScheduleJson?: () => string;
+  setBriefingScheduleJson?: (json: string) => boolean;
+  consumePendingBriefingSlot?: () => string;
   shareText?: (title: string, text: string) => boolean;
   exportFile?: (filename: string, mimeType: string, content: string) => boolean;
   haptic?: (kind: 'tap' | 'confirm') => void;
@@ -71,6 +74,50 @@ export function setNativeCutoffReminder(enabled: boolean): boolean {
     return Boolean(getBridge()?.setCutoffReminder?.(enabled));
   } catch {
     return false;
+  }
+}
+
+export interface NativeBriefingSchedule {
+  enabled: boolean;
+  slots: {
+    pre_market: { enabled: boolean; time: string };
+    midday: { enabled: boolean; time: string };
+    pre_close: { enabled: boolean; time: string };
+  };
+}
+
+export function getNativeBriefingSchedule(): NativeBriefingSchedule | null {
+  try {
+    const raw = getBridge()?.getBriefingScheduleJson?.();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && parsed.slots) {
+      return parsed as NativeBriefingSchedule;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function setNativeBriefingSchedule(sched: NativeBriefingSchedule): boolean {
+  try {
+    const b = getBridge();
+    if (b?.setBriefingScheduleJson) {
+      return Boolean(b.setBriefingScheduleJson(JSON.stringify(sched)));
+    }
+    return Boolean(b?.setCutoffReminder?.(sched.enabled));
+  } catch {
+    return false;
+  }
+}
+
+export function consumeNativePendingBriefingSlot(): string | null {
+  try {
+    const s = getBridge()?.consumePendingBriefingSlot?.();
+    return s && s.trim() ? s.trim() : null;
+  } catch {
+    return null;
   }
 }
 

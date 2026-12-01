@@ -7,6 +7,7 @@ import { HoldingsPage } from './pages/HoldingsPage';
 import { RebalancePage } from './pages/RebalancePage';
 import { FundDetailPage } from './pages/FundDetailPage';
 import { FundInspectorDrawer } from './components/FundInspectorDrawer';
+import { BriefingDrawer } from './components/BriefingDrawer';
 import { DataCenterModal } from './components/DataCenterModal';
 import { CommandPalette } from './components/CommandPalette';
 import { ConfirmDialog } from './components/ConfirmDialog';
@@ -26,6 +27,8 @@ function WorkbenchShell() {
     closeDataCenter,
     commandOpen,
     setCommandOpen,
+    briefingOpen,
+    closeBriefingDrawer,
     confirmModal,
     closeConfirm,
     toasts,
@@ -41,6 +44,10 @@ function WorkbenchShell() {
       }
       if (commandOpen) {
         setCommandOpen(false);
+        return true;
+      }
+      if (briefingOpen) {
+        closeBriefingDrawer();
         return true;
       }
       if (dataCenterTab) {
@@ -69,6 +76,8 @@ function WorkbenchShell() {
     closeConfirm,
     commandOpen,
     setCommandOpen,
+    briefingOpen,
+    closeBriefingDrawer,
     dataCenterTab,
     closeDataCenter,
     inspectorFundCode,
@@ -135,6 +144,7 @@ function WorkbenchShell() {
 
       <MobileBottomNav />
       <FundInspectorDrawer />
+      <BriefingDrawer />
       <DataCenterModal />
       <CommandPalette />
       <ConfirmDialog config={confirmModal} onClose={closeConfirm} />

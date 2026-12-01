@@ -37,10 +37,29 @@ PUBLIC_BUNDLE_WHITELIST: Tuple[str, ...] = (
     "macro/macro_credit_fx_snapshot.json",
     "master/fund_trading_rules.parquet",
     "master/fund_catalog.parquet",
+    "cache/cn_trade_dates.json",
 )
 
 DEFAULT_GITHUB_RELEASE_BASE = (
     "https://github.com/deancyl/agy2-fund-advisory/releases/download/data-latest"
+)
+DEFAULT_NEWS_RELEASE_MIRRORS: Tuple[Tuple[str, str], ...] = (
+    (
+        "gh-proxy",
+        "https://gh-proxy.com/https://github.com/deancyl/agy2-fund-advisory/releases/download/news-latest/global_news_latest.json",
+    ),
+    (
+        "ghfast",
+        "https://ghfast.top/https://github.com/deancyl/agy2-fund-advisory/releases/download/news-latest/global_news_latest.json",
+    ),
+    (
+        "gh-proxy-org",
+        "https://gh-proxy.org/https://github.com/deancyl/agy2-fund-advisory/releases/download/news-latest/global_news_latest.json",
+    ),
+    (
+        "github-direct",
+        "https://github.com/deancyl/agy2-fund-advisory/releases/download/news-latest/global_news_latest.json",
+    ),
 )
 DEFAULT_BUNDLE_FILENAME = "agy2-market-bundle-latest.tar.gz"
 DEFAULT_MANIFEST_FILENAME = "manifest.json"

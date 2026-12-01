@@ -1,3 +1,4 @@
+use crate::briefing;
 use crate::compact_bundle::CompactLakehouse;
 use crate::ledger_store::{
     build_cutoff_brief, build_rebalance_plan, compute_dynamic_stress_test,
@@ -11,6 +12,7 @@ use crate::quant_engine::{
     build_fund_detail, build_staged_entry_plan, compute_fund_stats, round1, round2,
     solve_portfolio_and_curves, SolveRequest,
 };
+use crate::trade_calendar::TradeCalendar;
 use chrono::Local;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -37,6 +39,8 @@ impl Agy2Engine {
         } else {
             CompactLakehouse::from_tar_gz_bytes(raw)?
         };
+        let cal = TradeCalendar::from_dates(&lh.meta.trade_calendar);
+        cal.persist_to_data_dir(&data_dir);
         Ok(Self {
             lakehouse: Mutex::new(lh),
             store,
@@ -105,6 +109,8 @@ impl Agy2Engine {
 
         let latest_date = new_lh.meta.end_date.clone();
         let n_funds = new_lh.meta.n_funds;
+        let cal = TradeCalendar::from_dates(&new_lh.meta.trade_calendar);
+        cal.persist_to_data_dir(&self.store.data_dir);
         let mut guard = self.lakehouse.lock().map_err(|_| "Lakehouse lock poisoned")?;
         *guard = new_lh;
 
@@ -190,7 +196,7 @@ impl Agy2Engine {
         match (m.as_str(), path) {
             ("GET", "/api/v1/health") => Ok(json!({
                 "status": "ok",
-                "version": "2.7.3",
+                "version": "2.8.0",
                 "engine": "rust_full_quant_core",
                 "fund_count": lh.meta.n_funds,
                 "latest_date": lh.meta.end_date,
@@ -797,6 +803,106 @@ impl Agy2Engine {
                 let live_q = self.quotes_for_ledger(ledger, false);
                 let (items, tp_sum, _, _, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger, &live_q);
                 Ok(build_cutoff_brief(ledger, &items, &tp_sum, &lh.meta.end_date))
+            }
+
+            ("GET", "/api/v1/briefings/today") => {
+                let book = self.store.load_book();
+                let ledger = self.store.resolve_ledger(&book, params.get("ledger_id").map(|s| s.as_str()));
+                let cal = TradeCalendar::from_dates(&lh.meta.trade_calendar);
+                Ok(briefing::get_today_overview(&self.store.data_dir, &cal, &ledger.id))
+            }
+
+            ("POST", "/api/v1/briefings/generate") => {
+                let slot = body["slot"].as_str().unwrap_or("pre_close").trim();
+                let force = body["force_refresh"].as_bool().unwrap_or(false);
+                let book = self.store.load_book();
+                let ledger = self.store.resolve_ledger(&book, body["ledger_id"].as_str());
+                let cal = TradeCalendar::from_dates(&lh.meta.trade_calendar);
+                let live_q = if slot == "midday" || slot == "pre_close" {
+                    self.quotes_for_ledger(ledger, force)
+                } else {
+                    HashMap::new()
+                };
+                let mut idx_chgs: HashMap<String, f64> = HashMap::new();
+                if self.allow_network && slot == "midday" {
+                    for (k, v) in live_net::fetch_live_index_quotes() {
+                        if let Some(c) = v["change_pct"].as_f64() {
+                            idx_chgs.insert(k, c);
+                        }
+                    }
+                }
+                let cutoff_opt = if slot == "pre_close" {
+                    let (items, tp_sum, _, _, _) = evaluate_holdings_and_radar(&self.store, &lh, ledger, &live_q);
+                    Some(build_cutoff_brief(ledger, &items, &tp_sum, &lh.meta.end_date))
+                } else {
+                    None
+                };
+                let (_, bull, _, bear, valid, _) = self.compute_ten_dim_votes(&lh);
+                let verdict_lbl = if valid >= 5 && bull > bear + 1 {
+                    "偏多进攻"
+                } else if valid >= 5 && bear > bull + 1 {
+                    "偏空防御"
+                } else {
+                    "均衡观察"
+                };
+                briefing::generate_slot_briefing(
+                    &self.store.data_dir,
+                    &cal,
+                    slot,
+                    ledger,
+                    verdict_lbl,
+                    None,
+                    &live_q,
+                    &idx_chgs,
+                    cutoff_opt.as_ref(),
+                    self.allow_network,
+                    force,
+                )
+            }
+
+            ("GET", "/api/v1/briefings/history") => {
+                let book = self.store.load_book();
+                let ledger = self.store.resolve_ledger(&book, params.get("ledger_id").map(|s| s.as_str()));
+                let days = params.get("days").and_then(|s| s.parse::<usize>().ok()).unwrap_or(7);
+                let items = briefing::list_history(&self.store.data_dir, &ledger.id, days);
+                Ok(json!({"ledger_id": ledger.id, "days": items.len(), "items": items}))
+            }
+
+            ("GET", "/api/v1/briefings/preferences") => {
+                Ok(briefing::load_preferences(&self.store.data_dir))
+            }
+
+            ("POST", "/api/v1/briefings/preferences") => {
+                briefing::save_preferences(&self.store.data_dir, &body)
+            }
+
+            ("GET", "/api/v1/briefings/pending") => {
+                let ch = params.get("channel").map(|s| s.as_str()).unwrap_or("web");
+                let book = self.store.load_book();
+                let ledger = self.store.resolve_ledger(&book, params.get("ledger_id").map(|s| s.as_str()));
+                let items = briefing::get_pending_for_channel(&self.store.data_dir, ch, &ledger.id);
+                Ok(json!({"channel": ch, "ledger_id": ledger.id, "items": items}))
+            }
+
+            ("POST", "/api/v1/briefings/ack") => {
+                let bid = body["briefing_id"].as_str().unwrap_or("");
+                let ch = body["channel"].as_str().unwrap_or("android");
+                let act = body["action"].as_str().unwrap_or("delivered");
+                briefing::record_ack(&self.store.data_dir, bid, ch, act)
+            }
+
+            ("POST", "/api/v1/briefings/test") => {
+                let ch = body["channel"].as_str().unwrap_or("android");
+                Ok(json!({
+                    "status": "ready",
+                    "channel": ch,
+                    "item": {
+                        "briefing_id": format!("test:android:{ch}"),
+                        "title": "AGY2 主动简报 · 通道测试",
+                        "body": "通知通道工作正常：交易日 08:45 盘前、11:35 午休、14:30 尾盘将按时送达（默认隐藏金额防旁窥）。",
+                        "is_test": true
+                    }
+                }))
             }
 
             ("POST", "/api/v1/plan/staged_entry") => Ok(build_staged_entry_plan(&body)),

@@ -1,8 +1,11 @@
+pub mod briefing;
 pub mod compact_bundle;
 pub mod ledger_store;
 pub mod live_net;
+pub mod news_feed;
 pub mod quant_engine;
 pub mod router;
+pub mod trade_calendar;
 
 pub use compact_bundle::CompactLakehouse;
 pub use router::Agy2Engine;
@@ -449,5 +452,92 @@ mod tests {
         let pair = &b2.funds["110020"].days["2026-11-30"];
         assert!(pair.est_chg_pct.is_some());
         assert!(pair.est_captured_at.as_deref().unwrap().contains("14:50"));
+    }
+
+    #[test]
+    fn test_v280_briefings_calendar_and_news_parity() {
+        let bytes = build_synthetic_compact_bundle();
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = Agy2Engine::from_tar_gz_bytes(&bytes, tmp.path().to_path_buf())
+            .unwrap()
+            .with_network(false);
+
+        // 1. TradeCalendar persisted to <app_data_dir>/briefings/trade_calendar.json
+        assert!(tmp.path().join("briefings").join("trade_calendar.json").exists());
+        let cal = trade_calendar::TradeCalendar::from_dates(&[]);
+        assert!(!cal.is_trade_day("2026-10-01")); // National Day holiday
+        assert!(!cal.is_trade_day("2026-02-18")); // Spring Festival holiday
+        assert!(!cal.is_trade_day("2026-12-05")); // Saturday
+        assert!(cal.is_trade_day("2026-12-01"));  // Tuesday trading day
+
+        // 2. 14 real sector tags & L1 notice classifier
+        let (tags, secs) = news_feed::tag_news_text("央行降息利好纯债与红利高股息板块");
+        assert!(tags.iter().any(|t| t == "宏观流动性"));
+        assert!(secs.iter().any(|s| s == "pure_bond"));
+        assert!(secs.iter().any(|s| s == "dividend_low_vol"));
+        assert!(news_feed::classify_fund_notice("关于暂停大额申购业务的公告").is_some());
+        assert!(news_feed::classify_fund_notice("2026年第3季度报告及招募说明书更新").is_none());
+
+        // 3. Track B 6h freshness gate
+        let now_utc = chrono::Utc::now();
+        let fresh_payload = serde_json::json!({
+            "generated_at_utc": now_utc.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            "freshness_ttl_sec": 21600,
+            "global_headlines": []
+        });
+        assert!(news_feed::is_track_b_fresh(&fresh_payload, now_utc));
+        let stale_payload = serde_json::json!({
+            "generated_at_utc": (now_utc - chrono::Duration::hours(8)).format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            "freshness_ttl_sec": 21600,
+            "global_headlines": []
+        });
+        assert!(!news_feed::is_track_b_fresh(&stale_payload, now_utc));
+
+        // 4. Preferences validation (reject pre_close outside 14:30~14:50)
+        let bad_pref = engine.dispatch(
+            "POST",
+            "/api/v1/briefings/preferences",
+            Some(r#"{"slots":{"pre_close":{"enabled":true,"time":"15:05"}}}"#),
+        );
+        assert!(bad_pref.is_err());
+        let ok_pref = engine
+            .dispatch(
+                "POST",
+                "/api/v1/briefings/preferences",
+                Some(r#"{"mask_amounts_in_notification":true,"slots":{"pre_close":{"enabled":true,"time":"14:35"}}}"#),
+            )
+            .unwrap();
+        assert_eq!(ok_pref["slots"]["pre_close"]["time"], "14:35");
+
+        // 5. Generate pre_close briefing (empty ledger -> market_overview + HOLD_STEADY) & ack idempotency
+        let card = engine
+            .dispatch(
+                "POST",
+                "/api/v1/briefings/generate",
+                Some(r#"{"slot":"pre_close","force_refresh":true}"#),
+            )
+            .unwrap();
+        assert_eq!(card["slot"], "pre_close");
+        assert_eq!(card["scope"], "market_overview");
+        assert_eq!(card["action_verdict"], "HOLD_STEADY");
+        let bid = card["briefing_id"].as_str().unwrap().to_string();
+        assert!(bid.ends_with(":my_ledger"));
+
+        let pending_before = engine.dispatch("GET", "/api/v1/briefings/pending?channel=android", None).unwrap();
+        assert_eq!(pending_before["items"].as_array().unwrap().len(), 1);
+        engine
+            .dispatch(
+                "POST",
+                "/api/v1/briefings/ack",
+                Some(&serde_json::json!({"briefing_id": bid, "channel": "android", "action": "delivered"}).to_string()),
+            )
+            .unwrap();
+        let pending_after = engine.dispatch("GET", "/api/v1/briefings/pending?channel=android", None).unwrap();
+        assert_eq!(pending_after["items"].as_array().unwrap().len(), 0);
+
+        let today = engine.dispatch("GET", "/api/v1/briefings/today", None).unwrap();
+        assert!(today["slots"]["pre_close"].is_object());
+        let hist = engine.dispatch("GET", "/api/v1/briefings/history?days=7", None).unwrap();
+        assert!(hist["items"].as_array().unwrap().len() >= 1);
     }
 }

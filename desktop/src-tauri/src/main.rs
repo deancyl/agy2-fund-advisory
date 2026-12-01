@@ -5,11 +5,13 @@ mod sidecar;
 use sidecar::SidecarManager;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, State, Url, WindowEvent};
+use tauri_plugin_notification::NotificationExt;
 
 struct AppState {
     sidecar: Arc<Mutex<SidecarManager>>,
@@ -120,14 +122,99 @@ fn open_data_dir(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+fn open_briefing_drawer(app: &AppHandle, slot: Option<&str>) {
+    focus_main_window(app);
+    if let Some(win) = app.get_webview_window("main") {
+        let js = match slot {
+            Some(s) => {
+                let s_j = serde_json::to_string(s).unwrap_or_else(|_| "null".to_string());
+                format!("window.__AGY2_OPEN_BRIEFING__ && window.__AGY2_OPEN_BRIEFING__({});", s_j)
+            }
+            None => "window.__AGY2_OPEN_BRIEFING__ && window.__AGY2_OPEN_BRIEFING__();".to_string(),
+        };
+        let _ = win.eval(&js);
+    }
+}
+
+fn spawn_desktop_briefing_poller(
+    app: AppHandle,
+    sidecar: Arc<Mutex<SidecarManager>>,
+    stop_flag: Arc<AtomicBool>,
+) {
+    std::thread::Builder::new()
+        .name("agy2-desktop-briefing-poller".to_string())
+        .spawn(move || {
+            let agent = ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(3))
+                .timeout(Duration::from_secs(32))
+                .build();
+            while !stop_flag.load(Ordering::Relaxed) {
+                let (port, token) = match sidecar.lock() {
+                    Ok(g) => g.current_endpoint(),
+                    Err(p) => p.into_inner().current_endpoint(),
+                };
+                if port == 0 {
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
+                let host = format!("127.0.0.1:{}", port);
+                let url = format!("http://{}/api/v1/briefings/pending?channel=desktop&wait_sec=25", host);
+                let mut req = agent.get(&url).set("Host", &host);
+                if !token.is_empty() {
+                    req = req.set("X-AGY2-Token", &token);
+                }
+                match req.call() {
+                    Ok(resp) => {
+                        if let Ok(val) = resp.into_json::<serde_json::Value>() {
+                            if let Some(items) = val["items"].as_array() {
+                                for it in items {
+                                    let bid = it["briefing_id"].as_str().unwrap_or("");
+                                    let title = it["title"].as_str().unwrap_or("AGY2 智投简报");
+                                    let body = it["body"].as_str().unwrap_or("");
+                                    if !title.is_empty() && !body.is_empty() {
+                                        let _ = app
+                                            .notification()
+                                            .builder()
+                                            .title(title)
+                                            .body(body)
+                                            .show();
+                                    }
+                                    if !bid.is_empty() {
+                                        let ack_url = format!("http://{}/api/v1/briefings/ack", host);
+                                        let mut ack_req = agent.post(&ack_url).set("Host", &host);
+                                        if !token.is_empty() {
+                                            ack_req = ack_req.set("X-AGY2-Token", &token);
+                                        }
+                                        let _ = ack_req.send_json(serde_json::json!({
+                                            "briefing_id": bid,
+                                            "channel": "desktop",
+                                            "action": "delivered"
+                                        }));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        std::thread::sleep(Duration::from_secs(3));
+                    }
+                }
+            }
+        })
+        .ok();
+}
+
 fn main() {
     let sidecar_arc = Arc::new(Mutex::new(SidecarManager::new()));
     let sidecar_for_exit = sidecar_arc.clone();
+    let poller_stop = Arc::new(AtomicBool::new(false));
+    let poller_stop_exit = poller_stop.clone();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             focus_main_window(app);
         }))
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![retry_sidecar, open_data_dir])
         .setup(move |app| {
             let res_dir = app.path().resource_dir().ok();
@@ -138,11 +225,12 @@ fn main() {
 
             // 构建系统托盘菜单（简体中文，常驻后台零黑框）
             let open_item = MenuItem::with_id(app, "open", "打开 AGY2 智投工作台", true, None::<&str>)?;
+            let briefing_item = MenuItem::with_id(app, "open_briefing", "查看今日三时段简报", true, None::<&str>)?;
             let restart_item = MenuItem::with_id(app, "restart", "重启本地量化引擎", true, None::<&str>)?;
             let data_item = MenuItem::with_id(app, "open_data", "打开本地数据目录", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出 AGY2", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_item, &restart_item, &data_item, &sep, &quit_item])?;
+            let menu = Menu::with_items(app, &[&open_item, &briefing_item, &restart_item, &data_item, &sep, &quit_item])?;
 
             let mut tray_builder = TrayIconBuilder::with_id("agy2-tray")
                 .menu(&menu)
@@ -160,6 +248,7 @@ fn main() {
                 })
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => focus_main_window(app),
+                    "open_briefing" => open_briefing_drawer(app, None),
                     "restart" => {
                         focus_main_window(app);
                         if let Some(st) = app.try_state::<AppState>() {
@@ -205,6 +294,7 @@ fn main() {
             }
 
             launch_sidecar_async(app.handle().clone(), sidecar_arc.clone(), res_dir);
+            spawn_desktop_briefing_poller(app.handle().clone(), sidecar_arc.clone(), poller_stop.clone());
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -212,6 +302,7 @@ fn main() {
 
     app.run(move |_app_handle, event| {
         if let RunEvent::Exit = event {
+            poller_stop_exit.store(true, Ordering::Relaxed);
             if let Ok(mut guard) = sidecar_for_exit.lock() {
                 guard.stop();
             }

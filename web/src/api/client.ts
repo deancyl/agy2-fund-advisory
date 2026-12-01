@@ -957,6 +957,134 @@ export interface RebalanceResponse {
   cheat_sheet_text: string;
 }
 
+export type BriefingSlot = 'pre_market' | 'midday' | 'pre_close';
+
+export interface BriefingQuantSignal {
+  key: string;
+  label: string;
+  value_text: string;
+  tone: 'positive' | 'negative' | 'neutral';
+  is_live: boolean;
+  impact_note: string;
+}
+
+export interface BriefingExpectationCheck {
+  status: 'aligned' | 'outperformed' | 'underperformed';
+  status_label: string;
+  expected_bias: string;
+  expected_band_pct: [number, number];
+  actual_pct: number;
+  delta_vs_mid_pct: number;
+  baseline_source: string;
+  explanation: string;
+}
+
+export interface BriefingHoldingNotice {
+  fund_code: string;
+  fund_name: string;
+  notice_type: string;
+  notice_label: string;
+  title: string;
+  date: string;
+}
+
+export interface BriefingMacroSurprise {
+  region: string;
+  indicator: string;
+  importance?: number;
+  actual: string;
+  forecast: string;
+  surprise_dir: 'above' | 'below' | 'in_line' | 'published';
+  released_at: string;
+}
+
+export interface BriefingNewsItem {
+  title: string;
+  time: string;
+  datetime?: string;
+  source: string;
+  source_tier: string;
+  cross_verified: boolean;
+  tags: string[];
+  matched_sectors: string[];
+  related_holdings: string[];
+  relevance_score: number;
+  url?: string;
+}
+
+export interface DailyBriefingCard {
+  schema_version: string;
+  briefing_id: string;
+  trade_date: string;
+  slot: BriefingSlot;
+  slot_label: string;
+  ledger_id: string;
+  scope: 'portfolio_focused' | 'market_overview';
+  generated_at: string;
+  data_quality: 'live_verified' | 'partial_live' | 'degraded_offline';
+  is_trade_day: boolean;
+  has_actionable_signal: boolean;
+  action_verdict: 'INFO_ONLY' | 'RISK_WATCH' | 'ACTION_REQUIRED' | 'HOLD_STEADY' | 'OFFLINE_HOLD';
+  headline: string;
+  notification_preview: {
+    title: string;
+    body_masked: string;
+    body_full: string;
+  };
+  quant_signals: BriefingQuantSignal[];
+  expectation_check: BriefingExpectationCheck | null;
+  holding_notices: BriefingHoldingNotice[];
+  macro_surprises: BriefingMacroSurprise[];
+  matched_news: BriefingNewsItem[];
+  catalysts_found: boolean;
+  rule_summary: string;
+  priority_actions: CutoffPriorityAction[];
+  stale_reasons: string[];
+}
+
+export interface BriefingPreferences {
+  enabled: boolean;
+  mask_amounts_in_notification: boolean;
+  empty_ledger_market_fallback: boolean;
+  enable_global_intel_pack: boolean;
+  browser_notification_enabled: boolean;
+  slots: {
+    pre_market: { enabled: boolean; time: string };
+    midday: { enabled: boolean; time: string };
+    pre_close: { enabled: boolean; time: string };
+  };
+}
+
+export interface TodayBriefingsResponse {
+  trade_date: string;
+  is_trade_day: boolean;
+  ledger_id: string;
+  next_slot: BriefingSlot | null;
+  unread_count: number;
+  slots: {
+    pre_market: DailyBriefingCard | null;
+    midday: DailyBriefingCard | null;
+    pre_close: DailyBriefingCard | null;
+  };
+  latest_archive?: {
+    trade_date: string;
+    slots: Partial<Record<BriefingSlot, DailyBriefingCard>>;
+  } | null;
+  preferences: BriefingPreferences;
+}
+
+export interface BriefingPendingItem {
+  briefing_id: string;
+  slot: BriefingSlot;
+  slot_label: string;
+  ledger_id: string;
+  trade_date: string;
+  title: string;
+  body: string;
+  action_verdict?: string;
+  is_test?: boolean;
+}
+
 export interface FundDetailResponse {
   fund_code: string;
   fund_name: string;
@@ -1535,4 +1663,48 @@ export const api = {
       `/api/v1/ledger/cashflows/seed_opening${ledgerId ? `?ledger_id=${encodeURIComponent(ledgerId)}` : ''}`,
       { method: 'POST' }
     ),
+  getTodayBriefings: (ledgerId?: string) =>
+    requestJson<TodayBriefingsResponse>(
+      `/api/v1/briefings/today${ledgerId ? `?ledger_id=${encodeURIComponent(ledgerId)}` : ''}`
+    ),
+  generateBriefing: (slot: BriefingSlot, ledgerId?: string, forceRefresh = false) =>
+    requestJson<DailyBriefingCard>('/api/v1/briefings/generate', {
+      method: 'POST',
+      body: JSON.stringify({ slot, ledger_id: ledgerId, force_refresh: forceRefresh }),
+    }),
+  getBriefingHistory: (ledgerId?: string, days = 7) => {
+    const q = new URLSearchParams({ days: String(days) });
+    if (ledgerId) q.set('ledger_id', ledgerId);
+    return requestJson<{
+      ledger_id: string;
+      days: number;
+      items: Array<{
+        trade_date: string;
+        slots: Partial<Record<BriefingSlot, DailyBriefingCard>>;
+      }>;
+    }>(`/api/v1/briefings/history?${q.toString()}`);
+  },
+  getBriefingPreferences: () => requestJson<BriefingPreferences>('/api/v1/briefings/preferences'),
+  saveBriefingPreferences: (patch: Partial<BriefingPreferences>) =>
+    requestJson<BriefingPreferences>('/api/v1/briefings/preferences', {
+      method: 'POST',
+      body: JSON.stringify(patch),
+    }),
+  getPendingBriefings: (channel: 'desktop' | 'web' = 'web', ledgerId?: string) => {
+    const q = new URLSearchParams({ channel, wait_sec: '0' });
+    if (ledgerId) q.set('ledger_id', ledgerId);
+    return requestJson<{ channel: string; ledger_id: string; items: BriefingPendingItem[] }>(
+      `/api/v1/briefings/pending?${q.toString()}`
+    );
+  },
+  ackBriefing: (briefingId: string, channel: 'desktop' | 'web' | 'android', action: 'delivered' | 'read' = 'delivered') =>
+    requestJson<{ status: string; briefing_id: string }>('/api/v1/briefings/ack', {
+      method: 'POST',
+      body: JSON.stringify({ briefing_id: briefingId, channel, action }),
+    }),
+  testBriefingNotification: (channel: 'desktop' | 'web' = 'web') =>
+    requestJson<{ status: string; channel: string; item: BriefingPendingItem }>('/api/v1/briefings/test', {
+      method: 'POST',
+      body: JSON.stringify({ channel }),
+    }),
 };

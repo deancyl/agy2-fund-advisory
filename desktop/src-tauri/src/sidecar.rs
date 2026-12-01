@@ -190,6 +190,10 @@ impl SidecarManager {
         }
     }
 
+    pub fn current_endpoint(&self) -> (u16, String) {
+        (self.port, self.auth_token.clone())
+    }
+
     pub fn stop(&mut self) {
         if let Some(mut ch) = self.child.take() {
             let _ = ch.kill();
@@ -223,6 +227,7 @@ impl SidecarManager {
             .env("PYTHONIOENCODING", "utf-8")
             .env("AGY2_DATA_DIR", &self.data_dir)
             .env("AGY2_AUTH_TOKEN", &token)
+            .env("AGY2_DESKTOP_SHELL", "1")
             .stdin(Stdio::null());
 
         if let Some(f) = log_out {

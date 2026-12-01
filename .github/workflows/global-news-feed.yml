@@ -1,0 +1,55 @@
+name: Global Free News Intelligence Feed (news-latest)
+
+on:
+  schedule:
+    # 交易日周一至周五提前 25~40 分钟错峰触发（规避 GitHub Actions Cron 抖动）：
+    # 22:30 UTC = 次日 06:30 CST (美股收盘 & 凌晨美联储决议后)
+    - cron: '30 22 * * 0-4'
+    # 00:05 UTC = 08:05 CST (供 08:45 盘前简报)
+    - cron: '5 0 * * 1-5'
+    # 03:10 UTC = 11:10 CST (供 11:35 午休简报)
+    - cron: '10 3 * * 1-5'
+    # 06:05 UTC = 14:05 CST (供 14:30 尾盘简报)
+    - cron: '5 6 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  TZ: Asia/Shanghai
+  PYTHONUTF8: '1'
+
+jobs:
+  fetch-and-publish-news:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Build global_news_latest.json (pure stdlib, zero pip install)
+        run: |
+          python scripts/build_global_news_feed.py --output dist_news/global_news_latest.json
+
+      - name: Publish to rolling Release news-latest (zero git commit)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="news-latest"
+          NOTES="AGY2 Global Free Authoritative News & Macro Calendar Snapshot ($(date '+%Y-%m-%d %H:%M CST')). Pure public news & official RSS metadata (0 user data)."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist_news/global_news_latest.json --clobber
+            gh release edit "$TAG" --notes "$NOTES"
+          else
+            gh release create "$TAG" \
+              dist_news/global_news_latest.json \
+              --title "news-latest" \
+              --notes "$NOTES" \
+              --latest=false
+          fi

@@ -1,5 +1,21 @@
 # Changelog
 
+## [v2.8.0] - 2026-12-01
+
+### 主动通知与每日三时段纯本地简报系统（阶段 A）× 四层金字塔消息源 × G1 全球权威双轨情报
+- **交易日三时段确定性简报引擎（Python & Rust `agy2-core` 100% 同构）**：
+  - 新增 `AGY2_FundAdvisory/briefing_engine.py`、`briefing_scheduler.py` 与 Rust `mobile/agy2-core/src/{briefing.rs,news_feed.rs,trade_calendar.rs}`，覆盖**盘前 `08:45`（隔夜影响摘要 + 盘前客观预期锚落盘）**、**午休 `11:35`（半日穿透估值 + 符合/强于/弱于预期核对 + 诚实归因）**、**尾盘 `14:30`（`14:30~14:50` 必达操作建议，无动作必推 `HOLD_STEADY`，离线必标 `OFFLINE_HOLD`）**；
+  - 坚守零 LLM 纯本地事实卡片与归因诚实底线：无显著催化必直写“无显著突发消息，属常规波动/跟盘”，空仓自动切换全市场宏观摘要，通知栏默认金额脱敏防旁窥；
+  - A 股真实交易日历统一打入 `PUBLIC_BUNDLE_WHITELIST` 与移动端 `bundle_meta.json`（`schema_version: 1.3`），并原子落盘 `briefings/trade_calendar.json`，非交易日与法定节假日 100% 静默。
+- **四层金字塔消息源 + 方案 G1 全球免费权威情报双轨（零代理探测）**：
+  - **轨道 A（纯境内直连必通）**：L1 东财 F10 持仓官方公告（只保留限购/分红/换经理/清盘 4 类高价值事件）+ L2 东财 101 焦点（31h 覆盖）与华尔街见闻标红（地缘黑天鹅分级放行）+ L3 东财 `push2` 外盘批量实时与全球宏观预期/公布值 + L4 降噪补充；
+  - **轨道 B（GitHub Actions `news-latest` 独立 Release，零 git commit 污染）**：新增 `.github/workflows/global-news-feed.yml` 与 `scripts/build_global_news_feed.py`，交易日每日 4 次聚合美联储/欧央行/香港金管局/CNBC 官方 RSS 与全球宏观日历，客户端经国内加速镜像免代理拉取（6 小时鲜度门禁 + 双源交叉印证加权，超时自动静默回退轨道 A）。
+- **三端送达与前端私行级交互体验**：
+  - **Windows 桌面端**：集成 `tauri-plugin-notification` + `ureq` 唯一单例长轮询托盘通道，支持关闭主窗后准点弹出原生 Toast 与托盘右键「查看今日三时段简报」；
+  - **Web 浏览器端**：新增 `web/src/utils/browserNotification.ts`，支持用户点击授权的原生浏览器系统通知、多标签页 `localStorage` 幂等去重、以及桌面壳下自动互斥防双弹；
+  - **Android 阶段 A**：升级 `scripts/patch_android_edge_to_edge.py` 支持三时段 A 股交易日历闹钟、重启恢复 `BootReceiver` 与通知点击直达对应简报卡；
+  - **前端 UI**：新增 `BriefingDrawer.tsx` 简报抽屉、TopBar 未读轻入口（移动端收拢入「更多」菜单零溢出）及设置中心「主动简报与三时段通知设置」面板。
+
 ## [v2.7.3] - 2026-11-30
 
 ### 底层量化正确性修复 × PIT 双轨样本外验真 × 组合防守深化 × 移动端顶栏重构

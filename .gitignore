@@ -45,6 +45,7 @@ data/research/*
 data/derivatives/*
 data/*.duckdb
 data/backups/*
+data/briefings/*
 scratch/
 !data/cache/.gitkeep
 !data/master/.gitkeep

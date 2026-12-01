@@ -81,6 +81,8 @@ pub struct BundleMeta {
     pub macro_credit: Option<serde_json::Value>,
     #[serde(default)]
     pub paper_trading: Option<serde_json::Value>,
+    #[serde(default)]
+    pub trade_calendar: Vec<String>,
 }
 
 #[derive(Debug, Clone)]

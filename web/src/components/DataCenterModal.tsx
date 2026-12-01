@@ -13,8 +13,9 @@ import {
   Trash2,
   Download,
   Shield,
+  Bell,
 } from 'lucide-react';
-import { api } from '../api/client';
+import { api, type BriefingPreferences, type BriefingSlot } from '../api/client';
 import { useWorkbench, type DataCenterTab, type MainTab } from '../context/WorkbenchContext';
 import {
   exportJsonNativeOrWeb,
@@ -23,10 +24,20 @@ import {
   getNativePrivacyShield,
   isAndroidNativeBridgeAvailable,
   setNativeBiometricLock,
+  setNativeBriefingSchedule,
   setNativeCutoffReminder,
   setNativePrivacyShield,
   triggerNativeHaptic,
 } from '../utils/androidNative';
+import {
+  getBrowserNotificationPermission,
+  getLocalWebNotifOptIn,
+  getNotificationHostEnvironment,
+  isBrowserNotificationSupported,
+  requestBrowserNotificationPermission,
+  setLocalWebNotifOptIn,
+  showBrowserNotification,
+} from '../utils/browserNotification';
 
 interface EditableImportRow {
   uid: string;
@@ -111,6 +122,105 @@ export function DataCenterModal() {
   const [biometricLock, setBiometricLockState] = useState<boolean>(() => getNativeBiometricLock());
   const [cutoffReminder, setCutoffReminderState] = useState<boolean>(() => getNativeCutoffReminder());
   const [exportingLedger, setExportingLedger] = useState(false);
+
+  // 主动三时段简报与通知设置
+  const hostEnv = getNotificationHostEnvironment();
+  const [briefingPrefs, setBriefingPrefs] = useState<BriefingPreferences | null>(null);
+  const [savingBriefingPrefs, setSavingBriefingPrefs] = useState(false);
+  const [webNotifPerm, setWebNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
+    getBrowserNotificationPermission()
+  );
+  const [webNotifOptIn, setWebNotifOptInState] = useState<boolean>(() => getLocalWebNotifOptIn());
+
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'lakehouse') return;
+    let alive = true;
+    setWebNotifPerm(getBrowserNotificationPermission());
+    setWebNotifOptInState(getLocalWebNotifOptIn());
+    api
+      .getBriefingPreferences()
+      .then((p) => {
+        if (alive) setBriefingPrefs(p);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [isOpen, activeTab]);
+
+  const updateBriefingPrefs = async (patch: Partial<BriefingPreferences>) => {
+    setSavingBriefingPrefs(true);
+    try {
+      const saved = await api.saveBriefingPreferences(patch);
+      setBriefingPrefs(saved);
+      if (hasAndroidNative) {
+        setNativeBriefingSchedule({
+          enabled: saved.enabled,
+          slots: saved.slots,
+        });
+      }
+      pushToast('主动简报与通知偏好已保存', 'success');
+    } catch (e) {
+      pushToast(e instanceof Error ? e.message : '保存通知偏好失败', 'error');
+    } finally {
+      setSavingBriefingPrefs(false);
+    }
+  };
+
+  const handleToggleBrowserNotification = async () => {
+    if (!isBrowserNotificationSupported()) {
+      pushToast('当前浏览器环境或非安全连接不支持原生通知（需使用 localhost 或 HTTPS）', 'warning');
+      return;
+    }
+    if (webNotifOptIn && webNotifPerm === 'granted') {
+      setLocalWebNotifOptIn(false);
+      setWebNotifOptInState(false);
+      await updateBriefingPrefs({ browser_notification_enabled: false });
+      return;
+    }
+    const perm = await requestBrowserNotificationPermission();
+    setWebNotifPerm(perm);
+    if (perm === 'granted') {
+      setLocalWebNotifOptIn(true);
+      setWebNotifOptInState(true);
+      await updateBriefingPrefs({ browser_notification_enabled: true });
+      pushToast('已开启浏览器原生通知（保持页面开启时将在三时段准时弹出）', 'success');
+    } else if (perm === 'denied') {
+      pushToast('浏览器已拦截通知权限，请点击地址栏左侧锁形图标手动放行', 'warning');
+    }
+  };
+
+  const handleSendTestNotification = async () => {
+    if (hostEnv === 'desktop') {
+      try {
+        await api.testBriefingNotification('desktop');
+        pushToast('已发送 Windows 系统托盘测试通知，请留意右下角弹窗', 'success');
+      } catch (e) {
+        pushToast(e instanceof Error ? e.message : '发送桌面测试通知失败', 'error');
+      }
+      return;
+    }
+    if (hostEnv === 'web') {
+      if (getBrowserNotificationPermission() !== 'granted') {
+        const perm = await requestBrowserNotificationPermission();
+        setWebNotifPerm(perm);
+        if (perm !== 'granted') {
+          pushToast('请先允许浏览器通知权限后再测试', 'warning');
+          return;
+        }
+        setLocalWebNotifOptIn(true);
+        setWebNotifOptInState(true);
+      }
+      const res = await api.testBriefingNotification('web').catch(() => null);
+      const item = res?.item;
+      const ok = showBrowserNotification({
+        briefingId: item?.briefing_id || `test:${Date.now()}`,
+        title: item?.title || 'AGY2 主动简报 · 浏览器通知测试',
+        body: item?.body || '浏览器通知通道工作正常（默认隐藏具体金额防旁窥）。',
+      });
+      pushToast(ok ? '已弹出浏览器系统测试通知' : '浏览器拦截了弹窗，请检查系统专注助手或网站权限', ok ? 'success' : 'warning');
+    }
+  };
 
   const handleExportCurrentLedger = async () => {
     setExportingLedger(true);
@@ -770,6 +880,213 @@ export function DataCenterModal() {
                   <RefreshCw className={`w-3.5 h-3.5 ${syncingDaily ? 'animate-spin' : ''}`} />
                   <span>{syncingDaily ? '同步中...' : '立即安全日更'}</span>
                 </button>
+              </div>
+
+              <div className="p-3.5 rounded-md bg-white border border-slate-200 space-y-3" data-testid="proactive-briefing-settings">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-bold text-slate-900 inline-flex items-center gap-1.5">
+                    <Bell className="w-4 h-4 text-blue-700" />
+                    <span>主动简报与三时段通知设置</span>
+                  </div>
+                  <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[10px] font-semibold">
+                    {hostEnv === 'desktop'
+                      ? 'Windows 托盘原生通道'
+                      : hostEnv === 'android'
+                        ? 'Android 交易日历闹钟'
+                        : 'Web 浏览器通道'}
+                  </span>
+                </div>
+
+                {briefingPrefs && (
+                  <div className="space-y-2.5 text-[11px]">
+                    <div className="flex items-center justify-between gap-3 py-1.5 border-b border-slate-100">
+                      <div>
+                        <div className="font-semibold text-slate-800">启用交易日三时段主动简报</div>
+                        <div className="text-slate-500">按中国 A 股真实交易日历执行，周末及法定节假日 100% 静默</div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={savingBriefingPrefs}
+                        onClick={() => void updateBriefingPrefs({ enabled: !briefingPrefs.enabled })}
+                        className={`px-2.5 py-1 rounded text-[11px] font-semibold border shrink-0 cursor-pointer ${
+                          briefingPrefs.enabled
+                            ? 'bg-[#0A1628] text-white border-[#0A1628]'
+                            : 'bg-slate-50 text-slate-600 border-slate-200'
+                        }`}
+                      >
+                        {briefingPrefs.enabled ? '已开启' : '已关闭'}
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'pre_market', label: '盘前隔夜', hint: '07:00~09:20' },
+                          { id: 'midday', label: '午休复盘', hint: '11:30~12:45' },
+                          { id: 'pre_close', label: '尾盘必达', hint: '14:30~14:50' },
+                        ] as Array<{ id: BriefingSlot; label: string; hint: string }>
+                      ).map((s) => {
+                        const cfg = briefingPrefs.slots[s.id];
+                        return (
+                          <div key={s.id} className="rounded-md border border-slate-200 bg-slate-50/70 p-2 space-y-1.5">
+                            <div className="flex items-center justify-between">
+                              <span className="font-semibold text-slate-800">{s.label}</span>
+                              <input
+                                type="checkbox"
+                                aria-label={`启用${s.label}简报`}
+                                checked={cfg.enabled}
+                                disabled={!briefingPrefs.enabled || savingBriefingPrefs}
+                                onChange={(e) =>
+                                  void updateBriefingPrefs({
+                                    slots: {
+                                      ...briefingPrefs.slots,
+                                      [s.id]: { ...cfg, enabled: e.target.checked },
+                                    },
+                                  })
+                                }
+                                className="cursor-pointer accent-[#0A1628]"
+                              />
+                            </div>
+                            <input
+                              type="time"
+                              aria-label={`${s.label}推送时间`}
+                              value={cfg.time}
+                              disabled={!briefingPrefs.enabled || !cfg.enabled || savingBriefingPrefs}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (/^\d{2}:\d{2}$/.test(val)) {
+                                  void updateBriefingPrefs({
+                                    slots: {
+                                      ...briefingPrefs.slots,
+                                      [s.id]: { ...cfg, time: val },
+                                    },
+                                  });
+                                }
+                              }}
+                              className="w-full px-2 py-1 rounded border border-slate-200 bg-white font-mono text-xs text-slate-900"
+                            />
+                            <div className="text-[10px] text-slate-400">允许范围 {s.hint}</div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="divide-y divide-slate-100">
+                      <div className="py-2 flex items-center justify-between gap-3">
+                        <div>
+                          <div className="font-semibold text-slate-800">通知栏隐藏具体金额与盈亏（防旁窥）</div>
+                          <div className="text-slate-500">默认开启；弹窗仅展示涨跌幅与操作方向，不暴露持仓元数</div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={savingBriefingPrefs}
+                          onClick={() =>
+                            void updateBriefingPrefs({
+                              mask_amounts_in_notification: !briefingPrefs.mask_amounts_in_notification,
+                            })
+                          }
+                          className={`px-2.5 py-1 rounded text-[11px] font-semibold border shrink-0 cursor-pointer ${
+                            briefingPrefs.mask_amounts_in_notification
+                              ? 'bg-[#0A1628] text-white border-[#0A1628]'
+                              : 'bg-slate-50 text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          {briefingPrefs.mask_amounts_in_notification ? '已脱敏' : '显示全文'}
+                        </button>
+                      </div>
+
+                      <div className="py-2 flex items-center justify-between gap-3">
+                        <div>
+                          <div className="font-semibold text-slate-800">启用全球权威情报包（免代理镜像加速）</div>
+                          <div className="text-slate-500">经国内镜像拉取 GitHub 云端聚合的央行/全球宏观数据，超时自动无缝回退国内源</div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={savingBriefingPrefs}
+                          onClick={() =>
+                            void updateBriefingPrefs({
+                              enable_global_intel_pack: !briefingPrefs.enable_global_intel_pack,
+                            })
+                          }
+                          className={`px-2.5 py-1 rounded text-[11px] font-semibold border shrink-0 cursor-pointer ${
+                            briefingPrefs.enable_global_intel_pack
+                              ? 'bg-[#0A1628] text-white border-[#0A1628]'
+                              : 'bg-slate-50 text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          {briefingPrefs.enable_global_intel_pack ? '已开启' : '仅国内源'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* 环境自适应送达通道卡片 */}
+                    <div className="rounded-md bg-slate-50 border border-slate-200 p-2.5 space-y-2">
+                      {hostEnv === 'desktop' ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="font-semibold text-slate-800">Windows 系统托盘原生通知 · 运行中</div>
+                            <div className="text-slate-500">关闭主窗口隐藏到托盘后仍按时弹出，已自动禁用浏览器重复弹窗</div>
+                          </div>
+                          <button
+                            type="button"
+                            data-testid="btn-test-desktop-notification"
+                            onClick={() => void handleSendTestNotification()}
+                            className="px-3 py-1.5 rounded bg-[#0A1628] text-white font-semibold hover:bg-slate-800 cursor-pointer shrink-0"
+                          >
+                            发送测试通知
+                          </button>
+                        </div>
+                      ) : hostEnv === 'web' ? (
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="font-semibold text-slate-800">
+                                浏览器系统通知（
+                                {webNotifPerm === 'granted' && webNotifOptIn
+                                  ? '已开启'
+                                  : webNotifPerm === 'denied'
+                                    ? '已被浏览器拦截'
+                                    : webNotifPerm === 'unsupported'
+                                      ? '当前环境不支持'
+                                      : '未开启'}
+                                ）
+                              </div>
+                              <div className="text-slate-500">
+                                浏览器通知需保持至少一个 AGY2 页面标签开启；关闭后可在顶部「简报」随时补看当日全部归档
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                data-testid="btn-toggle-browser-notification"
+                                onClick={() => void handleToggleBrowserNotification()}
+                                className={`px-2.5 py-1.5 rounded font-semibold border cursor-pointer ${
+                                  webNotifOptIn && webNotifPerm === 'granted'
+                                    ? 'bg-[#0A1628] text-white border-[#0A1628]'
+                                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                                }`}
+                              >
+                                {webNotifOptIn && webNotifPerm === 'granted' ? '关闭浏览器通知' : '开启浏览器通知'}
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="btn-test-web-notification"
+                                onClick={() => void handleSendTestNotification()}
+                                className="px-2.5 py-1.5 rounded bg-blue-600 text-white font-semibold hover:bg-blue-700 cursor-pointer"
+                              >
+                                测试弹窗
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="text-slate-600">
+                          Android 端已同步三时段 A 股交易日历闹钟（休市日自动跳过），点击通知直达对应时段简报卡片。
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="p-3.5 rounded-md bg-white border border-slate-200 space-y-2.5" data-testid="mobile-default-tab-setting">
