@@ -587,7 +587,7 @@ def test_v281_android_patcher_system_notification_and_jni_contract():
         "BriefingBridge.kt",
         "BriefingWorker.kt",
         "computeBriefingJson",
-        "androidx.work:work-runtime-ktx",
+        "goAsync",
         "SCHEDULE_EXACT_ALARM",
         "IMPORTANCE_HIGH",
         "BigTextStyle",

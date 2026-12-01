@@ -7,8 +7,8 @@ Patch Tauri 2 generated Android project (`mobile/src-tauri/gen/android/`) so:
    - Permissions: INTERNET, USE_BIOMETRIC, POST_NOTIFICATIONS, RECEIVE_BOOT_COMPLETED, SCHEDULE_EXACT_ALARM
    - Registers non-exported `CutoffReminderReceiver` (3-slot A-share calendar-aware exact alarms)
      & `BootReceiver` (restores enabled alarms after device reboot)
-2. Headless JNI + WorkManager real system notification pipeline (v2.8.1):
-   - Injects `androidx.work:work-runtime-ktx:2.9.1` into `app/build.gradle.kts`
+2. Headless JNI + BroadcastReceiver.goAsync() real system notification pipeline (v2.8.1):
+   - Zero external WorkManager/androidx.startup dependencies (prevents Tauri 2 startup crashes)
    - Generates `BriefingBridge.kt` loading `agy2_mobile_lib` for headless Rust briefing computation
    - Generates `BriefingWorker.kt` posting `IMPORTANCE_HIGH` `BigTextStyle` Android system notifications
      with real calculated briefing content (falling back gracefully if offline)
@@ -64,23 +64,14 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
-import androidx.work.Worker
-import androidx.work.WorkerParameters
 import org.json.JSONObject
 
-class BriefingWorker(
-  appContext: Context,
-  params: WorkerParameters
-) : Worker(appContext, params) {
-
-  override fun doWork(): Result {
-    val slot = inputData.getString(CutoffReminderReceiver.EXTRA_BRIEFING_SLOT)
-      ?.takeIf { it.isNotBlank() } ?: "pre_close"
-
+object BriefingWorker {
+  fun runAndNotify(appContext: Context, slot: String) {
     var title = defaultTitle(slot)
     var body = defaultFallbackBody(slot)
     try {
-      val raw = BriefingBridge.computeBriefingSafe(applicationContext.filesDir.absolutePath, slot)
+      val raw = BriefingBridge.computeBriefingSafe(appContext.filesDir.absolutePath, slot)
       val obj = JSONObject(raw)
       if (obj.optBoolean("ok", false)) {
         val t = obj.optString("title", "").trim()
@@ -91,13 +82,10 @@ class BriefingWorker(
     } catch (_: Throwable) {
       // 网络受限或内核异常时优雅回退为清晰提醒，确保不遗漏关键时间点
     }
-
-    postSystemNotification(applicationContext, slot, title, body)
-    return Result.success()
+    postSystemNotification(appContext, slot, title, body)
   }
 
-  companion object {
-    const val CHANNEL_ID = "agy2_daily_briefing_v2"
+  const val CHANNEL_ID = "agy2_daily_briefing_v2"
 
     fun notifIdForSlot(slot: String): Int = when (slot) {
       "pre_market" -> 1401
@@ -119,18 +107,21 @@ class BriefingWorker(
     }
 
     fun ensureChannel(context: Context) {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val ch = NotificationChannel(
-          CHANNEL_ID,
-          "AGY2 交易日三时段主动简报",
-          NotificationManager.IMPORTANCE_HIGH
-        ).apply {
-          description = "A股交易日盘前、午休与 14:30 尾盘操作定调（法定休市日自动静默，默认金额脱敏）"
-          enableVibration(true)
-          lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+      try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+          val ch = NotificationChannel(
+            CHANNEL_ID,
+            "AGY2 交易日三时段主动简报",
+            NotificationManager.IMPORTANCE_HIGH
+          ).apply {
+            description = "A股交易日盘前、午休与 14:30 尾盘操作定调（法定休市日自动静默，默认金额脱敏）"
+            enableVibration(true)
+            lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+          }
+          nm.createNotificationChannel(ch)
         }
-        nm.createNotificationChannel(ch)
+      } catch (_: Throwable) {
       }
     }
 
@@ -167,7 +158,6 @@ class BriefingWorker(
         false
       }
     }
-  }
 }
 """
 
@@ -176,10 +166,6 @@ CUTOFF_RECEIVER_KT = """package com.agy2.fundadvisory
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import androidx.work.Data
-import androidx.work.ExistingWorkPolicy
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
@@ -192,32 +178,28 @@ class CutoffReminderReceiver : BroadcastReceiver() {
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     if (!MainActivity.isSlotEnabled(prefs, slot)) return
 
-    val cal = Calendar.getInstance()
-    if (isChineseTradingDay(context, cal)) {
-      try {
-        val data = Data.Builder()
-          .putString(EXTRA_BRIEFING_SLOT, slot)
-          .build()
-        val req = OneTimeWorkRequestBuilder<BriefingWorker>()
-          .setInputData(data)
-          .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(
-          "agy2_briefing_$slot",
-          ExistingWorkPolicy.REPLACE,
-          req
-        )
-      } catch (_: Throwable) {
-        BriefingWorker.postSystemNotification(
-          context,
-          slot,
-          BriefingWorker.defaultTitle(slot),
-          BriefingWorker.defaultFallbackBody(slot)
-        )
-      }
-    }
-
     // Re-schedule next trading-day exact alarm cleanly for this slot
     MainActivity.scheduleSlotAlarm(context, slot)
+
+    val cal = Calendar.getInstance()
+    if (isChineseTradingDay(context, cal)) {
+      val pending = goAsync()
+      val appCtx = context.applicationContext
+      Thread {
+        try {
+          BriefingWorker.runAndNotify(appCtx, slot)
+        } catch (_: Throwable) {
+          BriefingWorker.postSystemNotification(
+            appCtx,
+            slot,
+            BriefingWorker.defaultTitle(slot),
+            BriefingWorker.defaultFallbackBody(slot)
+          )
+        } finally {
+          pending.finish()
+        }
+      }.start()
+    }
   }
 
   companion object {
@@ -894,17 +876,9 @@ def _ensure_manifest_attr(app_open_tag: str, attr: str, value: str) -> str:
 
 
 def _patch_app_gradle(gradle_path: Path) -> None:
-    if not gradle_path.is_file():
-        return
-    txt = gradle_path.read_text(encoding="utf-8")
-    dep = '    implementation("androidx.work:work-runtime-ktx:2.9.1")'
-    if "work-runtime-ktx" not in txt:
-        m = re.search(r"dependencies\s*\{", txt)
-        if m:
-            idx = m.end()
-            txt = txt[:idx] + "\n" + dep + txt[idx:]
-            gradle_path.write_text(txt, encoding="utf-8")
-            print(f"[OK] Added androidx.work:work-runtime-ktx to {gradle_path}")
+    # Intentionally a no-op: background headless JNI runs via native BroadcastReceiver.goAsync()
+    # without injecting androidx.work:work-runtime-ktx (which can conflict with Tauri 2 startup).
+    return
 
 
 def patch_android_project(android_gen_dir: Path) -> None:
