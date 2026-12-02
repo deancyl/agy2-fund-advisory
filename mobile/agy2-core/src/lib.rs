@@ -657,4 +657,161 @@ mod tests {
             assert!((0.0..=1.01).contains(&f), "asset_classes must be 0..1 fraction, got {f}");
         }
     }
+
+    #[test]
+    fn test_v284_ledger_lifecycle_holding_days_fifo_batch_delete_json_sync_and_undo() {
+        let raw = build_synthetic_compact_bundle();
+        let td = tempfile::tempdir().unwrap();
+        let engine = Agy2Engine::from_tar_gz_bytes(&raw, td.path().to_path_buf())
+            .unwrap()
+            .with_network(false);
+
+        // 1. Ledger CRUD: create (¥0), rename + cash, clone, protected delete rejected, custom delete + undo
+        let created = engine
+            .dispatch("POST", "/api/v1/ledgers", Some(r#"{"name":"我的2026实盘","initial_cash":0}"#))
+            .unwrap();
+        let lid = created["ledger_id"].as_str().unwrap().to_string();
+        assert_eq!(created["available_cash"].as_f64().unwrap(), 0.0);
+
+        let patched = engine
+            .dispatch(
+                "PATCH",
+                &format!("/api/v1/ledgers/{lid}"),
+                Some(r#"{"name":"2026核心仓","available_cash":2500.5}"#),
+            )
+            .unwrap();
+        assert_eq!(patched["name"], "2026核心仓");
+        assert!(patched["undo_snapshot_id"].as_str().unwrap().starts_with("snap_"));
+
+        let cloned = engine
+            .dispatch("POST", &format!("/api/v1/ledgers/{lid}/clone"), Some(r#"{"target_name":"模拟演练"}"#))
+            .unwrap();
+        let clone_id = cloned["ledger_id"].as_str().unwrap().to_string();
+        assert_ne!(clone_id, lid);
+
+        // Protected my_ledger cannot be deleted
+        assert!(engine.dispatch("DELETE", "/api/v1/ledgers/my_ledger", None).is_err());
+
+        // Custom ledger can be deleted
+        let del_l = engine.dispatch("DELETE", &format!("/api/v1/ledgers/{clone_id}"), None).unwrap();
+        assert_eq!(del_l["deleted"], true);
+
+        // Switch back to lid
+        engine
+            .dispatch("POST", "/api/v1/ledgers/active", Some(&format!(r#"{{"ledger_id":"{lid}"}}"#)))
+            .unwrap();
+
+        // 2. Dual-mode reconcile (amount + pnl + holding_days=35), then FIFO append (holding_days=2)
+        let r1 = engine
+            .dispatch(
+                "POST",
+                "/api/v1/holdings/reconcile",
+                Some(&format!(
+                    r#"{{"ledger_id":"{lid}","updates":[{{"fund_code":"011613","fund_name":"华夏科创50ETF联接C","mode":"overwrite","input_mode":"amount","market_value":5000,"floating_pnl":500,"current_nav":2.0,"holding_days":35}}]}}"#
+                )),
+            )
+            .unwrap();
+        assert_eq!(r1["applied"], true);
+        assert!(r1["undo_snapshot_id"].as_str().unwrap().starts_with("snap_"));
+
+        let h1 = engine.dispatch("GET", &format!("/api/v1/holdings?ledger_id={lid}"), None).unwrap();
+        let item1 = &h1["items"][0];
+        assert!((item1["shares"].as_f64().unwrap() - 2500.0).abs() < 0.01);
+        assert!((item1["cost_price"].as_f64().unwrap() - 1.8).abs() < 0.001);
+        assert_eq!(item1["holding_days"].as_i64().unwrap(), 35);
+        assert_eq!(item1["redemption_fee_status"]["fee_rate_pct"].as_f64().unwrap(), 0.0);
+
+        engine
+            .dispatch(
+                "POST",
+                "/api/v1/holdings/reconcile",
+                Some(&format!(
+                    r#"{{"ledger_id":"{lid}","updates":[{{"fund_code":"011613","fund_name":"华夏科创50ETF联接C","mode":"append","input_mode":"amount","market_value":1000,"current_nav":2.0,"holding_days":2}}]}}"#
+                )),
+            )
+            .unwrap();
+        let h2 = engine.dispatch("GET", &format!("/api/v1/holdings?ledger_id={lid}"), None).unwrap();
+        let item2 = &h2["items"][0];
+        assert_eq!(item2["batches_count"].as_u64().unwrap(), 2);
+        assert!((item2["safe_shares"].as_f64().unwrap() - 2500.0).abs() < 0.01);
+        assert!((item2["locked_shares"].as_f64().unwrap() - 500.0).abs() < 0.01);
+        assert_eq!(item2["min_holding_days"].as_i64().unwrap(), 2);
+        assert_eq!(item2["max_holding_days"].as_i64().unwrap(), 35);
+        assert_eq!(item2["redemption_fee_status"]["fee_rate_pct"].as_f64().unwrap(), 1.5);
+
+        // 3. Add 2 tail holdings, export JSON, batch delete & undo rollback
+        engine
+            .dispatch(
+                "POST",
+                "/api/v1/holdings/reconcile",
+                Some(&format!(
+                    r#"{{"ledger_id":"{lid}","updates":[
+                        {{"fund_code":"000058","fund_name":"华夏中小板ETF联接A","input_mode":"amount","market_value":120,"current_nav":1.2,"holding_days":45}},
+                        {{"fund_code":"005561","fund_name":"创金合信红利低波A","input_mode":"amount","market_value":150,"current_nav":2.0,"holding_days":60}}
+                    ]}}"#
+                )),
+            )
+            .unwrap();
+
+        let exported = engine.dispatch("GET", &format!("/api/v1/ledger/export?ledger_id={lid}"), None).unwrap();
+        assert_eq!(exported["holdings"].as_object().unwrap().len(), 3);
+
+        let bdel = engine
+            .dispatch(
+                "POST",
+                "/api/v1/holdings/batch_delete",
+                Some(&format!(r#"{{"ledger_id":"{lid}","fund_codes":["000058","005561"]}}"#)),
+            )
+            .unwrap();
+        assert_eq!(bdel["deleted_count"].as_u64().unwrap(), 2);
+        let undo_id = bdel["undo_snapshot_id"].as_str().unwrap().to_string();
+        assert_eq!(
+            engine.dispatch("GET", &format!("/api/v1/holdings?ledger_id={lid}"), None).unwrap()["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Undo restores all 3 holdings!
+        engine
+            .dispatch("POST", "/api/v1/backups/restore", Some(&format!(r#"{{"snapshot_id":"{undo_id}"}}"#)))
+            .unwrap();
+        assert_eq!(
+            engine.dispatch("GET", &format!("/api/v1/holdings?ledger_id={lid}"), None).unwrap()["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+
+        // 4. Manual backup + JSON import into new ledger + Watchlist remove/reset parity
+        let mb = engine.dispatch("POST", "/api/v1/backups", Some(r#"{"reason":"手动备份测试"}"#)).unwrap();
+        assert_eq!(mb["created"], true);
+        let lid2 = engine
+            .dispatch("POST", "/api/v1/ledgers", Some(r#"{"name":"JSON导入验证","initial_cash":0}"#))
+            .unwrap()["ledger_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let imp_body = serde_json::json!({
+            "ledger_id": lid2,
+            "holdings": exported["holdings"],
+            "available_cash": exported["available_cash"],
+            "replace_existing": true
+        });
+        let imp_res = engine
+            .dispatch("POST", "/api/v1/ledger/import", Some(&imp_body.to_string()))
+            .unwrap();
+        assert_eq!(imp_res["holdings_count"].as_u64().unwrap(), 3);
+
+        // Watchlist add + remove parity
+        engine
+            .dispatch("POST", "/api/v1/watchlist", Some(r#"{"action":"add","code":"110020","name":"沪深300"}"#))
+            .unwrap();
+        let wl_rm = engine
+            .dispatch("POST", "/api/v1/watchlist", Some(r#"{"action":"remove","code":"110020"}"#))
+            .unwrap();
+        assert!(wl_rm["items"].as_array().unwrap().is_empty());
+    }
 }

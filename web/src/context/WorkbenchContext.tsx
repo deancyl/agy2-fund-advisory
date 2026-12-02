@@ -72,6 +72,7 @@ export interface ToastMessage {
   id: number;
   text: string;
   tone?: 'default' | 'success' | 'warning' | 'error';
+  undoSnapshotId?: string;
 }
 
 const SNAPSHOT_STORAGE_KEY = 'agy2_saved_snapshots_v1';
@@ -135,9 +136,13 @@ interface WorkbenchContextValue {
   refreshTick: number;
   syncingDaily: boolean;
   switchLedger: (id: string) => Promise<void>;
-  createLedger: (name: string, initialCash?: number) => Promise<void>;
+  createLedger: (name: string, initialCash?: number, description?: string) => Promise<void>;
+  updateLedger: (ledgerId: string, payload: { name?: string; description?: string; available_cash?: number }) => Promise<void>;
+  deleteLedger: (ledgerId: string) => Promise<void>;
+  cloneLedger: (ledgerId: string, targetName?: string) => Promise<void>;
+  undoSnapshot: (snapshotId: string, toastId?: number) => Promise<void>;
   refreshAll: () => Promise<void>;
-  notifyDataMutated: (msg: string) => Promise<void>;
+  notifyDataMutated: (msg: string, undoSnapshotId?: string | null) => Promise<void>;
   syncLakehouseDaily: () => Promise<void>;
 
   // 量化实验室核心状态（切 Tab 保活，后台求解不中断）
@@ -209,7 +214,7 @@ interface WorkbenchContextValue {
   openConfirm: (cfg: ConfirmModalConfig) => void;
   closeConfirm: () => void;
   toasts: ToastMessage[];
-  pushToast: (text: string, tone?: ToastMessage['tone']) => void;
+  pushToast: (text: string, tone?: ToastMessage['tone'], undoSnapshotId?: string | null) => void;
 }
 
 const WorkbenchContext = createContext<WorkbenchContextValue | null>(null);
@@ -283,13 +288,20 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastSeqRef = useRef(0);
 
-  const pushToast = useCallback((text: string, tone: ToastMessage['tone'] = 'default') => {
-    const id = ++toastSeqRef.current;
-    setToasts((prev) => [...prev.slice(-2), { id, text, tone }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3400);
-  }, []);
+  const pushToast = useCallback(
+    (text: string, tone: ToastMessage['tone'] = 'default', undoSnapshotId?: string | null) => {
+      const id = ++toastSeqRef.current;
+      const snapId = undoSnapshotId && String(undoSnapshotId).trim() ? String(undoSnapshotId).trim() : undefined;
+      setToasts((prev) => [...prev.slice(-2), { id, text, tone, undoSnapshotId: snapId }]);
+      setTimeout(
+        () => {
+          setToasts((prev) => prev.filter((t) => t.id !== id));
+        },
+        snapId ? 8500 : 3400
+      );
+    },
+    []
+  );
 
   useEffect(() => {
     try {
@@ -562,14 +574,63 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   );
 
   const createLedger = useCallback(
-    async (name: string, initialCash = 0) => {
-      const res = await api.createLedger(name.trim(), initialCash);
+    async (name: string, initialCash = 0, description?: string) => {
+      const res = await api.createLedger(name.trim(), initialCash, description);
       await loadCore(res.ledger_id, true);
       setRefreshTick((t) => t + 1);
       setActiveTab('holdings');
       pushToast(`已新建账本「${res.name}」`, 'success');
     },
     [loadCore, pushToast, setActiveTab]
+  );
+
+  const updateLedger = useCallback(
+    async (ledgerId: string, payload: { name?: string; description?: string; available_cash?: number }) => {
+      const res = await api.updateLedger(ledgerId, payload);
+      await loadCore(activeLedgerId || ledgerId, true);
+      setRefreshTick((t) => t + 1);
+      pushToast(res.undo_summary || `已更新账本「${res.name}」`, 'success', res.undo_snapshot_id);
+    },
+    [activeLedgerId, loadCore, pushToast]
+  );
+
+  const deleteLedger = useCallback(
+    async (ledgerId: string) => {
+      const res = await api.deleteLedger(ledgerId);
+      const nextId = res.active_ledger_id || '';
+      setActiveLedgerId(nextId);
+      await loadCore(nextId || undefined, true);
+      setRefreshTick((t) => t + 1);
+      pushToast(res.undo_summary || '已删除账本', 'success', res.undo_snapshot_id);
+    },
+    [loadCore, pushToast]
+  );
+
+  const cloneLedger = useCallback(
+    async (ledgerId: string, targetName?: string) => {
+      const res = await api.cloneLedger(ledgerId, targetName);
+      await loadCore(res.ledger_id, true);
+      setRefreshTick((t) => t + 1);
+      pushToast(`已复制为新账本「${res.name}」`, 'success');
+    },
+    [loadCore, pushToast]
+  );
+
+  const undoSnapshot = useCallback(
+    async (snapshotId: string, toastId?: number) => {
+      try {
+        if (toastId !== undefined) {
+          setToasts((prev) => prev.filter((t) => t.id !== toastId));
+        }
+        await api.restoreBackup(snapshotId);
+        await loadCore(undefined, true);
+        setRefreshTick((t) => t + 1);
+        pushToast('已撤销上一步操作并还原账本', 'success');
+      } catch (e) {
+        pushToast(e instanceof Error ? e.message : '撤销失败，请前往冷备快照还原', 'error');
+      }
+    },
+    [loadCore, pushToast]
   );
 
   const refreshAll = useCallback(async () => {
@@ -579,10 +640,10 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   }, [activeLedgerId, loadCore, pushToast]);
 
   const notifyDataMutated = useCallback(
-    async (msg: string) => {
+    async (msg: string, undoSnapshotId?: string | null) => {
       await loadCore(activeLedgerId, true);
       setRefreshTick((t) => t + 1);
-      pushToast(msg, 'success');
+      pushToast(msg, 'success', undoSnapshotId);
     },
     [activeLedgerId, loadCore, pushToast]
   );
@@ -979,6 +1040,10 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     syncingDaily,
     switchLedger,
     createLedger,
+    updateLedger,
+    deleteLedger,
+    cloneLedger,
+    undoSnapshot,
     refreshAll,
     notifyDataMutated,
     syncLakehouseDaily,

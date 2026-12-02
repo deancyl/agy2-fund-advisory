@@ -5,11 +5,13 @@ interface NumericInputProps {
   onChange: (next: number) => void;
   min?: number;
   max?: number;
+  step?: string | number;
   fallback?: number;
   allowDecimal?: boolean;
   className?: string;
   placeholder?: string;
   'aria-label'?: string;
+  'data-testid'?: string;
 }
 
 /**
@@ -27,6 +29,7 @@ export function NumericInput({
   className = '',
   placeholder,
   'aria-label': ariaLabel,
+  'data-testid': dataTestId,
 }: NumericInputProps) {
   const [draft, setDraft] = useState<string>(() => (Number.isFinite(value) ? String(value) : ''));
   const focusedRef = useRef(false);
@@ -62,6 +65,7 @@ export function NumericInput({
       value={draft}
       placeholder={placeholder}
       aria-label={ariaLabel}
+      data-testid={dataTestId}
       className={className}
       onFocus={() => {
         focusedRef.current = true;

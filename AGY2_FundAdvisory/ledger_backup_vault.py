@@ -235,13 +235,23 @@ def restore_ledger_backup(backup_dir_or_id: Union[str, Path], target_dir: Option
         except Exception:
             pass
 
-    # 2. 依次恢复核心受保护账本与索引文件
-    restore_mapping = {
-        "portfolio_state.db": base_root / "portfolio_state.db",
-        "portfolio_ledger.json": base_root / "portfolio_ledger.json",
-        "daily_intraday_est_archive.json": base_root / "data" / "daily_intraday_est_archive.json",
-        "ledgers_index.json": base_root / "data" / "ledgers_index.json",
-    }
+    # 2. 依次恢复核心受保护账本与索引文件（非沙盒模式对齐 create_ledger_cold_backup 的 _resolve_default_path）
+    if target_dir:
+        restore_mapping = {
+            "portfolio_state.db": base_root / "portfolio_state.db",
+            "portfolio_ledger.json": base_root / "portfolio_ledger.json",
+            "daily_intraday_est_archive.json": base_root / "data" / "daily_intraday_est_archive.json",
+            "ledgers_index.json": base_root / "data" / "ledgers_index.json",
+        }
+        dst_ledgers_dir = base_root / "data" / "ledgers"
+    else:
+        restore_mapping = {
+            "portfolio_state.db": _resolve_default_path("portfolio_state.db"),
+            "portfolio_ledger.json": _resolve_default_path("portfolio_ledger.json"),
+            "daily_intraday_est_archive.json": _resolve_default_path("data/daily_intraday_est_archive.json"),
+            "ledgers_index.json": _resolve_default_path("data/ledgers_index.json"),
+        }
+        dst_ledgers_dir = _resolve_default_path("data/ledgers")
 
     success = False
     for fname, target_dst in restore_mapping.items():
@@ -263,7 +273,6 @@ def restore_ledger_backup(backup_dir_or_id: Union[str, Path], target_dir: Option
     # 3. 恢复多账本目录 data/ledgers/* 全部文件
     snap_ledgers_dir = p / "ledgers"
     if snap_ledgers_dir.exists() and snap_ledgers_dir.is_dir():
-        dst_ledgers_dir = base_root / "data" / "ledgers"
         dst_ledgers_dir.mkdir(parents=True, exist_ok=True)
         for snap_lf in snap_ledgers_dir.iterdir():
             if snap_lf.is_file():

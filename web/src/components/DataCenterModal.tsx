@@ -14,6 +14,11 @@ import {
   Download,
   Shield,
   Bell,
+  Pencil,
+  Copy,
+  Lock,
+  Save,
+  Check,
 } from 'lucide-react';
 import {
   api,
@@ -60,6 +65,7 @@ interface EditableImportRow {
   market_value: number;
   shares: number;
   cost_price: number;
+  holding_days: number;
   raw: Record<string, unknown>;
 }
 
@@ -70,6 +76,7 @@ function normalizePreviewRows(items: Array<Record<string, unknown>>): EditableIm
     const mv = Number(it.market_value ?? it.amount ?? 0);
     const sh = Number(it.shares ?? 0);
     const cp = Number(it.cost_price ?? it.current_nav ?? 1);
+    const hd = Number(it.holding_days ?? 30);
     return {
       uid: `${code}_${idx}_${Date.now()}`,
       selected: true,
@@ -78,6 +85,7 @@ function normalizePreviewRows(items: Array<Record<string, unknown>>): EditableIm
       market_value: Number.isFinite(mv) ? mv : 0,
       shares: Number.isFinite(sh) ? sh : 0,
       cost_price: Number.isFinite(cp) && cp > 0 ? cp : 1,
+      holding_days: Number.isFinite(hd) && hd >= 0 ? Math.round(hd) : 30,
       raw: it,
     };
   });
@@ -92,6 +100,9 @@ export function DataCenterModal() {
     ledgers,
     switchLedger,
     createLedger,
+    updateLedger,
+    deleteLedger,
+    cloneLedger,
     notifyDataMutated,
     lakehouse,
     syncingDaily,
@@ -117,17 +128,35 @@ export function DataCenterModal() {
   const [manualName, setManualName] = useState('');
   const [manualAmount, setManualAmount] = useState('');
   const [manualCost, setManualCost] = useState('1.0');
+  const [manualDays, setManualDays] = useState(30);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
 
-  // 新建账本子表单（零 window.prompt）
+  // 新建 & 编辑账本子表单（零 window.prompt）
   const [newLedgerName, setNewLedgerName] = useState('');
   const [newLedgerCash, setNewLedgerCash] = useState('0');
   const [creatingLedger, setCreatingLedger] = useState(false);
+  const [editingLedgerId, setEditingLedgerId] = useState<string | null>(null);
+  const [editLedgerName, setEditLedgerName] = useState('');
+  const [editLedgerCash, setEditLedgerCash] = useState<number>(0);
+  const [savingLedger, setSavingLedger] = useState(false);
 
-  // 冷备快照
-  const [backups, setBackups] = useState<Array<{ snapshot_id: string; timestamp?: string; created_at?: string; reason?: string }>>([]);
+  // 冷备快照 & JSON 备份回导
+  const [backups, setBackups] = useState<
+    Array<{
+      snapshot_id: string;
+      timestamp?: string;
+      created_at?: string;
+      reason?: string;
+      display_reason?: string;
+      holdings_count?: number;
+      total_equity?: number;
+    }>
+  >([]);
   const [loadingBackups, setLoadingBackups] = useState(false);
+  const [creatingBackup, setCreatingBackup] = useState(false);
+  const [importingJson, setImportingJson] = useState(false);
+  const jsonImportRef = useRef<HTMLInputElement | null>(null);
 
   // Android 原生隐私与提醒设置（监听异步桥就绪，杜绝误判）
   const [nativeReadyTick, setNativeReadyTick] = useState(0);
@@ -274,14 +303,16 @@ export function DataCenterModal() {
   const handleExportCurrentLedger = async () => {
     setExportingLedger(true);
     try {
-      const hRes = await api.getHoldings(activeLedgerId);
-      const cfRes = await api.getLedgerCashflows(activeLedgerId).catch(() => null);
-      const payload = {
-        exported_at: new Date().toISOString(),
-        ledger_id: activeLedgerId,
-        holdings: hRes.items || [],
-        cashflows: cfRes?.records || [],
-      };
+      const payload = await api.exportLedgerJson(activeLedgerId).catch(async () => {
+        const hRes = await api.getHoldings(activeLedgerId);
+        const cfRes = await api.getLedgerCashflows(activeLedgerId).catch(() => null);
+        return {
+          exported_at: new Date().toISOString(),
+          ledger_id: activeLedgerId,
+          holdings: hRes.items || [],
+          cashflows: cfRes?.records || [],
+        };
+      });
       const fname = `agy2_${activeLedgerId}_${new Date().toISOString().slice(0, 10)}.json`;
       const mode = exportJsonNativeOrWeb(fname, payload);
       triggerNativeHaptic('confirm');
@@ -293,6 +324,49 @@ export function DataCenterModal() {
       pushToast(e instanceof Error ? e.message : '导出账本备份失败', 'error');
     } finally {
       setExportingLedger(false);
+    }
+  };
+
+  const handleImportJsonBackup = async (file: File) => {
+    setImportingJson(true);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      const holdings = parsed.holdings;
+      if (!holdings || (Array.isArray(holdings) && holdings.length === 0) || (typeof holdings === 'object' && Object.keys(holdings).length === 0)) {
+        throw new Error('JSON 文件中未找到有效的 holdings 持仓记录');
+      }
+      const availCash = typeof parsed.available_cash === 'number' ? parsed.available_cash : undefined;
+      const res = await api.importLedgerJson({
+        ledger_id: activeLedgerId,
+        holdings,
+        available_cash: availCash,
+        replace_existing: true,
+      });
+      await notifyDataMutated(
+        res.undo_summary || `已从 JSON 备份恢复 ${res.holdings_count} 只持仓`,
+        res.undo_snapshot_id
+      );
+      dialogRef.current?.close();
+    } catch (e) {
+      pushToast(e instanceof Error ? e.message : '导入 JSON 备份失败，请确认文件格式', 'error');
+    } finally {
+      setImportingJson(false);
+      if (jsonImportRef.current) jsonImportRef.current.value = '';
+    }
+  };
+
+  const handleManualCreateBackup = async () => {
+    setCreatingBackup(true);
+    try {
+      await api.createBackup('手动冷备快照');
+      const res = await api.getBackups();
+      setBackups((res.snapshots || []).slice(0, 20));
+      pushToast('已创建手动冷备快照', 'success');
+    } catch (e) {
+      pushToast(e instanceof Error ? e.message : '创建快照失败', 'error');
+    } finally {
+      setCreatingBackup(false);
     }
   };
 
@@ -370,15 +444,26 @@ export function DataCenterModal() {
         const nav = Math.max(0.01, Number(manualCost) || 1.0);
         if (!/^\d{6}$/.test(code)) throw new Error('请输入 6 位数字基金代码');
         if (!amt || amt <= 0) throw new Error('请输入大于 0 的持有金额');
-        const shares = Number((amt / nav).toFixed(2));
-        await api.reconcileManual(
-          [{ fund_code: code, fund_name: manualName.trim() || code, shares, cost_price: nav, current_nav: nav }],
+        const shares = Number((amt / nav).toFixed(4));
+        const safeDays = Math.max(0, Math.round(manualDays || 0));
+        const res = await api.reconcileManual(
+          [
+            {
+              fund_code: code,
+              fund_name: manualName.trim() || code,
+              shares,
+              cost_price: nav,
+              current_nav: nav,
+              holding_days: safeDays,
+            },
+          ],
           activeLedgerId
         );
-        await notifyDataMutated(`已录入基金 ${code}（¥${amt.toLocaleString()}，自动冷备）`);
+        await notifyDataMutated(`已录入基金 ${code}（¥${amt.toLocaleString()}，持有 ${safeDays} 天）`, res.undo_snapshot_id);
         setManualCode('');
         setManualName('');
         setManualAmount('');
+        setManualDays(30);
         dialogRef.current?.close();
         return;
       }
@@ -399,10 +484,14 @@ export function DataCenterModal() {
         market_value: r.market_value,
         shares: r.shares,
         cost_price: r.cost_price,
+        holding_days: r.holding_days,
       }));
       const res = await api.commitImport(commitItems, writeMode, activeLedgerId);
       if (!res.applied) throw new Error('写入账本失败');
-      await notifyDataMutated(`已按核对表精确写入 ${res.committed_count} 只基金（自动冷备）`);
+      await notifyDataMutated(
+        res.undo_summary || `已按核对表精确写入 ${res.committed_count} 只基金（自动冷备）`,
+        res.undo_snapshot_id
+      );
       setPreviewRows([]);
       setRawText('');
       setOcrFile(null);
@@ -657,6 +746,36 @@ export function DataCenterModal() {
                       className="w-full h-8 px-2.5 rounded-md bg-slate-50 border border-slate-200 focus:border-blue-600 focus:bg-white focus:outline-none tabular-nums"
                     />
                   </label>
+                  <label className="space-y-1 sm:col-span-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-600">已持有天数（自然日，满7天免1.5%罚息）</span>
+                      <div className="flex items-center gap-1">
+                        {[
+                          { label: '1天', d: 1 },
+                          { label: '10天', d: 10 },
+                          { label: '35天', d: 35 },
+                        ].map((c) => (
+                          <button
+                            key={c.d}
+                            type="button"
+                            onClick={() => setManualDays(c.d)}
+                            className={`px-2 py-0.5 rounded text-[10px] border cursor-pointer ${
+                              manualDays === c.d ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-slate-600 border-slate-200'
+                            }`}
+                          >
+                            {c.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <NumericInput
+                      value={manualDays}
+                      onChange={(v) => setManualDays(Math.max(0, Math.round(v)))}
+                      min={0}
+                      step="1"
+                      className="w-full h-8 px-2.5 rounded-md bg-slate-50 border border-slate-200 focus:border-blue-600 focus:bg-white focus:outline-none tabular-nums"
+                    />
+                  </label>
                 </div>
               )}
 
@@ -698,7 +817,28 @@ export function DataCenterModal() {
                           </button>
                         </div>
                         <div className="flex items-center justify-between gap-2 pl-5">
-                          <span className="text-[11px] text-slate-500">持仓金额 (¥)</span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[11px] text-slate-500">持有</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewRows((prev) =>
+                                  prev.map((x) =>
+                                    x.uid === row.uid
+                                      ? { ...x, holding_days: x.holding_days < 7 ? 15 : x.holding_days < 30 ? 30 : 3 }
+                                      : x
+                                  )
+                                )
+                              }
+                              className={`px-1.5 py-0.5 rounded text-[10px] border cursor-pointer ${
+                                row.holding_days < 7
+                                  ? 'bg-red-50 text-red-700 border-red-200'
+                                  : 'bg-slate-50 text-slate-600 border-slate-200'
+                              }`}
+                            >
+                              {row.holding_days}天 ↻
+                            </button>
+                          </div>
                           <NumericInput
                             min={0}
                             fallback={0}
@@ -717,7 +857,7 @@ export function DataCenterModal() {
                       </div>
                     ))}
                   </div>
-                  {/* 桌面端 5 列核对表 */}
+                  {/* 桌面端 6 列核对表 */}
                   <div className="hidden sm:block max-h-52 overflow-y-auto overflow-x-auto">
                     <table className="w-full text-xs text-left tabular-nums">
                       <thead>
@@ -725,6 +865,7 @@ export function DataCenterModal() {
                           <th className="py-1.5 px-2.5 w-8">选</th>
                           <th className="py-1.5 px-2">代码</th>
                           <th className="py-1.5 px-2">基金名称</th>
+                          <th className="py-1.5 px-2 text-right">持有天数</th>
                           <th className="py-1.5 px-2 text-right">金额 (¥)</th>
                           <th className="py-1.5 px-2 text-right">删</th>
                         </tr>
@@ -745,7 +886,23 @@ export function DataCenterModal() {
                               />
                             </td>
                             <td className="py-1.5 px-2 font-mono text-slate-700">{row.fund_code}</td>
-                            <td className="py-1.5 px-2 text-slate-900 font-medium truncate max-w-[180px]">{row.fund_name}</td>
+                            <td className="py-1.5 px-2 text-slate-900 font-medium truncate max-w-[160px]">{row.fund_name}</td>
+                            <td className="py-1.5 px-2 text-right">
+                              <NumericInput
+                                min={0}
+                                fallback={30}
+                                value={row.holding_days}
+                                onChange={(val) =>
+                                  setPreviewRows((prev) =>
+                                    prev.map((x) =>
+                                      x.uid === row.uid ? { ...x, holding_days: Math.max(0, Math.round(val)) } : x
+                                    )
+                                  )
+                                }
+                                aria-label={`编辑 ${row.fund_code} 持有天数`}
+                                className="w-16 h-6 px-1.5 rounded border border-slate-300 text-right tabular-nums"
+                              />
+                            </td>
                             <td className="py-1.5 px-2 text-right">
                               <NumericInput
                                 min={0}
@@ -819,36 +976,155 @@ export function DataCenterModal() {
               <div className="divide-y divide-slate-100 border border-slate-200 rounded-md overflow-hidden">
                 {ledgers.map((l) => {
                   const active = l.id === activeLedgerId;
+                  const isProtected = Boolean(l.is_protected || l.is_demo || l.id === 'main_live' || l.id === 'my_ledger');
+                  const isEditingThis = editingLedgerId === l.id;
                   return (
                     <div
                       key={l.id}
-                      className={`px-3.5 py-2.5 flex items-center justify-between gap-2 ${active ? 'bg-blue-50/50' : 'bg-white'}`}
+                      className={`px-3.5 py-2.5 space-y-2 ${active ? 'bg-blue-50/50' : 'bg-white'}`}
                     >
-                      <div className="min-w-0">
-                        <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                          <span className="truncate">{l.name}</span>
-                          {l.is_demo && (
-                            <span className="px-1.5 py-0.2 rounded bg-slate-100 text-slate-500 text-[10px]">示例</span>
-                          )}
-                          {active && (
-                            <span className="px-1.5 py-0.2 rounded bg-blue-700 text-white text-[10px]">当前激活</span>
-                          )}
+                      {isEditingThis ? (
+                        <div className="space-y-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <label className="sm:col-span-2 block">
+                              <span className="text-[10px] text-slate-500">账本名称</span>
+                              <input
+                                type="text"
+                                value={editLedgerName}
+                                onChange={(e) => setEditLedgerName(e.target.value)}
+                                className="mt-0.5 w-full h-8 px-2.5 rounded-md bg-white border border-blue-400 text-xs focus:outline-none"
+                              />
+                            </label>
+                            <label className="block">
+                              <span className="text-[10px] text-slate-500">可用现金 (¥)</span>
+                              <NumericInput
+                                value={editLedgerCash}
+                                onChange={setEditLedgerCash}
+                                min={0}
+                                step="100"
+                                className="mt-0.5 w-full h-8 px-2 rounded-md bg-white border border-blue-400 text-xs font-mono"
+                              />
+                            </label>
+                          </div>
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setEditingLedgerId(null)}
+                              className="h-7 px-2.5 rounded border border-slate-300 bg-white text-slate-600 text-xs cursor-pointer"
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingLedger}
+                              onClick={async () => {
+                                if (!editLedgerName.trim()) {
+                                  pushToast('账本名称不能为空', 'warning');
+                                  return;
+                                }
+                                setSavingLedger(true);
+                                try {
+                                  await updateLedger(l.id, {
+                                    name: editLedgerName.trim(),
+                                    available_cash: Math.max(0, editLedgerCash || 0),
+                                  });
+                                  setEditingLedgerId(null);
+                                } catch (ex) {
+                                  pushToast(ex instanceof Error ? ex.message : '保存失败', 'error');
+                                } finally {
+                                  setSavingLedger(false);
+                                }
+                              }}
+                              className="h-7 px-3 rounded bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            >
+                              <Check className="w-3 h-3" />
+                              <span>{savingLedger ? '保存中…' : '保存'}</span>
+                            </button>
+                          </div>
                         </div>
-                        <div className="text-[11px] text-slate-400 tabular-nums mt-0.5">
-                          {l.holding_count} 只基金 · 总资产 ¥{Number(l.total_equity || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2 })}
+                      ) : (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                              <span className="truncate">{l.name}</span>
+                              {l.is_demo && (
+                                <span className="px-1.5 py-0.2 rounded bg-slate-100 text-slate-500 text-[10px]">示例</span>
+                              )}
+                              {isProtected && !l.is_demo && (
+                                <span title="受物理保护账本，不可删除" className="text-slate-400">
+                                  <Lock className="w-3 h-3" />
+                                </span>
+                              )}
+                              {active && (
+                                <span className="px-1.5 py-0.2 rounded bg-blue-700 text-white text-[10px]">当前激活</span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-400 tabular-nums mt-0.5">
+                              {l.holding_count} 只基金 · 总资产 ¥{Number(l.total_equity || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2 })}
+                              {typeof l.available_cash === 'number' ? ` · 现金 ¥${l.available_cash.toLocaleString('zh-CN', { minimumFractionDigits: 2 })}` : ''}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {!active && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void switchLedger(l.id);
+                                  dialogRef.current?.close();
+                                }}
+                                className="min-h-[30px] px-2.5 py-1 rounded border border-slate-300 text-slate-700 font-semibold hover:bg-slate-50 cursor-pointer"
+                              >
+                                切换
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingLedgerId(l.id);
+                                setEditLedgerName(l.name);
+                                setEditLedgerCash(Number(l.available_cash ?? 0));
+                              }}
+                              title="重命名或修改现金"
+                              data-testid={`btn-edit-ledger-${l.id}`}
+                              className="min-h-[30px] px-2 py-1 rounded border border-slate-200 bg-white text-slate-600 hover:text-blue-700 hover:border-blue-300 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span className="hidden sm:inline">重命名</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void cloneLedger(l.id)}
+                              title="复制为独立副本"
+                              className="min-h-[30px] px-2 py-1 rounded border border-slate-200 bg-white text-slate-600 hover:text-blue-700 hover:border-blue-300 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Copy className="w-3 h-3" />
+                              <span className="hidden sm:inline">复制</span>
+                            </button>
+                            {!isProtected && (
+                              <button
+                                type="button"
+                                data-testid={`btn-delete-ledger-${l.id}`}
+                                onClick={() => {
+                                  dialogRef.current?.close();
+                                  openConfirm({
+                                    title: `删除账本：${l.name}`,
+                                    description: `确认永久删除账本「${l.name}」（含 ${l.holding_count} 只基金）？\n系统会在删除前自动冷备，删除后可通过底部「撤销」按钮恢复。`,
+                                    confirmLabel: '确认删除账本',
+                                    tone: 'danger',
+                                    onConfirm: async () => {
+                                      await deleteLedger(l.id);
+                                    },
+                                  });
+                                }}
+                                title="删除此账本"
+                                className="min-h-[30px] px-2 py-1 rounded border border-red-200 bg-white text-red-600 hover:bg-red-50 inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span className="hidden sm:inline">删除</span>
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                      {!active && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void switchLedger(l.id);
-                            dialogRef.current?.close();
-                          }}
-                          className="px-2.5 py-1 rounded border border-slate-300 text-slate-700 font-semibold hover:bg-slate-50 cursor-pointer shrink-0"
-                        >
-                          切换
-                        </button>
                       )}
                     </div>
                   );
@@ -893,18 +1169,50 @@ export function DataCenterModal() {
           {/* ==================== Tab 3：冷备快照还原 ==================== */}
           {activeTab === 'backups' && (
             <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-slate-500">每次导入、编辑或删除持仓前系统都会自动留存不可变冷备快照，可随时一键还原或导出备份文件。</p>
-                <button
-                  type="button"
-                  disabled={exportingLedger}
-                  onClick={() => void handleExportCurrentLedger()}
-                  data-testid="btn-export-ledger-backup"
-                  className="px-3 py-1.5 rounded-md bg-[#0A1628] text-white font-semibold hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>{exportingLedger ? '导出中...' : '导出当前账本 (JSON)'}</span>
-                </button>
+              <div className="space-y-2">
+                <p className="text-slate-500">每次导入、编辑或删除持仓前系统都会自动留存不可变冷备快照，可随时一键还原、手动快照或导入/导出 JSON 备份。</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={creatingBackup}
+                    onClick={() => void handleManualCreateBackup()}
+                    data-testid="btn-manual-create-backup"
+                    className="min-h-[34px] px-3 py-1.5 rounded-md border border-blue-300 bg-blue-50 text-blue-800 font-semibold hover:bg-blue-100 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{creatingBackup ? '备份中…' : '立即手动备份'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportingLedger}
+                    onClick={() => void handleExportCurrentLedger()}
+                    data-testid="btn-export-ledger-backup"
+                    className="min-h-[34px] px-3 py-1.5 rounded-md bg-[#0A1628] text-white font-semibold hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{exportingLedger ? '导出中...' : '导出 JSON 备份'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={importingJson}
+                    onClick={() => jsonImportRef.current?.click()}
+                    data-testid="btn-import-ledger-backup"
+                    className="min-h-[34px] px-3 py-1.5 rounded-md border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{importingJson ? '导入中…' : '导入 JSON 备份'}</span>
+                  </button>
+                  <input
+                    ref={jsonImportRef}
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handleImportJsonBackup(f);
+                    }}
+                  />
+                </div>
               </div>
               {loadingBackups ? (
                 <div className="py-8 text-center text-slate-400">正在加载本机冷备快照...</div>
@@ -915,15 +1223,21 @@ export function DataCenterModal() {
                   {backups.map((b) => (
                     <div key={b.snapshot_id} className="px-3.5 py-2.5 flex items-center justify-between gap-2 bg-white">
                       <div className="min-w-0">
-                        <div className="font-mono font-semibold text-slate-800 truncate">{b.snapshot_id}</div>
-                        <div className="text-[11px] text-slate-400">
-                          {b.reason || '自动冷备'} · {b.created_at || b.timestamp || ''}
+                        <div className="font-semibold text-slate-900 truncate">
+                          {b.display_reason || b.reason || '自动冷备快照'}
+                        </div>
+                        <div className="text-[11px] text-slate-400 font-mono truncate">
+                          {b.created_at || b.timestamp || ''}
+                          {typeof b.holdings_count === 'number' ? ` · ${b.holdings_count}只` : ''}
+                          {typeof b.total_equity === 'number' ? ` · ¥${b.total_equity.toLocaleString('zh-CN', { maximumFractionDigits: 0 })}` : ''}
+                          {' · '}
+                          {b.snapshot_id}
                         </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => handleRestoreSnapshot(b.snapshot_id)}
-                        className="px-2.5 py-1 rounded border border-slate-300 text-slate-700 hover:border-red-500 hover:text-red-600 font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                        className="min-h-[32px] px-2.5 py-1 rounded border border-slate-300 text-slate-700 hover:border-red-500 hover:text-red-600 font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
                       >
                         <RotateCcw className="w-3 h-3" />
                         <span>还原</span>

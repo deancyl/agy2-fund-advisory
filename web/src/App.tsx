@@ -33,6 +33,7 @@ function WorkbenchShell() {
     confirmModal,
     closeConfirm,
     toasts,
+    undoSnapshot,
   } = useWorkbench();
 
   // Android 原生返回手势/物理返回键桥接：优先关闭弹窗/抽屉/详情页，其次回退到手机默认首页，最后由系统提示“再按一次退出”
@@ -161,7 +162,7 @@ function WorkbenchShell() {
           {toasts.map((t) => (
             <div
               key={t.id}
-              className={`px-3.5 py-2.5 rounded-lg text-xs font-medium shadow-xl border fade-in ${
+              className={`pointer-events-auto flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg text-xs font-medium shadow-xl border fade-in ${
                 t.tone === 'error'
                   ? 'bg-red-700 text-white border-red-800'
                   : t.tone === 'warning'
@@ -169,7 +170,17 @@ function WorkbenchShell() {
                   : 'bg-[#0A1628] text-white border-slate-700'
               }`}
             >
-              {t.text}
+              <span className="leading-snug">{t.text}</span>
+              {t.undoSnapshotId && (
+                <button
+                  type="button"
+                  onClick={() => void undoSnapshot(t.undoSnapshotId!, t.id)}
+                  data-testid="btn-toast-undo"
+                  className="shrink-0 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-amber-400 text-[#0A1628] hover:bg-amber-300 transition-colors cursor-pointer"
+                >
+                  撤销
+                </button>
+              )}
             </div>
           ))}
         </div>

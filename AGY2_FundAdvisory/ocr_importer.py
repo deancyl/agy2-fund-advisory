@@ -906,7 +906,8 @@ def parse_screenshot_ocr_holdings(image_bytes: bytes) -> List[Dict[str, Any]]:
             "yesterday_return": round(yesterday_ret, 4) if yesterday_ret is not None else None,
             "cross_check_verified": bool(f_info.get("cross_check_verified", False)),
             "is_questionable": bool(f_info.get("is_questionable", False)),
-            "holding_days": 400,
+            "holding_days": 30,
+            "holding_days_estimated": True,
             "holding_tag": ">=30d",
             "dividend_method": "cash" if s_cls == "A" else "reinvest",
             "raw_line": blk_text
@@ -918,10 +919,8 @@ def parse_screenshot_ocr_holdings(image_bytes: bytes) -> List[Dict[str, Any]]:
     for h in channel1_holdings:
         code = h.get("fund_code")
         if code:
-            # 修复持有天数覆盖 Bug: 通道一在截图未写出持有天数时默认赋值 30 天，
-            # 但存量长跑组合应默认 400 天（满 1 年），除非原始文本明确含有短期标识
             if h.get("holding_days") == 30 and not any(k in str(h.get("raw_line", "")) for k in ["天", "日", "月", "刚买"]):
-                h["holding_days"] = 400
+                h["holding_days_estimated"] = True
                 h["holding_tag"] = ">=30d"
             fused_map[code] = dict(h)
 

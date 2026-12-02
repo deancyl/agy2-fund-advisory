@@ -2129,9 +2129,9 @@ class LookthroughAnalyzerMixin:
 
                 # 自动将可卖出份额上限锁死在 holding_days >= 7 and not safety_lock 的安全批次总份额内
                 penalty_free_shares = self.get_penalty_free_redeemable_shares(code)
-                # 检查批次持有期
+                # 检查批次持有期（严禁绕过 safety_lock）
                 safe_batches = [b for b in h.batches if b.holding_days >= 7 and not b.safety_lock]
-                all_batches_safe = (len(safe_batches) == len(h.batches)) or (h.holding_days >= 7)
+                all_batches_safe = bool(h.batches) and (len(safe_batches) == len(h.batches))
                 if all_batches_safe:
                     penalty_free_shares = max(penalty_free_shares, h.shares)
 

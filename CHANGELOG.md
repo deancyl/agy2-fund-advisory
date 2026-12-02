@@ -1,5 +1,21 @@
 # Changelog
 
+## [v2.8.4] - 2026-12-02
+
+### 三端快捷账本全生命周期 × 证监会持有期/FIFO规范审计修复 × 批量管理与一键撤销 × 未接线能力补齐
+- **快捷增删改与双模编辑（Web / Windows Desktop / Android 三端同构）**：
+  - **持仓页 1 步直达工具栏**（`HoldingsPage.tsx`）：常驻「`+ 新增持仓`」「`导入`」「`批量管理`」入口，顶栏账本下拉新增「`+ 新建 / 管理账本…`」快捷项；
+  - **搜名即添弹窗**（`QuickAddHoldingModal.tsx`）：支持名称/拼音/6 位代码实时联想并自动拉取最新净值，支持**「按金额 + 持仓盈亏」**与**「按份额 + 成本净值」**双模录入，若账本已持有同代码基金自动弹出「追加买入（FIFO 新批次保留老份额免罚期）」与「覆盖校准」防误覆盖选择；
+  - **行内双模编辑 + 持有天数 / 确认日持久化**：桌面端与手机端行内编辑均支持按金额/按份额双模切换与持有自然日修改，导入预览核对表同步支持按行调整持有天数。
+- **批量删除、账本全生命周期与确定性一键撤销**：
+  - 新增原子批量删除接口 `POST /api/v1/holdings/batch_delete` 与前端「批量管理」模式（含「一键勾选 `<¥200` 满7天免罚尾仓」），单次原子提交、仅生成 1 份冷备快照；
+  - 双端补齐账本重命名/改现金（`PATCH /api/v1/ledgers/{id}`）、删除非保护账本（`DELETE /api/v1/ledgers/{id}`）、复制副本（`POST /api/v1/ledgers/{id}/clone`）、手动创建冷备（`POST /api/v1/backups`）及 JSON 备份双向导出/导入（`GET/POST /api/v1/ledger/export|import`）；
+  - 所有写/删/批量操作均返回确定性 `undo_snapshot_id`，底部 Toast 直接提供 8 秒「**撤销**」按钮一键精准回滚，冷备快照列表升级为中文可读摘要，并修复 Windows 桌面端快照还原路径与内存缓存同步问题。
+- **证监会官方持有期规范全链路深度修复 & 同类未接线漏洞清零**：
+  - 根治 Python `POST /api/v1/holdings/reconcile` 与 `/api/v1/ledger/import` 未同步更新 `batches` 导致 `_recalculate_totals()` 回滚旧修改/清零新建持仓的严重 Bug，修复新建空白账本 `initial_cash=0` 静默变 ¥100,000 及合并导入可用现金翻倍漏洞；
+  - 根治 `portfolio_manager.py` 近期 1~6 天批次永久冻结（终身禁赎）、`api_server.py` 0 天持仓 `0 or 30` 假值穿透、`lookthrough_analyzer.py` 绕过 `safety_lock`、`winrate_engine.py` 交易日/自然日赎回费单位混用与 Student-t 未截断、以及 Rust 端全路径硬编码 `30 天`、复权/单位净值混算峰值、当日涨跌幅分母偏差、A/C 类 5 档赎回费口径与 `POST /api/v1/watchlist` 忽略删除指令等问题；
+  - 统一 Android 端 CSV / Markdown / JSON 全量导出走原生 SAF `AGY2Native.exportFile` 通道。
+
 ## [v2.8.3] - 2026-12-02
 
 ### 全端离线 OCR 分类头去噪 × 基金公司前缀精确匹配 × 手机端核对表自适应防裁切

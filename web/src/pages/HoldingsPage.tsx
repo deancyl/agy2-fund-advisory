@@ -15,6 +15,9 @@ import {
   ArrowUpDown,
   ReceiptText,
   FileCheck2,
+  Upload,
+  CheckSquare,
+  Square,
 } from 'lucide-react';
 import {
   api,
@@ -30,7 +33,10 @@ import { useWorkbench } from '../context/WorkbenchContext';
 import { ExposureCharts } from '../components/charts/ExposureCharts';
 import { MetricTooltip } from '../components/MetricTooltip';
 import { CashflowModal } from '../components/CashflowModal';
+import { QuickAddHoldingModal } from '../components/QuickAddHoldingModal';
+import { NumericInput } from '../components/NumericInput';
 import { HumanisticQuote } from '../components/HumanisticQuote';
+import { exportFileNativeOrWeb } from '../utils/androidNative';
 
 type HoldingSubTab = 'list' | 'exposure' | 'stress';
 type SortField = 'market_value' | 'day_chg' | 'floating_pnl_pct' | 'holding_days';
@@ -77,10 +83,20 @@ export function HoldingsPage() {
   const [sortField, setSortField] = useState<SortField>('market_value');
   const [sortAsc, setSortAsc] = useState(false);
 
-  // 行内编辑状态
+  // 快捷新增 & 批量管理状态
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedCodes, setSelectedCodes] = useState<string[]>([]);
+  const [batchDeleting, setBatchDeleting] = useState(false);
+
+  // 双模行内编辑状态（支持「按金额+盈亏」与「按份额+成本」+ 持有天数）
   const [editingCode, setEditingCode] = useState<string | null>(null);
-  const [editShares, setEditShares] = useState('');
-  const [editCost, setEditCost] = useState('');
+  const [editMode, setEditMode] = useState<'amount' | 'shares'>('amount');
+  const [editAmount, setEditAmount] = useState<number>(0);
+  const [editPnl, setEditPnl] = useState<number>(0);
+  const [editShares, setEditShares] = useState<number>(0);
+  const [editCost, setEditCost] = useState<number>(1);
+  const [editDays, setEditDays] = useState<number>(30);
   const [savingEdit, setSavingEdit] = useState(false);
 
   useEffect(() => {
@@ -213,33 +229,60 @@ export function HoldingsPage() {
       onConfirm: async (rawVal) => {
         const val = Number(rawVal);
         if (Number.isNaN(val) || val < 0) throw new Error('请输入大于等于 0 的有效金额');
-        await api.updateCash(val, activeLedgerId);
-        await notifyDataMutated(`可用现金已更新为 ¥${val.toLocaleString()}（已自动冷备）`);
+        const res = await api.updateCash(val, activeLedgerId);
+        await notifyDataMutated(`可用现金已更新为 ¥${val.toLocaleString()}（已自动冷备）`, res.undo_snapshot_id);
       },
     });
   };
 
   const handleStartEdit = (h: HoldingRow) => {
     setEditingCode(h.fund_code);
-    setEditShares(String(h.shares ?? 0));
-    setEditCost(String(h.cost_price ?? 1));
+    setEditMode('amount');
+    setEditAmount(Number((h.market_value ?? 0).toFixed(2)));
+    setEditPnl(Number((h.floating_pnl ?? 0).toFixed(2)));
+    setEditShares(Number((h.shares ?? 0).toFixed(4)));
+    setEditCost(Number((h.cost_price ?? 1).toFixed(4)));
+    setEditDays(Math.max(0, Math.round(h.holding_days ?? 30)));
   };
 
   const handleSaveEdit = async (h: HoldingRow) => {
-    const sh = Number(editShares);
-    const cp = Number(editCost);
-    if (Number.isNaN(sh) || sh < 0 || Number.isNaN(cp) || cp <= 0) {
+    if (editMode === 'amount') {
+      if (Number.isNaN(editAmount) || editAmount < 0) {
+        pushToast('请输入有效的持有金额', 'warning');
+        return;
+      }
+    } else if (Number.isNaN(editShares) || editShares < 0 || Number.isNaN(editCost) || editCost <= 0) {
       pushToast('请输入有效的份额与持仓成本净值', 'warning');
       return;
     }
+    const safeDays = Math.max(0, Math.round(editDays || 0));
     setSavingEdit(true);
     try {
-      await api.reconcileManual(
-        [{ fund_code: h.fund_code, fund_name: h.fund_name, shares: sh, cost_price: cp, current_nav: h.current_nav }],
-        activeLedgerId
-      );
+      const payload =
+        editMode === 'amount'
+          ? {
+              fund_code: h.fund_code,
+              fund_name: h.fund_name,
+              mode: 'overwrite' as const,
+              input_mode: 'amount' as const,
+              market_value: Number(editAmount.toFixed(2)),
+              floating_pnl: Number((editPnl || 0).toFixed(2)),
+              current_nav: h.current_nav,
+              holding_days: safeDays,
+            }
+          : {
+              fund_code: h.fund_code,
+              fund_name: h.fund_name,
+              mode: 'overwrite' as const,
+              input_mode: 'shares' as const,
+              shares: Number(editShares.toFixed(4)),
+              cost_price: Number(editCost.toFixed(4)),
+              current_nav: h.current_nav,
+              holding_days: safeDays,
+            };
+      const res = await api.reconcileManual([payload], activeLedgerId);
       setEditingCode(null);
-      await notifyDataMutated(`已更新 ${h.fund_name} (${h.fund_code}) 份额与成本（已自动冷备）`);
+      await notifyDataMutated(`已更新 ${h.fund_name} (${h.fund_code}) 持仓与持有天数（${safeDays}天）`, res.undo_snapshot_id);
     } catch (e) {
       pushToast(e instanceof Error ? e.message : '保存失败', 'error');
     } finally {
@@ -250,12 +293,53 @@ export function HoldingsPage() {
   const handleDelete = (h: HoldingRow) => {
     openConfirm({
       title: `删除持仓：${h.fund_name}`,
-      description: `确认从当前账本【${ledgerName}】删除 ${h.fund_name} (${h.fund_code})？\n系统会在删除前自动生成冷备快照，随时可在「数据与账本」还原。`,
+      description: `确认从当前账本【${ledgerName}】删除 ${h.fund_name} (${h.fund_code})？\n系统会在删除前自动生成冷备快照，删除后可点击底部「撤销」按钮一键还原。`,
       confirmLabel: '确认删除',
       tone: 'danger',
       onConfirm: async () => {
-        await api.deleteHolding(h.fund_code, activeLedgerId);
-        await notifyDataMutated(`已删除 ${h.fund_name} (${h.fund_code})`);
+        const res = await api.deleteHolding(h.fund_code, activeLedgerId);
+        await notifyDataMutated(`已删除 ${h.fund_name} (${h.fund_code})`, res.undo_snapshot_id);
+      },
+    });
+  };
+
+  const toggleSelectCode = (code: string) => {
+    setSelectedCodes((prev) => (prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]));
+  };
+
+  const handleSelectTailHoldings = () => {
+    const tailCodes = holdings
+      .filter((h) => Number(h.market_value ?? 0) < 200 && Number(h.holding_days ?? 0) >= 7)
+      .map((h) => h.fund_code);
+    if (tailCodes.length === 0) {
+      pushToast('当前账本暂无可免罚清理的 <¥200 尾仓', 'default');
+      return;
+    }
+    setSelectedCodes(tailCodes);
+    pushToast(`已勾选 ${tailCodes.length} 只 <¥200 满7天免罚尾仓`, 'success');
+  };
+
+  const handleBatchDelete = () => {
+    if (selectedCodes.length === 0) {
+      pushToast('请先勾选至少 1 只待删除基金', 'warning');
+      return;
+    }
+    const targetCodes = [...selectedCodes];
+    openConfirm({
+      title: `批量删除 ${targetCodes.length} 只持仓`,
+      description: `确认从账本【${ledgerName}】一次性删除所选 ${targetCodes.length} 只基金？\n系统仅生成 1 份完整冷备快照，删除后 8 秒内可直接点击底部「撤销」一键恢复。`,
+      confirmLabel: `确认删除 (${targetCodes.length}只)`,
+      tone: 'danger',
+      onConfirm: async () => {
+        setBatchDeleting(true);
+        try {
+          const res = await api.batchDeleteHoldings(targetCodes, activeLedgerId);
+          setSelectedCodes([]);
+          setBatchMode(false);
+          await notifyDataMutated(res.undo_summary || `已批量删除 ${res.deleted_count} 只持仓`, res.undo_snapshot_id);
+        } finally {
+          setBatchDeleting(false);
+        }
       },
     });
   };
@@ -280,14 +364,9 @@ export function HoldingsPage() {
         ].join(',')
       );
     }
-    const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `agy2_holdings_${activeLedgerId}_${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-    pushToast('持仓明细 CSV 已导出', 'success');
+    const fname = `agy2_holdings_${activeLedgerId}_${new Date().toISOString().slice(0, 10)}.csv`;
+    const mode = exportFileNativeOrWeb(fname, 'text/csv;charset=utf-8;', '\uFEFF' + lines.join('\n'));
+    pushToast(mode === 'native_saf' ? '已调起系统保存持仓 CSV' : '持仓明细 CSV 已导出', 'success');
   };
 
   const handleFreezeShadow = async () => {
@@ -304,26 +383,43 @@ export function HoldingsPage() {
 
   if (!loading && holdings.length === 0) {
     return (
-      <section className="inst-panel rounded-lg p-12 text-center space-y-4 fade-in">
-        <div className="w-12 h-12 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 mx-auto flex items-center justify-center">
-          <Plus className="w-6 h-6" />
-        </div>
-        <div className="space-y-1 max-w-md mx-auto">
-          <h1 className="text-base font-bold text-slate-900">当前账本【{ledgerName}】尚无持仓记录</h1>
-          <p className="text-xs text-slate-500 leading-relaxed">
-            支持粘贴文本、截图离线 OCR（带预览核对表）或手动录入持仓，导入后立即执行资产缺口、申万行业穿透与极端尾部风险压测。
-          </p>
-        </div>
-        <div>
-          <button
-            type="button"
-            onClick={() => openDataCenter('import')}
-            className="px-4 py-2 rounded-md text-xs font-semibold bg-[#0A1628] text-white hover:bg-slate-800 cursor-pointer"
-          >
-            打开数据中心导入持仓
-          </button>
-        </div>
-      </section>
+      <>
+        <section className="inst-panel rounded-lg p-8 sm:p-12 text-center space-y-4 fade-in">
+          <div className="w-12 h-12 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 mx-auto flex items-center justify-center">
+            <Plus className="w-6 h-6" />
+          </div>
+          <div className="space-y-1 max-w-md mx-auto">
+            <h1 className="text-base font-bold text-slate-900">当前账本【{ledgerName}】尚无持仓记录</h1>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              支持搜名称 1 步新增单只持仓，或通过截图离线 OCR / 文本粘贴批量导入；导入后自动执行持仓体检、止盈雷达与调仓诊断。
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setQuickAddOpen(true)}
+              data-testid="btn-empty-quick-add"
+              className="min-h-[40px] px-4 py-2 rounded-lg text-xs font-semibold bg-[#0A1628] text-white hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>新增持仓</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openDataCenter('import')}
+              className="min-h-[40px] px-4 py-2 rounded-lg text-xs font-semibold bg-amber-500 text-[#0A1628] hover:bg-amber-400 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Upload className="w-4 h-4" />
+              <span>截图 OCR / 粘贴导入</span>
+            </button>
+          </div>
+        </section>
+        <QuickAddHoldingModal
+          open={quickAddOpen}
+          onClose={() => setQuickAddOpen(false)}
+          existingHoldings={holdings}
+        />
+      </>
     );
   }
 
@@ -578,7 +674,43 @@ export function HoldingsPage() {
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <button
+                  type="button"
+                  onClick={() => setQuickAddOpen(true)}
+                  data-testid="btn-holdings-quick-add"
+                  className="min-h-[36px] sm:h-8 px-3 rounded-md text-xs font-semibold bg-[#0A1628] text-white hover:bg-slate-800 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>新增持仓</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openDataCenter('import')}
+                  data-testid="btn-holdings-quick-import"
+                  className="min-h-[36px] sm:h-8 px-2.5 rounded-md text-xs font-semibold bg-amber-50 border border-amber-300 text-amber-900 hover:bg-amber-100 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>导入</span>
+                </button>
+                {tableView === 'holdings' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBatchMode((v) => !v);
+                      setSelectedCodes([]);
+                    }}
+                    data-testid="btn-holdings-batch-toggle"
+                    className={`min-h-[36px] sm:h-8 px-2.5 rounded-md text-xs font-medium border inline-flex items-center gap-1 cursor-pointer ${
+                      batchMode
+                        ? 'bg-red-50 border-red-300 text-red-700 font-semibold'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <CheckSquare className="w-3.5 h-3.5" />
+                    <span>{batchMode ? '退出批量' : '批量管理'}</span>
+                  </button>
+                )}
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
@@ -587,7 +719,7 @@ export function HoldingsPage() {
                     onChange={(e) => setQuery(e.target.value)}
                     placeholder="搜索代码或名称..."
                     aria-label="搜索持仓基金"
-                    className="h-8 pl-8 pr-3 rounded-md text-xs bg-white border border-slate-200 focus:border-blue-600 focus:outline-none w-40"
+                    className="h-8 pl-8 pr-3 rounded-md text-xs bg-white border border-slate-200 focus:border-blue-600 focus:outline-none w-36 sm:w-40"
                   />
                 </div>
                 <select
@@ -610,6 +742,44 @@ export function HoldingsPage() {
                 </button>
               </div>
             </div>
+
+            {batchMode && tableView === 'holdings' && (
+              <div
+                data-testid="holdings-batch-bar"
+                className="px-4 py-2.5 border-b border-red-200 bg-red-50/70 flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-slate-800">已勾选 {selectedCodes.length} / {filtered.length} 只</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedCodes(selectedCodes.length === filtered.length ? [] : filtered.map((x) => x.fund_code))
+                    }
+                    className="px-2.5 py-1 rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    {selectedCodes.length === filtered.length ? '取消全选' : '全选当前'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSelectTailHoldings}
+                    data-testid="btn-select-tail-holdings"
+                    className="px-2.5 py-1 rounded-md border border-amber-300 bg-amber-50 text-amber-900 font-medium hover:bg-amber-100 cursor-pointer"
+                  >
+                    一键勾选 &lt;¥200 免罚尾仓
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  disabled={selectedCodes.length === 0 || batchDeleting}
+                  onClick={handleBatchDelete}
+                  data-testid="btn-batch-delete-confirm"
+                  className="min-h-[34px] px-3.5 py-1 rounded-md bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{batchDeleting ? '删除中…' : `批量删除 (${selectedCodes.length})`}</span>
+                </button>
+              </div>
+            )}
 
             {/* Android / 移动端持仓止盈卡片视图（<768px：直接外显完整自适应移动止盈建议，彻底消灭 hover-only 盲区） */}
             {tableView === 'holdings' && (
@@ -638,15 +808,45 @@ export function HoldingsPage() {
                     return (
                       <div key={h.fund_code} className="p-3.5 bg-white space-y-2">
                         <div className="flex items-start justify-between gap-2">
+                          {batchMode && (
+                            <button
+                              type="button"
+                              onClick={() => toggleSelectCode(h.fund_code)}
+                              aria-label={`选择 ${h.fund_name}`}
+                              className="mt-0.5 text-slate-500 hover:text-blue-700 cursor-pointer shrink-0 p-1"
+                            >
+                              {selectedCodes.includes(h.fund_code) ? (
+                                <CheckSquare className="w-4 h-4 text-blue-600" />
+                              ) : (
+                                <Square className="w-4 h-4" />
+                              )}
+                            </button>
+                          )}
                           <button
                             type="button"
-                            onClick={() => openInspector(h.fund_code)}
+                            onClick={() => (batchMode ? toggleSelectCode(h.fund_code) : openInspector(h.fund_code))}
                             className="text-left min-w-0 flex-1 cursor-pointer"
                           >
                             <div className="text-xs font-bold text-slate-900 leading-snug">{h.fund_name}</div>
                             <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10.5px] text-slate-500">
                               <span className="font-mono">{h.fund_code}</span>
                               <span>持有 {h.holding_days ?? 0} 天</span>
+                              {h.redemption_fee_status?.label && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                                    (h.holding_days ?? 30) < 7
+                                      ? 'bg-red-50 text-red-700 border border-red-200'
+                                      : 'bg-slate-100 text-slate-600'
+                                  }`}
+                                >
+                                  {h.redemption_fee_status.label}
+                                </span>
+                              )}
+                              {(h.locked_shares ?? 0) > 0 && (h.safe_shares ?? 0) > 0 && (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-50 text-amber-800 border border-amber-200">
+                                  FIFO混合批次
+                                </span>
+                              )}
                               {tp && (
                                 <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${tpToneCls}`}>
                                   {tp.label}
@@ -693,39 +893,117 @@ export function HoldingsPage() {
                         )}
 
                         {editingCode === h.fund_code ? (
-                          <div className="rounded-lg bg-blue-50/70 border border-blue-200 p-2.5 space-y-2" data-testid={`mobile-inline-edit-${h.fund_code}`}>
-                            <div className="grid grid-cols-2 gap-2">
-                              <label className="space-y-1">
-                                <span className="block text-[10px] font-semibold text-slate-600">持仓份额</span>
-                                <input
-                                  type="number"
-                                  inputMode="decimal"
-                                  step="0.01"
-                                  min="0"
-                                  value={editShares}
-                                  onChange={(e) => setEditShares(e.target.value)}
-                                  className="w-full h-9 px-2 rounded-md border border-blue-300 bg-white text-xs font-mono text-slate-900"
-                                />
-                              </label>
-                              <label className="space-y-1">
-                                <span className="block text-[10px] font-semibold text-slate-600">持仓成本净值</span>
-                                <input
-                                  type="number"
-                                  inputMode="decimal"
-                                  step="0.0001"
-                                  min="0.0001"
-                                  value={editCost}
-                                  onChange={(e) => setEditCost(e.target.value)}
-                                  className="w-full h-9 px-2 rounded-md border border-blue-300 bg-white text-xs font-mono text-slate-900"
-                                />
-                              </label>
+                          <div className="rounded-lg bg-blue-50/70 border border-blue-200 p-2.5 space-y-2.5" data-testid={`mobile-inline-edit-${h.fund_code}`}>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-semibold text-blue-900">编辑持仓</span>
+                              <div className="inline-flex rounded-md bg-white border border-blue-200 p-0.5 text-[11px]">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditMode('amount')}
+                                  className={`px-2 py-0.5 rounded cursor-pointer ${
+                                    editMode === 'amount' ? 'bg-blue-600 text-white font-semibold' : 'text-slate-600'
+                                  }`}
+                                >
+                                  按金额+盈亏
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditMode('shares')}
+                                  className={`px-2 py-0.5 rounded cursor-pointer ${
+                                    editMode === 'shares' ? 'bg-blue-600 text-white font-semibold' : 'text-slate-600'
+                                  }`}
+                                >
+                                  按份额+成本
+                                </button>
+                              </div>
                             </div>
+
+                            {editMode === 'amount' ? (
+                              <div className="grid grid-cols-2 gap-2">
+                                <label className="space-y-1">
+                                  <span className="block text-[10px] font-semibold text-slate-600">持有金额 (¥)</span>
+                                  <NumericInput
+                                    value={editAmount}
+                                    onChange={setEditAmount}
+                                    min={0}
+                                    step="100"
+                                    className="w-full h-9 px-2 rounded-md border border-blue-300 bg-white text-xs font-mono text-slate-900"
+                                  />
+                                </label>
+                                <label className="space-y-1">
+                                  <span className="block text-[10px] font-semibold text-slate-600">持仓盈亏 (¥)</span>
+                                  <NumericInput
+                                    value={editPnl}
+                                    onChange={setEditPnl}
+                                    step="10"
+                                    className="w-full h-9 px-2 rounded-md border border-blue-300 bg-white text-xs font-mono text-slate-900"
+                                  />
+                                </label>
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-2 gap-2">
+                                <label className="space-y-1">
+                                  <span className="block text-[10px] font-semibold text-slate-600">持仓份额</span>
+                                  <NumericInput
+                                    value={editShares}
+                                    onChange={setEditShares}
+                                    min={0}
+                                    step="0.01"
+                                    className="w-full h-9 px-2 rounded-md border border-blue-300 bg-white text-xs font-mono text-slate-900"
+                                  />
+                                </label>
+                                <label className="space-y-1">
+                                  <span className="block text-[10px] font-semibold text-slate-600">持仓成本净值</span>
+                                  <NumericInput
+                                    value={editCost}
+                                    onChange={setEditCost}
+                                    min={0.0001}
+                                    step="0.0001"
+                                    className="w-full h-9 px-2 rounded-md border border-blue-300 bg-white text-xs font-mono text-slate-900"
+                                  />
+                                </label>
+                              </div>
+                            )}
+
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] font-semibold text-slate-600">持有天数（自然日）</span>
+                                <div className="flex items-center gap-1">
+                                  {[
+                                    { label: '1天', d: 1 },
+                                    { label: '10天', d: 10 },
+                                    { label: '35天', d: 35 },
+                                  ].map((c) => (
+                                    <button
+                                      key={c.d}
+                                      type="button"
+                                      onClick={() => setEditDays(c.d)}
+                                      className={`px-1.5 py-0.5 rounded text-[10px] border cursor-pointer ${
+                                        editDays === c.d
+                                          ? 'bg-blue-600 text-white border-blue-600'
+                                          : 'bg-white text-slate-600 border-slate-200'
+                                      }`}
+                                    >
+                                      {c.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                              <NumericInput
+                                value={editDays}
+                                onChange={(v) => setEditDays(Math.max(0, Math.round(v)))}
+                                min={0}
+                                step="1"
+                                className="w-full h-9 px-2 rounded-md border border-blue-300 bg-white text-xs font-mono text-slate-900"
+                              />
+                            </div>
+
                             <div className="flex items-center justify-end gap-2">
                               <button
                                 type="button"
                                 disabled={savingEdit}
                                 onClick={() => setEditingCode(null)}
-                                className="min-h-[36px] px-3 rounded-md text-xs font-semibold bg-white border border-slate-200 text-slate-600 cursor-pointer"
+                                className="min-h-[38px] px-3 rounded-md text-xs font-semibold bg-white border border-slate-200 text-slate-600 cursor-pointer"
                               >
                                 取消
                               </button>
@@ -733,7 +1011,7 @@ export function HoldingsPage() {
                                 type="button"
                                 disabled={savingEdit}
                                 onClick={() => void handleSaveEdit(h)}
-                                className="min-h-[36px] px-3.5 rounded-md text-xs font-semibold bg-blue-700 text-white cursor-pointer disabled:opacity-50"
+                                className="min-h-[38px] px-3.5 rounded-md text-xs font-semibold bg-blue-700 text-white cursor-pointer disabled:opacity-50"
                               >
                                 {savingEdit ? '保存中...' : '保存修改'}
                               </button>
@@ -833,16 +1111,32 @@ export function HoldingsPage() {
                         return (
                           <tr key={h.fund_code} data-testid="holding-row" className="hover:bg-blue-50/30 transition-colors">
                             <th scope="row" className="py-2.5 px-4 font-normal">
-                              <button
-                                type="button"
-                                onClick={() => openInspector(h.fund_code)}
-                                className="text-left group cursor-pointer"
-                              >
-                                <div className="font-semibold text-slate-900 group-hover:text-blue-700 group-hover:underline whitespace-nowrap">
-                                  {h.fund_name}
-                                </div>
-                                <div className="text-slate-400 font-mono text-[11px]">{h.fund_code}</div>
-                              </button>
+                              <div className="flex items-center gap-2">
+                                {batchMode && (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleSelectCode(h.fund_code)}
+                                    aria-label={`选择 ${h.fund_name}`}
+                                    className="text-slate-400 hover:text-blue-700 cursor-pointer"
+                                  >
+                                    {selectedCodes.includes(h.fund_code) ? (
+                                      <CheckSquare className="w-4 h-4 text-blue-600" />
+                                    ) : (
+                                      <Square className="w-4 h-4" />
+                                    )}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => (batchMode ? toggleSelectCode(h.fund_code) : openInspector(h.fund_code))}
+                                  className="text-left group cursor-pointer"
+                                >
+                                  <div className="font-semibold text-slate-900 group-hover:text-blue-700 group-hover:underline whitespace-nowrap">
+                                    {h.fund_name}
+                                  </div>
+                                  <div className="text-slate-400 font-mono text-[11px]">{h.fund_code}</div>
+                                </button>
+                              </div>
                             </th>
                             <td className="py-2.5 px-3 whitespace-nowrap">
                               <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[11px]">
@@ -851,25 +1145,77 @@ export function HoldingsPage() {
                             </td>
                             <td className="py-2.5 px-3 text-right whitespace-nowrap">
                               {isEditing ? (
-                                <div className="flex items-center justify-end gap-1">
-                                  <input
-                                    type="number"
-                                    step="0.01"
-                                    value={editShares}
-                                    onChange={(e) => setEditShares(e.target.value)}
-                                    aria-label="编辑持有份额"
-                                    className="w-20 h-7 px-2 rounded border border-blue-500 text-right text-xs"
-                                    placeholder="份额"
-                                  />
-                                  <input
-                                    type="number"
-                                    step="0.0001"
-                                    value={editCost}
-                                    onChange={(e) => setEditCost(e.target.value)}
-                                    aria-label="编辑持仓成本"
-                                    className="w-20 h-7 px-2 rounded border border-blue-500 text-right text-xs"
-                                    placeholder="成本"
-                                  />
+                                <div className="space-y-1.5 text-left min-w-[210px]">
+                                  <div className="inline-flex rounded bg-slate-100 p-0.5 text-[10px]">
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditMode('amount')}
+                                      className={`px-1.5 py-0.5 rounded cursor-pointer ${
+                                        editMode === 'amount' ? 'bg-white text-slate-900 font-semibold shadow-2xs' : 'text-slate-500'
+                                      }`}
+                                    >
+                                      按金额+盈亏
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditMode('shares')}
+                                      className={`px-1.5 py-0.5 rounded cursor-pointer ${
+                                        editMode === 'shares' ? 'bg-white text-slate-900 font-semibold shadow-2xs' : 'text-slate-500'
+                                      }`}
+                                    >
+                                      按份额+成本
+                                    </button>
+                                  </div>
+                                  {editMode === 'amount' ? (
+                                    <div className="grid grid-cols-2 gap-1">
+                                      <label className="block">
+                                        <span className="text-[10px] text-slate-500">金额(¥)</span>
+                                        <NumericInput
+                                          value={editAmount}
+                                          onChange={setEditAmount}
+                                          min={0}
+                                          step="100"
+                                          aria-label="编辑持有金额"
+                                          className="w-24 h-7 px-1.5 rounded border border-blue-500 text-right text-xs font-mono"
+                                        />
+                                      </label>
+                                      <label className="block">
+                                        <span className="text-[10px] text-slate-500">盈亏(¥)</span>
+                                        <NumericInput
+                                          value={editPnl}
+                                          onChange={setEditPnl}
+                                          step="10"
+                                          aria-label="编辑持仓盈亏"
+                                          className="w-24 h-7 px-1.5 rounded border border-blue-500 text-right text-xs font-mono"
+                                        />
+                                      </label>
+                                    </div>
+                                  ) : (
+                                    <div className="grid grid-cols-2 gap-1">
+                                      <label className="block">
+                                        <span className="text-[10px] text-slate-500">份额</span>
+                                        <NumericInput
+                                          value={editShares}
+                                          onChange={setEditShares}
+                                          min={0}
+                                          step="0.01"
+                                          aria-label="编辑持有份额"
+                                          className="w-24 h-7 px-1.5 rounded border border-blue-500 text-right text-xs font-mono"
+                                        />
+                                      </label>
+                                      <label className="block">
+                                        <span className="text-[10px] text-slate-500">成本净值</span>
+                                        <NumericInput
+                                          value={editCost}
+                                          onChange={setEditCost}
+                                          min={0.0001}
+                                          step="0.0001"
+                                          aria-label="编辑持仓成本"
+                                          className="w-24 h-7 px-1.5 rounded border border-blue-500 text-right text-xs font-mono"
+                                        />
+                                      </label>
+                                    </div>
+                                  )}
                                 </div>
                               ) : (
                                 <>
@@ -909,20 +1255,56 @@ export function HoldingsPage() {
                               {cumPct.toFixed(2)}%
                             </td>
                             <td className="py-2.5 px-3 whitespace-nowrap">
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-medium text-slate-800">{h.holding_days ?? 0}天</span>
-                                <span
-                                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                                    isPenalty
-                                      ? 'bg-red-50 text-red-700 border border-red-200'
-                                      : mv < 200
-                                      ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                                      : 'bg-slate-100 text-slate-600'
-                                  }`}
-                                >
-                                  {h.redemption_fee_status?.label || '正常'}
-                                </span>
-                              </div>
+                              {isEditing ? (
+                                <div className="space-y-1">
+                                  <label className="block">
+                                    <span className="text-[10px] text-slate-500">持有天数(自然日)</span>
+                                    <NumericInput
+                                      value={editDays}
+                                      onChange={(v) => setEditDays(Math.max(0, Math.round(v)))}
+                                      min={0}
+                                      step="1"
+                                      aria-label="编辑持有天数"
+                                      className="w-20 h-7 px-1.5 rounded border border-blue-500 text-right text-xs font-mono block"
+                                    />
+                                  </label>
+                                  <div className="flex gap-1">
+                                    {[1, 10, 35].map((d) => (
+                                      <button
+                                        key={d}
+                                        type="button"
+                                        onClick={() => setEditDays(d)}
+                                        className="px-1 py-0.5 rounded text-[10px] bg-slate-100 hover:bg-blue-100 text-slate-600 cursor-pointer"
+                                      >
+                                        {d}天
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              ) : (
+                                <>
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="font-medium text-slate-800">{h.holding_days ?? 0}天</span>
+                                    <span
+                                      title={h.redemption_fee_status?.rule_note}
+                                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                        isPenalty
+                                          ? 'bg-red-50 text-red-700 border border-red-200'
+                                          : mv < 200
+                                          ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                          : 'bg-slate-100 text-slate-600'
+                                      }`}
+                                    >
+                                      {h.redemption_fee_status?.label || '正常'}
+                                    </span>
+                                  </div>
+                                  {(h.locked_shares ?? 0) > 0 && (h.safe_shares ?? 0) > 0 && (
+                                    <div className="text-[10px] text-amber-700 mt-0.5">
+                                      FIFO: {Number(h.safe_shares).toFixed(0)}份免罚 / {Number(h.locked_shares).toFixed(0)}份未满7天
+                                    </div>
+                                  )}
+                                </>
+                              )}
                               {h.take_profit && h.take_profit.status !== 'NORMAL' && (
                                 <div className="mt-1">
                                   <span
@@ -1386,6 +1768,12 @@ export function HoldingsPage() {
         onUpdated={(next) => setCashflowSummary(next)}
         onClose={() => setCashflowModalOpen(false)}
         onNotify={pushToast}
+      />
+
+      <QuickAddHoldingModal
+        open={quickAddOpen}
+        onClose={() => setQuickAddOpen(false)}
+        existingHoldings={holdings}
       />
     </div>
   );

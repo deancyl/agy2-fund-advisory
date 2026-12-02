@@ -1,6 +1,6 @@
 [package]
 name = "agy2-core"
-version = "2.8.3"
+version = "2.8.4"
 edition = "2021"
 description = "AGY2 Pure-Rust Local Quantitative Mutual Fund Core (Full Desktop/Mobile Parity)"
 

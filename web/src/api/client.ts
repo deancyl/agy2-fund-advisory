@@ -5,7 +5,9 @@ export interface LedgerMeta {
   name: string;
   description: string;
   is_demo: boolean;
+  is_protected?: boolean;
   holding_count: number;
+  available_cash?: number;
   total_equity: number;
   is_active: boolean;
 }
@@ -802,6 +804,15 @@ export interface ThreeWayAttribution {
   verdict: string;
 }
 
+export interface HoldingBatchRow {
+  batch_id: string;
+  buy_date: string;
+  shares: number;
+  cost_nav: number;
+  holding_days: number;
+  safety_lock: boolean;
+}
+
 export interface HoldingRow {
   fund_code: string;
   fund_name: string;
@@ -813,6 +824,13 @@ export interface HoldingRow {
   market_value: number;
   weight_pct?: number;
   holding_days: number;
+  min_holding_days?: number;
+  max_holding_days?: number;
+  first_buy_date?: string | null;
+  batches_count?: number;
+  safe_shares?: number;
+  locked_shares?: number;
+  batches?: HoldingBatchRow[];
   est_chg_pct?: number;
   official_chg_pct?: number | null;
   floating_pnl?: number;
@@ -822,10 +840,26 @@ export interface HoldingRow {
     fee_rate_pct: number;
     status_code: string;
     label: string;
+    rule_note?: string;
   };
   take_profit?: TakeProfitSignal;
   valuation_health?: ValuationHealth;
   risk_tags: string[];
+}
+
+export interface ReconcileHoldingInput {
+  fund_code: string;
+  fund_name?: string;
+  mode?: 'overwrite' | 'append';
+  input_mode?: 'amount' | 'shares';
+  shares?: number;
+  cost_price?: number;
+  current_nav?: number;
+  market_value?: number;
+  floating_pnl?: number;
+  holding_days?: number;
+  confirm_date?: string;
+  first_buy_date?: string;
 }
 
 export interface ExposureResponse {
@@ -1315,11 +1349,32 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ ledger_id }),
     }),
-  createLedger: (name: string, initial_cash = 0) =>
-    requestJson<{ ledger_id: string; name: string; created: boolean }>('/api/v1/ledgers', {
+  createLedger: (name: string, initial_cash = 0, description?: string) =>
+    requestJson<{ ledger_id: string; name: string; available_cash?: number; created: boolean; undo_snapshot_id?: string | null }>('/api/v1/ledgers', {
       method: 'POST',
-      body: JSON.stringify({ name, initial_cash }),
+      body: JSON.stringify({ name, initial_cash, description }),
     }),
+  updateLedger: (ledgerId: string, payload: { name?: string; description?: string; available_cash?: number }) =>
+    requestJson<{ ledger_id: string; name: string; description?: string; updated: boolean; undo_snapshot_id?: string | null; undo_summary?: string | null }>(
+      `/api/v1/ledgers/${encodeURIComponent(ledgerId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+  deleteLedger: (ledgerId: string) =>
+    requestJson<{ ledger_id: string; deleted: boolean; active_ledger_id?: string; undo_snapshot_id?: string | null; undo_summary?: string | null }>(
+      `/api/v1/ledgers/${encodeURIComponent(ledgerId)}`,
+      { method: 'DELETE' }
+    ),
+  cloneLedger: (ledgerId: string, target_name?: string) =>
+    requestJson<{ ledger_id: string; name: string; cloned: boolean }>(
+      `/api/v1/ledgers/${encodeURIComponent(ledgerId)}/clone`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ target_name }),
+      }
+    ),
   getOverview: async (ledgerId?: string, force = false) => {
     const q = new URLSearchParams();
     if (ledgerId) q.set('ledger_id', ledgerId);
@@ -1483,12 +1538,23 @@ export const api = {
     ),
   getPaperTrading: () => requestJson<PaperTradingResponse>('/api/v1/audit/paper_trading'),
   deleteHolding: (code: string, ledgerId?: string) =>
-    requestJson<{ deleted: boolean }>(
+    requestJson<{ deleted: boolean; fund_code?: string; undo_snapshot_id?: string | null; undo_summary?: string | null }>(
       `/api/v1/holdings/${encodeURIComponent(code)}${ledgerId ? `?ledger_id=${encodeURIComponent(ledgerId)}` : ''}`,
       { method: 'DELETE' }
     ),
+  batchDeleteHoldings: (fund_codes: string[], ledger_id?: string, reason?: string) =>
+    requestJson<{
+      deleted: boolean;
+      deleted_count: number;
+      deleted_codes: string[];
+      undo_snapshot_id?: string | null;
+      undo_summary?: string | null;
+    }>('/api/v1/holdings/batch_delete', {
+      method: 'POST',
+      body: JSON.stringify({ ledger_id, fund_codes, reason }),
+    }),
   updateCash: (available_cash: number, ledger_id?: string) =>
-    requestJson<{ available_cash: number; updated: boolean }>('/api/v1/holdings/cash', {
+    requestJson<{ available_cash: number; updated: boolean; undo_snapshot_id?: string | null; undo_summary?: string | null }>('/api/v1/holdings/cash', {
       method: 'POST',
       body: JSON.stringify({ ledger_id, available_cash }),
     }),
@@ -1583,11 +1649,48 @@ export const api = {
       body: JSON.stringify({ ledger_id, baseline_name }),
     }),
   getBackups: () =>
-    requestJson<{ count: number; snapshots: Array<{ snapshot_id: string; timestamp?: string; created_at?: string; reason?: string }> }>('/api/v1/backups'),
+    requestJson<{
+      count: number;
+      snapshots: Array<{
+        snapshot_id: string;
+        timestamp?: string;
+        created_at?: string;
+        reason?: string;
+        display_reason?: string;
+        holdings_count?: number;
+        total_equity?: number;
+      }>;
+    }>('/api/v1/backups'),
+  createBackup: (reason = '手动冷备快照') =>
+    requestJson<{ created: boolean; snapshot_id: string; reason: string; display_reason?: string }>('/api/v1/backups', {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
   restoreBackup: (snapshot_id: string) =>
-    requestJson<{ restored: boolean }>('/api/v1/backups/restore', {
+    requestJson<{ restored: boolean; snapshot_id?: string }>('/api/v1/backups/restore', {
       method: 'POST',
       body: JSON.stringify({ snapshot_id }),
+    }),
+  exportLedgerJson: (ledgerId?: string) =>
+    requestJson<Record<string, unknown>>(
+      `/api/v1/ledger/export${ledgerId ? `?ledger_id=${encodeURIComponent(ledgerId)}` : ''}`
+    ),
+  importLedgerJson: (payload: {
+    ledger_id?: string;
+    holdings: unknown;
+    available_cash?: number;
+    replace_existing?: boolean;
+  }) =>
+    requestJson<{
+      status: string;
+      ledger_id: string;
+      holdings_count: number;
+      imported_count?: number;
+      undo_snapshot_id?: string | null;
+      undo_summary?: string | null;
+    }>('/api/v1/ledger/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
   getRebalance: (
     ledgerId?: string,
@@ -1674,12 +1777,12 @@ export const api = {
     ledger_id?: string,
     available_cash?: number
   ) =>
-    requestJson<{ applied: boolean; committed_count: number; mode: string }>('/api/v1/import/commit', {
+    requestJson<{ applied: boolean; committed_count: number; mode: string; undo_snapshot_id?: string | null; undo_summary?: string | null }>('/api/v1/import/commit', {
       method: 'POST',
       body: JSON.stringify({ ledger_id, mode, items, available_cash }),
     }),
-  reconcileManual: (updates: Array<{ fund_code: string; fund_name?: string; shares: number; cost_price: number; current_nav?: number }>, ledger_id?: string) =>
-    requestJson<{ applied: boolean; modified_count: number }>('/api/v1/holdings/reconcile', {
+  reconcileManual: (updates: ReconcileHoldingInput[], ledger_id?: string) =>
+    requestJson<{ applied: boolean; modified_count: number; undo_snapshot_id?: string | null; undo_summary?: string | null }>('/api/v1/holdings/reconcile', {
       method: 'POST',
       body: JSON.stringify({ ledger_id, updates, dry_run: false }),
     }),

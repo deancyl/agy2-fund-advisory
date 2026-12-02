@@ -2,10 +2,10 @@ use crate::briefing;
 use crate::compact_bundle::CompactLakehouse;
 use crate::ledger_store::{
     build_cutoff_brief, build_rebalance_plan, compute_dynamic_stress_test,
-    compute_three_way_attribution_local, evaluate_holdings_and_radar,
-    evaluate_structured_events_local, parse_smart_text_holdings, seed_opening_cashflow,
-    summarize_cashflows, CashflowEntry, HoldingEntry, LedgerRecord, LocalLedgerStore,
-    WatchlistItem,
+    compute_three_way_attribution_local, effective_holding_days_and_batches,
+    evaluate_holdings_and_radar, evaluate_structured_events_local, humanize_backup_reason,
+    infer_share_class, parse_smart_text_holdings, seed_opening_cashflow, summarize_cashflows,
+    CashflowEntry, HoldingBatch, HoldingEntry, LedgerRecord, LocalLedgerStore, WatchlistItem,
 };
 use crate::live_net::{self, LiveFundQuote, RemoteSyncOutcome};
 use crate::quant_engine::{
@@ -13,7 +13,7 @@ use crate::quant_engine::{
     solve_portfolio_and_curves, SolveRequest,
 };
 use crate::trade_calendar::TradeCalendar;
-use chrono::Local;
+use chrono::{Duration as ChronoDuration, Local, NaiveDate};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -196,7 +196,7 @@ impl Agy2Engine {
         match (m.as_str(), path) {
             ("GET", "/api/v1/health") => Ok(json!({
                 "status": "ok",
-                "version": "2.8.3",
+                "version": "2.8.4",
                 "engine": "rust_full_quant_core",
                 "fund_count": lh.meta.n_funds,
                 "latest_date": lh.meta.end_date,
@@ -238,7 +238,9 @@ impl Agy2Engine {
                             "name": l.name,
                             "description": l.description,
                             "is_demo": l.is_demo,
+                            "is_protected": l.id == "my_ledger" || l.is_demo,
                             "holding_count": l.holdings.len(),
+                            "available_cash": round2(l.available_cash),
                             "total_equity": round2(mv + l.available_cash),
                             "is_active": l.id == book.active_ledger_id
                         })
@@ -246,6 +248,7 @@ impl Agy2Engine {
                     .collect();
                 Ok(json!({
                     "active_ledger_id": book.active_ledger_id,
+                    "count": items.len(),
                     "items": items
                 }))
             }
@@ -264,20 +267,120 @@ impl Agy2Engine {
 
             ("POST", "/api/v1/ledgers") => {
                 let name = body["name"].as_str().unwrap_or("新账本").trim().to_string();
-                let cash = body["initial_cash"].as_f64().unwrap_or(0.0).max(0.0);
+                if name.is_empty() {
+                    return Err("账本名称不能为空".to_string());
+                }
+                let desc = body["description"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("本地新建私有账本")
+                    .to_string();
+                let cash = round2(body["initial_cash"].as_f64().unwrap_or(0.0).max(0.0));
                 let mut book = self.store.load_book();
                 let id = format!("ledger_{}", Local::now().timestamp_millis());
                 book.ledgers.push(LedgerRecord {
                     id: id.clone(),
                     name: name.clone(),
-                    description: "本地新建私有账本".to_string(),
+                    description: desc,
                     is_demo: false,
                     available_cash: cash,
                     holdings: HashMap::new(),
                 });
                 book.active_ledger_id = id.clone();
-                self.store.save_book(&book, Some("create_ledger"))?;
-                Ok(json!({"ledger_id": id, "name": name, "created": true}))
+                let snap_id = self.store.save_book_with_snapshot(&book, "create_ledger")?;
+                Ok(json!({
+                    "ledger_id": id,
+                    "name": name,
+                    "available_cash": cash,
+                    "created": true,
+                    "undo_snapshot_id": snap_id
+                }))
+            }
+
+            ("PATCH", p) if p.starts_with("/api/v1/ledgers/") => {
+                let lid = p.trim_start_matches("/api/v1/ledgers/").trim().to_string();
+                let mut book = self.store.load_book();
+                let Some(target) = book.ledgers.iter_mut().find(|l| l.id == lid) else {
+                    return Err(format!("账本不存在: {lid}"));
+                };
+                if let Some(n) = body["name"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                    target.name = n.to_string();
+                }
+                if let Some(d) = body["description"].as_str() {
+                    target.description = d.trim().to_string();
+                }
+                if let Some(c) = body["available_cash"].as_f64() {
+                    target.available_cash = round2(c.max(0.0));
+                }
+                let updated_name = target.name.clone();
+                let updated_desc = target.description.clone();
+                let snap_id = self.store.save_book_with_snapshot(&book, &format!("update_ledger_{lid}"))?;
+                Ok(json!({
+                    "ledger_id": lid,
+                    "name": updated_name,
+                    "description": updated_desc,
+                    "updated": true,
+                    "undo_snapshot_id": snap_id,
+                    "undo_summary": format!("已更新账本「{}」", updated_name)
+                }))
+            }
+
+            ("DELETE", p) if p.starts_with("/api/v1/ledgers/") => {
+                let lid = p.trim_start_matches("/api/v1/ledgers/").trim().to_string();
+                let mut book = self.store.load_book();
+                if lid == "my_ledger" || book.ledgers.len() <= 1 {
+                    return Err("主实盘账本受物理保护，禁止删除".to_string());
+                }
+                let Some(pos) = book.ledgers.iter().position(|l| l.id == lid) else {
+                    return Err(format!("账本不存在: {lid}"));
+                };
+                if book.ledgers[pos].is_demo {
+                    return Err("演示账本受保护，禁止删除".to_string());
+                }
+                let del_name = book.ledgers[pos].name.clone();
+                book.ledgers.remove(pos);
+                if book.active_ledger_id == lid {
+                    book.active_ledger_id = book.ledgers[0].id.clone();
+                }
+                let new_active = book.active_ledger_id.clone();
+                let snap_id = self.store.save_book_with_snapshot(&book, &format!("delete_ledger_{lid}"))?;
+                Ok(json!({
+                    "ledger_id": lid,
+                    "deleted": true,
+                    "active_ledger_id": new_active,
+                    "undo_snapshot_id": snap_id,
+                    "undo_summary": format!("已删除账本「{}」", del_name)
+                }))
+            }
+
+            ("POST", p) if p.starts_with("/api/v1/ledgers/") && p.ends_with("/clone") => {
+                let lid = p
+                    .trim_start_matches("/api/v1/ledgers/")
+                    .trim_end_matches("/clone")
+                    .trim()
+                    .to_string();
+                let mut book = self.store.load_book();
+                let Some(src) = book.ledgers.iter().find(|l| l.id == lid).cloned() else {
+                    return Err(format!("源账本不存在: {lid}"));
+                };
+                let target_name = body["target_name"]
+                    .as_str()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| format!("{} (副本)", src.name));
+                let new_id = format!("ledger_{}", Local::now().timestamp_millis());
+                book.ledgers.push(LedgerRecord {
+                    id: new_id.clone(),
+                    name: target_name.clone(),
+                    description: format!("克隆自「{}」", src.name),
+                    is_demo: false,
+                    available_cash: src.available_cash,
+                    holdings: src.holdings,
+                });
+                book.active_ledger_id = new_id.clone();
+                self.store.save_book(&book, Some("clone_ledger"))?;
+                Ok(json!({"ledger_id": new_id, "name": target_name, "cloned": true}))
             }
 
             ("GET", "/api/v1/overview") => {
@@ -289,7 +392,8 @@ impl Agy2Engine {
                 let total_eq = round2(mv + ledger.available_cash);
                 let cum_pnl = round2(mv - cost);
                 let cum_pnl_pct = if cost > 0.0 { round2(cum_pnl / cost * 100.0) } else { 0.0 };
-                let day_pnl_pct = if mv > 0.0 { round2(day_pnl / mv * 100.0) } else { 0.0 };
+                let prev_mv = mv - day_pnl;
+                let day_pnl_pct = if prev_mv > 0.01 { round2(day_pnl / prev_mv * 100.0) } else { 0.0 };
 
                 let mut idx_map = self.compute_proxy_indices(&lh);
                 let mut live_indices_ok = false;
@@ -674,62 +778,296 @@ impl Agy2Engine {
                 let code = p.trim_start_matches("/api/v1/holdings/");
                 let mut book = self.store.load_book();
                 let ledger = self.store.resolve_ledger_mut(&mut book, params.get("ledger_id").map(|s| s.as_str()));
-                let removed = ledger.holdings.remove(code).is_some();
-                if removed {
-                    self.store.save_book(&book, Some(&format!("delete_{code}")))?;
+                let removed_entry = ledger.holdings.remove(code);
+                let removed = removed_entry.is_some();
+                let mut snap_id = String::new();
+                let mut summary = String::new();
+                if let Some(ent) = removed_entry {
+                    summary = format!("已删除 {} ({})", ent.fund_name, code);
+                    snap_id = self.store.save_book_with_snapshot(&book, &format!("delete_{code}"))?;
                 }
-                Ok(json!({"deleted": removed}))
+                Ok(json!({
+                    "deleted": removed,
+                    "fund_code": code,
+                    "undo_snapshot_id": if snap_id.is_empty() { Value::Null } else { json!(snap_id) },
+                    "undo_summary": if summary.is_empty() { Value::Null } else { json!(summary) }
+                }))
+            }
+
+            ("POST", "/api/v1/holdings/batch_delete") => {
+                let raw_codes = body["fund_codes"].as_array().cloned().unwrap_or_default();
+                let mut targets: Vec<String> = Vec::new();
+                for v in raw_codes {
+                    if let Some(s) = v.as_str() {
+                        let c = s.trim().to_string();
+                        if !c.is_empty() && !targets.contains(&c) {
+                            targets.push(c);
+                        }
+                    }
+                }
+                if targets.is_empty() {
+                    return Err("请至少选择 1 只待删除基金".to_string());
+                }
+                let mut book = self.store.load_book();
+                let ledger = self.store.resolve_ledger_mut(&mut book, body["ledger_id"].as_str());
+                let mut deleted_codes = Vec::new();
+                for c in &targets {
+                    if ledger.holdings.remove(c).is_some() {
+                        deleted_codes.push(c.clone());
+                    }
+                }
+                if deleted_codes.is_empty() {
+                    return Err("所选基金不在当前账本中".to_string());
+                }
+                let reason = body["reason"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| format!("batch_delete_{}", deleted_codes.len()));
+                let snap_id = self.store.save_book_with_snapshot(&book, &reason)?;
+                let del_cnt = deleted_codes.len();
+                Ok(json!({
+                    "deleted": true,
+                    "deleted_count": del_cnt,
+                    "deleted_codes": deleted_codes,
+                    "undo_snapshot_id": snap_id,
+                    "undo_summary": format!("已批量删除 {} 只持仓", del_cnt)
+                }))
             }
 
             ("POST", "/api/v1/holdings/cash") => {
-                let cash = body["available_cash"].as_f64().unwrap_or(0.0).max(0.0);
+                let cash = round2(body["available_cash"].as_f64().unwrap_or(0.0).max(0.0));
                 let mut book = self.store.load_book();
                 let ledger = self.store.resolve_ledger_mut(&mut book, body["ledger_id"].as_str());
-                ledger.available_cash = round2(cash);
-                self.store.save_book(&book, Some("update_cash"))?;
-                Ok(json!({"available_cash": round2(cash), "updated": true}))
+                ledger.available_cash = cash;
+                let snap_id = self.store.save_book_with_snapshot(&book, "update_cash")?;
+                Ok(json!({
+                    "available_cash": cash,
+                    "updated": true,
+                    "undo_snapshot_id": snap_id,
+                    "undo_summary": format!("已更新可用现金为 ¥{:.2}", cash)
+                }))
             }
 
             ("POST", "/api/v1/holdings/reconcile") => {
                 let mut book = self.store.load_book();
                 let ledger = self.store.resolve_ledger_mut(&mut book, body["ledger_id"].as_str());
                 let updates = body["updates"].as_array().cloned().unwrap_or_default();
+                let today_date = Local::now().date_naive();
                 let mut count = 0usize;
                 for u in updates {
                     let code = u["fund_code"].as_str().unwrap_or("").trim().to_string();
                     if code.is_empty() {
                         continue;
                     }
-                    let shares = u["shares"].as_f64().unwrap_or(0.0).max(0.0);
-                    let cost = u["cost_price"].as_f64().unwrap_or(1.0).max(0.0001);
-                    let nav = u["current_nav"].as_f64().unwrap_or(cost).max(0.0001);
-                    let default_name = lh
-                        .code_to_idx
-                        .get(&code)
-                        .map(|&i| lh.meta.funds[i].name.clone())
+                    let mode = u["mode"].as_str().unwrap_or("overwrite").trim().to_lowercase();
+                    let is_append = mode == "append" || u["append_batch"].as_bool().unwrap_or(false);
+                    let existing_opt = ledger.holdings.get(&code).cloned();
+
+                    let default_name = existing_opt
+                        .as_ref()
+                        .map(|e| e.fund_name.clone())
+                        .or_else(|| lh.code_to_idx.get(&code).map(|&i| lh.meta.funds[i].name.clone()))
                         .unwrap_or_else(|| format!("基金 {code}"));
                     let name = u["fund_name"]
                         .as_str()
                         .filter(|s| !s.trim().is_empty())
                         .map(|s| s.to_string())
                         .unwrap_or(default_name);
-                    let entry = ledger.holdings.entry(code.clone()).or_insert(HoldingEntry {
-                        fund_code: code,
-                        fund_name: name.clone(),
-                        shares,
-                        cost_price: cost,
-                        current_nav: nav,
-                        holding_days: 30,
-                        first_buy_date: None,
-                    });
-                    entry.fund_name = name;
-                    entry.shares = shares;
-                    entry.cost_price = cost;
-                    entry.current_nav = nav;
+
+                    let existing_nav = existing_opt.as_ref().map(|e| e.current_nav).unwrap_or(1.0).max(0.0001);
+                    let nav = u["current_nav"]
+                        .as_f64()
+                        .filter(|&v| v > 0.0)
+                        .unwrap_or(existing_nav)
+                        .max(0.0001);
+
+                    let mv_in = u["market_value"].as_f64().or_else(|| u["amount"].as_f64());
+                    let sh_in = u["shares"].as_f64();
+                    let cp_in = u["cost_price"].as_f64();
+                    let pnl_in = u["floating_pnl"].as_f64();
+                    let input_mode = u["input_mode"].as_str().unwrap_or("").to_lowercase();
+
+                    let (shares_val, cost_val) = if let Some(mv) = mv_in.filter(|&v| v > 0.0) {
+                        if sh_in.is_none() || input_mode == "amount" {
+                            let sh = round4(mv / nav);
+                            let cp = if let Some(pnl) = pnl_in {
+                                let cost_basis = (mv - pnl).max(0.01);
+                                round4(cost_basis / sh.max(0.0001))
+                            } else if let Some(c) = cp_in.filter(|&v| v > 0.0) {
+                                round4(c)
+                            } else if let Some(ref ex) = existing_opt {
+                                if !is_append { ex.cost_price } else { nav }
+                            } else {
+                                nav
+                            };
+                            (sh, cp.max(0.0001))
+                        } else {
+                            let sh = round4(sh_in.unwrap_or(0.0).max(0.0));
+                            let cp = cp_in.filter(|&v| v > 0.0).unwrap_or(nav);
+                            (sh, round4(cp).max(0.0001))
+                        }
+                    } else {
+                        let sh = round4(
+                            sh_in
+                                .or_else(|| existing_opt.as_ref().map(|e| e.shares))
+                                .unwrap_or(0.0)
+                                .max(0.0),
+                        );
+                        let cp = if let Some(c) = cp_in.filter(|&v| v > 0.0) {
+                            c
+                        } else if let Some(pnl) = pnl_in {
+                            let cost_basis = (sh * nav - pnl).max(0.01);
+                            cost_basis / sh.max(0.0001)
+                        } else if let Some(ref ex) = existing_opt {
+                            ex.cost_price
+                        } else {
+                            nav
+                        };
+                        (sh, round4(cp).max(0.0001))
+                    };
+
+                    // Parse confirm_date / first_buy_date / holding_days (CSRC natural days)
+                    let confirm_str = u["confirm_date"]
+                        .as_str()
+                        .or_else(|| u["first_buy_date"].as_str())
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty());
+                    let mut parsed_days: Option<i64> = None;
+                    let mut parsed_bdate: Option<String> = None;
+                    if let Some(cs) = confirm_str {
+                        let prefix: String = cs.chars().take(10).collect();
+                        if let Ok(dt) = NaiveDate::parse_from_str(&prefix, "%Y-%m-%d") {
+                            parsed_days = Some((today_date - dt).num_days().max(0));
+                            parsed_bdate = Some(dt.format("%Y-%m-%d").to_string());
+                        }
+                    }
+                    if parsed_days.is_none() {
+                        if let Some(d) = u["holding_days"].as_i64().or_else(|| u["holding_days"].as_f64().map(|f| f.round() as i64)) {
+                            let clamped = d.max(0);
+                            parsed_days = Some(clamped);
+                            parsed_bdate = Some((today_date - ChronoDuration::days(clamped)).format("%Y-%m-%d").to_string());
+                        }
+                    }
+
+                    let share_cls = infer_share_class(&name, u["share_class"].as_str());
+
+                    if is_append {
+                        if let Some(existing) = ledger.holdings.get_mut(&code) {
+                            let eff_new_days = parsed_days.unwrap_or(0);
+                            let eff_new_bdate = parsed_bdate.unwrap_or_else(|| {
+                                (today_date - ChronoDuration::days(eff_new_days)).format("%Y-%m-%d").to_string()
+                            });
+                            if existing.batches.is_empty() && existing.shares > 0.0 {
+                                let old_days = existing.holding_days.max(0);
+                                let old_bdate = existing.first_buy_date.clone().unwrap_or_else(|| {
+                                    (today_date - ChronoDuration::days(old_days)).format("%Y-%m-%d").to_string()
+                                });
+                                existing.batches.push(HoldingBatch {
+                                    batch_id: format!("B_INIT_{}_001", code),
+                                    buy_date: old_bdate,
+                                    shares: round4(existing.shares),
+                                    cost_nav: round4(existing.cost_price),
+                                    holding_days: old_days,
+                                    safety_lock: old_days < 7,
+                                });
+                            }
+                            let seq = existing.batches.len() + 1;
+                            existing.batches.push(HoldingBatch {
+                                batch_id: format!("B_ADD_{}_{:03}", code, seq),
+                                buy_date: eff_new_bdate,
+                                shares: shares_val,
+                                cost_nav: cost_val,
+                                holding_days: eff_new_days,
+                                safety_lock: eff_new_days < 7,
+                            });
+                            let tot_sh: f64 = existing.batches.iter().map(|b| b.shares).sum();
+                            let w_cost = if tot_sh > 0.0 {
+                                existing.batches.iter().map(|b| b.shares * b.cost_nav).sum::<f64>() / tot_sh
+                            } else {
+                                cost_val
+                            };
+                            existing.fund_name = name;
+                            existing.shares = round4(tot_sh);
+                            existing.cost_price = round4(w_cost);
+                            existing.current_nav = nav;
+                            existing.share_class = Some(share_cls);
+                            let (min_d, _, _, _, _, fbd, _) = effective_holding_days_and_batches(existing, today_date);
+                            existing.holding_days = min_d;
+                            if existing.first_buy_date.is_none() {
+                                existing.first_buy_date = fbd;
+                            }
+                            count += 1;
+                            continue;
+                        }
+                    }
+
+                    // New holding OR overwrite calibration
+                    let eff_days = parsed_days
+                        .or_else(|| existing_opt.as_ref().map(|e| e.holding_days))
+                        .unwrap_or(30);
+                    let eff_bdate = parsed_bdate
+                        .or_else(|| existing_opt.as_ref().and_then(|e| e.first_buy_date.clone()))
+                        .unwrap_or_else(|| (today_date - ChronoDuration::days(eff_days)).format("%Y-%m-%d").to_string());
+
+                    let batches = if let Some(ref ex) = existing_opt {
+                        if parsed_days.is_none() && ex.batches.len() > 1 && ex.shares > 0.0001 && shares_val > 0.0 {
+                            let ratio = shares_val / ex.shares;
+                            ex.batches
+                                .iter()
+                                .map(|b| HoldingBatch {
+                                    batch_id: b.batch_id.clone(),
+                                    buy_date: b.buy_date.clone(),
+                                    shares: round4(b.shares * ratio),
+                                    cost_nav: cost_val,
+                                    holding_days: b.holding_days,
+                                    safety_lock: b.safety_lock,
+                                })
+                                .collect()
+                        } else {
+                            vec![HoldingBatch {
+                                batch_id: format!("B_MANUAL_{}_001", code),
+                                buy_date: eff_bdate.clone(),
+                                shares: shares_val,
+                                cost_nav: cost_val,
+                                holding_days: eff_days,
+                                safety_lock: eff_days < 7,
+                            }]
+                        }
+                    } else {
+                        vec![HoldingBatch {
+                            batch_id: format!("B_MANUAL_{}_001", code),
+                            buy_date: eff_bdate.clone(),
+                            shares: shares_val,
+                            cost_nav: cost_val,
+                            holding_days: eff_days,
+                            safety_lock: eff_days < 7,
+                        }]
+                    };
+
+                    ledger.holdings.insert(
+                        code.clone(),
+                        HoldingEntry {
+                            fund_code: code,
+                            fund_name: name,
+                            shares: shares_val,
+                            cost_price: cost_val,
+                            current_nav: nav,
+                            holding_days: eff_days,
+                            first_buy_date: Some(eff_bdate),
+                            share_class: Some(share_cls),
+                            batches,
+                        },
+                    );
                     count += 1;
                 }
-                self.store.save_book(&book, Some("reconcile_manual"))?;
-                Ok(json!({"applied": true, "modified_count": count}))
+                let snap_id = self.store.save_book_with_snapshot(&book, "reconcile_manual")?;
+                Ok(json!({
+                    "applied": true,
+                    "modified_count": count,
+                    "undo_snapshot_id": snap_id,
+                    "undo_summary": format!("已更新 {} 只持仓", count)
+                }))
             }
 
             ("POST", "/api/v1/import/text") => {
@@ -737,7 +1075,9 @@ impl Agy2Engine {
                 let mode = body["mode"].as_str().unwrap_or("preview");
                 let parsed_items = parse_smart_text_holdings(&lh, text, self.allow_network);
                 let applied = mode == "merge" || mode == "overwrite";
+                let mut snap_id = String::new();
                 if applied {
+                    let today_date = Local::now().date_naive();
                     let mut book = self.store.load_book();
                     let ledger = self.store.resolve_ledger_mut(&mut book, body["ledger_id"].as_str());
                     if mode == "overwrite" {
@@ -745,31 +1085,50 @@ impl Agy2Engine {
                     }
                     for it in &parsed_items {
                         let code = it["fund_code"].as_str().unwrap_or("").to_string();
+                        let name = it["fund_name"].as_str().unwrap_or("").to_string();
+                        let shares = it["shares"].as_f64().unwrap_or(0.0);
+                        let cost = it["cost_price"].as_f64().unwrap_or(1.0).max(0.0001);
+                        let nav = it["current_nav"].as_f64().unwrap_or(1.0).max(0.0001);
+                        let h_days = it["holding_days"].as_i64().unwrap_or(30).max(0);
+                        let bdate = (today_date - ChronoDuration::days(h_days)).format("%Y-%m-%d").to_string();
+                        let share_cls = infer_share_class(&name, it["share_class"].as_str());
                         ledger.holdings.insert(
                             code.clone(),
                             HoldingEntry {
-                                fund_code: code,
-                                fund_name: it["fund_name"].as_str().unwrap_or("").to_string(),
-                                shares: it["shares"].as_f64().unwrap_or(0.0),
-                                cost_price: it["cost_price"].as_f64().unwrap_or(1.0),
-                                current_nav: it["current_nav"].as_f64().unwrap_or(1.0),
-                                holding_days: 30,
-                                first_buy_date: None,
+                                fund_code: code.clone(),
+                                fund_name: name,
+                                shares,
+                                cost_price: cost,
+                                current_nav: nav,
+                                holding_days: h_days,
+                                first_buy_date: Some(bdate.clone()),
+                                share_class: Some(share_cls),
+                                batches: vec![HoldingBatch {
+                                    batch_id: format!("B_IMP_{}_001", code),
+                                    buy_date: bdate,
+                                    shares,
+                                    cost_nav: cost,
+                                    holding_days: h_days,
+                                    safety_lock: h_days < 7,
+                                }],
                             },
                         );
                     }
-                    self.store.save_book(&book, Some("import_text"))?;
+                    snap_id = self.store.save_book_with_snapshot(&book, "import_text")?;
                 }
                 Ok(json!({
                     "parsed_count": parsed_items.len(),
                     "applied": applied,
-                    "items": parsed_items
+                    "items": parsed_items,
+                    "undo_snapshot_id": if snap_id.is_empty() { Value::Null } else { json!(snap_id) },
+                    "undo_summary": if applied { json!(format!("已导入 {} 只持仓", parsed_items.len())) } else { Value::Null }
                 }))
             }
 
             ("POST", "/api/v1/import/commit") => {
                 let mode = body["mode"].as_str().unwrap_or("merge");
                 let items = body["items"].as_array().cloned().unwrap_or_default();
+                let today_date = Local::now().date_naive();
                 let mut book = self.store.load_book();
                 let ledger = self.store.resolve_ledger_mut(&mut book, body["ledger_id"].as_str());
                 if mode == "overwrite" {
@@ -784,38 +1143,230 @@ impl Agy2Engine {
                     if code.is_empty() {
                         continue;
                     }
-                    let nav = lh
-                        .code_to_idx
-                        .get(&code)
-                        .map(|&i| lh.latest_nav_and_chg(i).0)
-                        .unwrap_or_else(|| it["current_nav"].as_f64().unwrap_or(1.0).max(0.0001));
-                    let cost = it["cost_price"].as_f64().unwrap_or(nav).max(0.0001);
+                    // Prefer passed unit NAV (already fetched from live EastMoney quote during preview) over adjusted lakehouse NAV
+                    let nav = it["current_nav"]
+                        .as_f64()
+                        .filter(|&v| v > 0.0001)
+                        .unwrap_or_else(|| {
+                            lh.code_to_idx
+                                .get(&code)
+                                .map(|&i| lh.latest_nav_and_chg(i).0)
+                                .unwrap_or(1.0)
+                        })
+                        .max(0.0001);
+                    let cost = it["cost_price"].as_f64().filter(|&v| v > 0.0).unwrap_or(nav).max(0.0001);
                     let mv = it["market_value"].as_f64().unwrap_or(0.0);
                     let shares = it["shares"]
                         .as_f64()
                         .filter(|&v| v > 0.0)
-                        .unwrap_or_else(|| if mv > 0.0 { mv / nav } else { 0.0 });
+                        .unwrap_or_else(|| if mv > 0.0 { round4(mv / nav) } else { 0.0 });
                     let name = it["fund_name"]
                         .as_str()
                         .filter(|s| !s.trim().is_empty())
                         .map(|s| s.to_string())
                         .unwrap_or_else(|| format!("基金 {code}"));
+                    let h_days = it["holding_days"].as_i64().unwrap_or(30).max(0);
+                    let bdate = it["first_buy_date"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| s.trim().to_string())
+                        .unwrap_or_else(|| (today_date - ChronoDuration::days(h_days)).format("%Y-%m-%d").to_string());
+                    let share_cls = infer_share_class(&name, it["share_class"].as_str());
+                    ledger.holdings.insert(
+                        code.clone(),
+                        HoldingEntry {
+                            fund_code: code.clone(),
+                            fund_name: name,
+                            shares,
+                            cost_price: cost,
+                            current_nav: nav,
+                            holding_days: h_days,
+                            first_buy_date: Some(bdate.clone()),
+                            share_class: Some(share_cls),
+                            batches: vec![HoldingBatch {
+                                batch_id: format!("B_IMP_{}_001", code),
+                                buy_date: bdate,
+                                shares,
+                                cost_nav: cost,
+                                holding_days: h_days,
+                                safety_lock: h_days < 7,
+                            }],
+                        },
+                    );
+                    count += 1;
+                }
+                let snap_id = self.store.save_book_with_snapshot(&book, "import_commit")?;
+                let mode_cn = if mode == "overwrite" { "全量覆盖" } else { "合并写入" };
+                Ok(json!({
+                    "applied": true,
+                    "committed_count": count,
+                    "mode": mode,
+                    "undo_snapshot_id": snap_id,
+                    "undo_summary": format!("已{} {} 只持仓", mode_cn, count)
+                }))
+            }
+
+            ("GET", "/api/v1/ledger/export") => {
+                let book = self.store.load_book();
+                let ledger = self.store.resolve_ledger(&book, params.get("ledger_id").map(|s| s.as_str()));
+                let today_date = Local::now().date_naive();
+                let mut holdings_map = serde_json::Map::new();
+                let mut tot_mv = 0.0_f64;
+                for (code, h) in &ledger.holdings {
+                    let (eff_days, _, _, _, _, first_bdate, batches_json) =
+                        effective_holding_days_and_batches(h, today_date);
+                    let mv = round2(h.shares * h.current_nav.max(0.0001));
+                    tot_mv += mv;
+                    holdings_map.insert(
+                        code.clone(),
+                        json!({
+                            "fund_code": h.fund_code,
+                            "fund_name": h.fund_name,
+                            "shares": round4(h.shares),
+                            "cost_price": round4(h.cost_price),
+                            "current_nav": round4(h.current_nav),
+                            "market_value": mv,
+                            "share_class": infer_share_class(&h.fund_name, h.share_class.as_deref()),
+                            "holding_days": eff_days,
+                            "first_buy_date": first_bdate,
+                            "batches": batches_json,
+                        }),
+                    );
+                }
+                Ok(json!({
+                    "ledger_id": ledger.id,
+                    "exported_at": Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                    "total_equity": round2(tot_mv + ledger.available_cash),
+                    "available_cash": round2(ledger.available_cash),
+                    "holdings": Value::Object(holdings_map),
+                    "cashflows": self.store.load_cashflows(&ledger.id),
+                }))
+            }
+
+            ("POST", "/api/v1/ledger/import") => {
+                let replace_existing = body["replace_existing"].as_bool().unwrap_or(true);
+                let today_date = Local::now().date_naive();
+                let mut book = self.store.load_book();
+                let ledger = self.store.resolve_ledger_mut(&mut book, body["ledger_id"].as_str());
+                if replace_existing {
+                    ledger.holdings.clear();
+                }
+                let raw_list: Vec<Value> = if let Some(arr) = body["holdings"].as_array() {
+                    arr.clone()
+                } else if let Some(obj) = body["holdings"].as_object() {
+                    obj.values().cloned().collect()
+                } else {
+                    Vec::new()
+                };
+                let mut imported_cnt = 0usize;
+                for it in raw_list {
+                    let code = it["fund_code"]
+                        .as_str()
+                        .or_else(|| it["code"].as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if code.is_empty() {
+                        continue;
+                    }
+                    let name = it["fund_name"]
+                        .as_str()
+                        .or_else(|| it["name"].as_str())
+                        .unwrap_or(&code)
+                        .to_string();
+                    let nav = it["current_nav"]
+                        .as_f64()
+                        .or_else(|| it["nav"].as_f64())
+                        .filter(|&v| v > 0.0)
+                        .unwrap_or(1.0);
+                    let cost = it["cost_price"]
+                        .as_f64()
+                        .or_else(|| it["cost"].as_f64())
+                        .filter(|&v| v > 0.0)
+                        .unwrap_or(nav);
+                    let shares = it["shares"]
+                        .as_f64()
+                        .filter(|&v| v > 0.0)
+                        .unwrap_or_else(|| {
+                            let mv = it["market_value"].as_f64().unwrap_or(0.0);
+                            if mv > 0.0 { round4(mv / nav) } else { 0.0 }
+                        });
+                    if shares <= 0.0 {
+                        continue;
+                    }
+                    let h_days = it["holding_days"].as_i64().unwrap_or(30).max(0);
+                    let first_bdate = it["first_buy_date"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| (today_date - ChronoDuration::days(h_days)).format("%Y-%m-%d").to_string());
+                    let share_cls = infer_share_class(&name, it["share_class"].as_str());
+                    let mut batches: Vec<HoldingBatch> = Vec::new();
+                    if let Some(arr) = it["batches"].as_array() {
+                        for (idx_b, rb) in arr.iter().enumerate() {
+                            let b_sh = rb["shares"].as_f64().unwrap_or(0.0);
+                            if b_sh <= 0.0 {
+                                continue;
+                            }
+                            let b_days = rb["holding_days"].as_i64().unwrap_or(h_days).max(0);
+                            let b_date = rb["buy_date"]
+                                .as_str()
+                                .filter(|s| !s.trim().is_empty())
+                                .map(|s| s.to_string())
+                                .unwrap_or_else(|| (today_date - ChronoDuration::days(b_days)).format("%Y-%m-%d").to_string());
+                            batches.push(HoldingBatch {
+                                batch_id: rb["batch_id"]
+                                    .as_str()
+                                    .map(|s| s.to_string())
+                                    .unwrap_or_else(|| format!("B_IMP_{}_{:03}", code, idx_b + 1)),
+                                buy_date: b_date,
+                                shares: round4(b_sh),
+                                cost_nav: round4(rb["cost_nav"].as_f64().filter(|&v| v > 0.0).unwrap_or(cost)),
+                                holding_days: b_days,
+                                safety_lock: rb["safety_lock"].as_bool().unwrap_or(b_days < 7),
+                            });
+                        }
+                    }
+                    if batches.is_empty() {
+                        batches.push(HoldingBatch {
+                            batch_id: format!("B_IMP_{}_001", code),
+                            buy_date: first_bdate.clone(),
+                            shares: round4(shares),
+                            cost_nav: round4(cost),
+                            holding_days: h_days,
+                            safety_lock: h_days < 7,
+                        });
+                    }
                     ledger.holdings.insert(
                         code.clone(),
                         HoldingEntry {
                             fund_code: code,
                             fund_name: name,
-                            shares,
-                            cost_price: cost,
-                            current_nav: nav,
-                            holding_days: 30,
-                            first_buy_date: None,
+                            shares: round4(shares),
+                            cost_price: round4(cost),
+                            current_nav: round4(nav),
+                            holding_days: h_days,
+                            first_buy_date: Some(first_bdate),
+                            share_class: Some(share_cls),
+                            batches,
                         },
                     );
-                    count += 1;
+                    imported_cnt += 1;
                 }
-                self.store.save_book(&book, Some("import_commit"))?;
-                Ok(json!({"applied": true, "committed_count": count, "mode": mode}))
+                if let Some(c) = body["available_cash"].as_f64() {
+                    ledger.available_cash = round2(c.max(0.0));
+                }
+                let final_cnt = ledger.holdings.len();
+                let lid_out = ledger.id.clone();
+                let snap_id = self.store.save_book_with_snapshot(&book, "ledger_import")?;
+                Ok(json!({
+                    "status": "ok",
+                    "ledger_id": lid_out,
+                    "holdings_count": final_cnt,
+                    "imported_count": imported_cnt,
+                    "undo_snapshot_id": snap_id,
+                    "undo_summary": format!("已导入 JSON 备份（{} 只持仓）", imported_cnt)
+                }))
             }
 
             ("GET", "/api/v1/trading/cutoff_brief") => {
@@ -1384,16 +1935,30 @@ impl Agy2Engine {
             }
 
             ("POST", "/api/v1/watchlist") => {
+                let action = body["action"].as_str().unwrap_or("add").trim().to_lowercase();
                 let code = body["code"].as_str().unwrap_or("").trim().to_string();
                 let name = body["name"].as_str().unwrap_or(&code).trim().to_string();
                 let mut list = self.store.load_watchlist();
-                if !code.is_empty() && !list.iter().any(|x| x.code == code) {
+                if action == "reset" {
+                    list.clear();
+                    self.store.save_watchlist(&list);
+                } else if action == "remove" {
+                    list.retain(|x| x.code != code);
+                    self.store.save_watchlist(&list);
+                } else if !code.is_empty() && !list.iter().any(|x| x.code == code) {
                     list.push(WatchlistItem { code, name });
                     self.store.save_watchlist(&list);
                 }
                 let items: Vec<Value> = list
                     .into_iter()
-                    .map(|w| json!({"code": w.code, "name": w.name, "asset_type": "fund", "change_pct": 0.0}))
+                    .map(|w| {
+                        let chg = lh
+                            .code_to_idx
+                            .get(&w.code)
+                            .map(|&i| round2(lh.latest_nav_and_chg(i).1))
+                            .unwrap_or(0.0);
+                        json!({"code": w.code, "name": w.name, "asset_type": "fund", "change_pct": chg})
+                    })
                     .collect();
                 Ok(json!({"items": items}))
             }
@@ -1507,10 +2072,24 @@ impl Agy2Engine {
                 Ok(json!({"count": snaps.len(), "snapshots": snaps}))
             }
 
+            ("POST", "/api/v1/backups") => {
+                let reason = body["reason"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("手动冷备快照");
+                let sid = self.store.create_backup(reason)?;
+                Ok(json!({
+                    "created": true,
+                    "snapshot_id": sid,
+                    "reason": reason,
+                    "display_reason": humanize_backup_reason(reason)
+                }))
+            }
+
             ("POST", "/api/v1/backups/restore") => {
                 let sid = body["snapshot_id"].as_str().unwrap_or("");
                 let ok = self.store.restore_backup(sid)?;
-                Ok(json!({"restored": ok}))
+                Ok(json!({"restored": ok, "snapshot_id": sid}))
             }
 
             _ => Err(format!("Unsupported local route: {m} {path}")),

@@ -210,14 +210,17 @@ export async function shareTextNativeOrCopy(title: string, text: string): Promis
   return 'copied';
 }
 
-export function exportJsonNativeOrWeb(filename: string, data: unknown): 'native_saf' | 'web_download' {
-  const content = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
+export function exportFileNativeOrWeb(
+  filename: string,
+  mimeType: string,
+  content: string
+): 'native_saf' | 'web_download' {
   const b = getBridge();
   if (b?.exportFile) {
-    b.exportFile(filename, 'application/json', content);
+    b.exportFile(filename, mimeType.split(';')[0] || 'text/plain', content);
     return 'native_saf';
   }
-  const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
+  const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -227,6 +230,11 @@ export function exportJsonNativeOrWeb(filename: string, data: unknown): 'native_
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   return 'web_download';
+}
+
+export function exportJsonNativeOrWeb(filename: string, data: unknown): 'native_saf' | 'web_download' {
+  const content = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
+  return exportFileNativeOrWeb(filename, 'application/json;charset=utf-8', content);
 }
 
 export function triggerNativeHaptic(kind: 'tap' | 'confirm' = 'tap'): void {

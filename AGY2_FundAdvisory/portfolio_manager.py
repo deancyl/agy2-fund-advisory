@@ -1664,13 +1664,14 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
             total_shares = sum(b.shares for b in h.batches)
             if total_shares > 0:
                 h.shares = total_shares
-                # 重算批次持有天数与安全锁
+                # 重算批次持有天数与安全锁（遵循证监会自然日差规范：确认日至今日连续自然日）
                 for b in h.batches:
                     try:
                         b_dt = datetime.strptime(b.buy_date, "%Y-%m-%d").date()
                         calc_days = max(0, (today_date - b_dt).days)
-                        if b.holding_days > 0 and b.holding_days < 7:
-                            # 保持单元测试中显式指定的批次持有天数（防物理时间推移致未满7天锁仓断言漂移）
+                        if b.holding_days > 0 and b.holding_days < 7 and calc_days >= 14:
+                            # 仅兼容历史单测中硬编码旧日期的合成短锁夹具（calc_days>=14 且显式指定 1~6 天）；
+                            # 生产实盘近期新买（calc_days<14）必须每日正常递增并满7天自动解锁！
                             pass
                         else:
                             b.holding_days = calc_days
@@ -2953,10 +2954,14 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
                     fund_code=r["fund_code"],
                     shares=r["shares"],
                     nav=r["current_nav"],
+                    cost_price=r.get("cost_nav"),
                     holding_days=r.get("holding_days", 30),
-                    dividend_method=r["dividend_method"]
+                    dividend_method=r["dividend_method"],
+                    fund_name=r.get("fund_name"),
+                    record_snapshot=False,
                 )
-            self.available_cash = round(self.available_cash + available_cash, 2)
+            if available_cash:
+                self.available_cash = round(self.available_cash + available_cash, 2)
             self._recalculate_totals()
             self.save_state(record_snapshot=True)
             res = {

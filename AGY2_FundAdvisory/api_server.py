@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 import anyio
@@ -369,7 +370,7 @@ except Exception:
     pass
 
 
-app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.8.3", lifespan=_lifespan)
+app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.8.4", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_ALLOWED_CORS_ORIGINS,
@@ -499,7 +500,8 @@ def _target_weights_for_ledger(
             if mv <= 0.01:
                 continue
             tot_eq += mv
-            h_days = int(getattr(h, "holding_days", 30) or 30)
+            h_days_raw = getattr(h, "holding_days", None)
+            h_days = int(h_days_raw) if h_days_raw is not None else 30
             if mv < 200.0 and h_days >= 7:
                 continue
             fname = str(getattr(h, "fund_name", code) or code)
@@ -533,21 +535,100 @@ def _target_weights_for_ledger(
     return dict(StrategyBridge.compute_dynamic_tier_weights(tier or "C3", snap).get("weights", {}))
 
 
+def _infer_share_class(fund_name: str, share_class: Optional[str] = None) -> str:
+    sc = str(share_class or "").strip().upper()
+    if sc in ("A", "C", "E", "I"):
+        return sc
+    fn = str(fund_name or "").strip().upper()
+    if fn.endswith("C") or "C类" in fn or "(C)" in fn or "（C）" in fn:
+        return "C"
+    return "A"
+
+
+def _humanize_backup_reason(reason: str) -> str:
+    r = str(reason or "").strip()
+    if not r:
+        return "自动冷备快照"
+    if any("\u4e00" <= ch <= "\u9fff" for ch in r):
+        return r
+    low = r.lower()
+    if low.startswith("api_batch_delete_"):
+        return "批量删除持仓前自动冷备"
+    if low.startswith("api_delete_holding_"):
+        code = r.rsplit("_", 1)[-1]
+        return f"删除持仓 {code} 前自动冷备"
+    if low.startswith("delete_"):
+        code = r.split("_", 1)[-1]
+        return f"删除持仓 {code} 前自动冷备"
+    if "reconcile" in low:
+        return "编辑/新增持仓前自动冷备"
+    if "import_commit" in low or "import_text" in low or "import_ocr" in low:
+        return "导入持仓前自动冷备"
+    if "cross_device_sync" in low or "ledger_import" in low:
+        return "导入 JSON 备份前自动冷备"
+    if "update_cash" in low:
+        return "调整可用现金前自动冷备"
+    if "delete_ledger" in low:
+        return "删除账本前自动冷备"
+    if "create_ledger" in low:
+        return "新建账本前自动冷备"
+    if "manual" in low:
+        return "手动冷备快照"
+    if "pre_rollback" in low:
+        return "回滚前安全备份"
+    return r
+
+
 def _redemption_fee_status(holding_days: int, share_class: str) -> Dict[str, Any]:
     s_cls = str(share_class or "A").strip().upper()
     if holding_days < 7:
-        return {"fee_rate_pct": 1.5, "status_code": "PENALTY_LOCKED", "label": "未满7天惩罚锁"}
+        return {
+            "fee_rate_pct": 1.5,
+            "status_code": "PENALTY_LOCKED",
+            "label": "未满7天1.5%罚息",
+            "rule_note": "证监会规定：自份额确认日起持有不足7个自然日，赎回强制收1.5%费用并全额计入基金财产",
+        }
     if s_cls == "C":
         if holding_days >= 30:
-            return {"fee_rate_pct": 0.0, "status_code": "EXEMPT", "label": "满30天免赎"}
-        return {"fee_rate_pct": 0.5, "status_code": "SHORT_HOLD", "label": "未满30天0.5%"}
+            return {
+                "fee_rate_pct": 0.0,
+                "status_code": "EXEMPT",
+                "label": "满30天免赎",
+                "rule_note": "C类份额满30个自然日主流免赎回费（以基金合同为准）",
+            }
+        return {
+            "fee_rate_pct": 0.5,
+            "status_code": "SHORT_HOLD",
+            "label": "C类7-29天0.5%",
+            "rule_note": f"已避开1.5%惩罚费；再持约 {max(1, 30 - holding_days)} 个自然日满30天主流免赎",
+        }
     if holding_days >= 365:
-        return {"fee_rate_pct": 0.0, "status_code": "EXEMPT", "label": "满1年免赎"}
+        return {
+            "fee_rate_pct": 0.0,
+            "status_code": "EXEMPT",
+            "label": "满1年免赎",
+            "rule_note": "A类份额满1年常见低费/免赎区间（部分产品满2年免赎）",
+        }
     if holding_days >= 180:
-        return {"fee_rate_pct": 0.25, "status_code": "LOW_FEE", "label": "低费0.25%"}
+        return {
+            "fee_rate_pct": 0.25,
+            "status_code": "LOW_FEE",
+            "label": "低费0.25%",
+            "rule_note": "A类份额持有满半年，进入低费阶梯",
+        }
     if holding_days >= 30:
-        return {"fee_rate_pct": 0.5, "status_code": "STANDARD_FEE", "label": "标准0.5%"}
-    return {"fee_rate_pct": 0.75, "status_code": "SHORT_HOLD", "label": "短期0.75%"}
+        return {
+            "fee_rate_pct": 0.5,
+            "status_code": "STANDARD_FEE",
+            "label": "标准0.5%",
+            "rule_note": "A类份额常规赎回费阶梯（具体以基金合同为准）",
+        }
+    return {
+        "fee_rate_pct": 0.75,
+        "status_code": "SHORT_HOLD",
+        "label": "短期0.75%",
+        "rule_note": "已过7天惩罚期，仍处A类短期较高赎回费区间",
+    }
 
 
 def _compute_mae_stats(quotes_map: Dict[str, Any], total_holdings: int) -> Dict[str, Any]:
@@ -693,7 +774,7 @@ class RebalanceExecuteRequest(BaseModel):
 @app.get("/api/health", deprecated=True)
 def api_health() -> Dict[str, Any]:
     health = data_resilience_guard.DataSourceHealthRegistry.get_health_summary()
-    return {"status": "ok", "version": "2.8.3", "data_sources": health}
+    return {"status": "ok", "version": "2.8.4", "data_sources": health}
 
 
 @app.get("/api/v1/health")
@@ -701,7 +782,7 @@ async def api_v1_health() -> Dict[str, Any]:
     """轻量级本地探针（供 Tauri 2 桌面客户端 Sidecar 启动检测，< 2ms 响应）。"""
     return {
         "status": "ok",
-        "version": "2.8.3",
+        "version": "2.8.4",
         "pid": os.getpid(),
         "data_dir": str(runtime_paths.get_data_dir()),
         "web_dist_ready": bool((_WEB_DIST_DIR / "index.html").exists()),
@@ -1038,8 +1119,18 @@ def api_v1_holdings(ledger_id: Optional[str] = None) -> Dict[str, Any]:
         cost = float(getattr(h, "cost_price", nav))
         mv = round(sh * nav, 2)
         pnl = round(mv - sh * cost, 2)
-        s_cls = str(getattr(h, "share_class", "A") or "A")
-        h_days = int(getattr(h, "holding_days", 30))
+        s_cls = _infer_share_class(getattr(h, "fund_name", code), getattr(h, "share_class", None))
+        batches = list(getattr(h, "batches", []) or [])
+        h_days_raw = getattr(h, "holding_days", None)
+        h_days = int(h_days_raw) if h_days_raw is not None else 30
+        safe_shares = round(sum(float(b.shares) for b in batches if int(b.holding_days) >= 7 and not bool(b.safety_lock)), 4) if batches else (round(sh, 4) if h_days >= 7 else 0.0)
+        locked_shares = round(max(0.0, sh - safe_shares), 4)
+        min_days = min((int(b.holding_days) for b in batches), default=h_days)
+        max_days = max((int(b.holding_days) for b in batches), default=h_days)
+        first_bdate = str(getattr(h, "first_buy_date", "") or "")
+        if not first_bdate and batches:
+            valid_dates = [str(b.buy_date) for b in batches if str(getattr(b, "buy_date", "") or "").strip()]
+            first_bdate = min(valid_dates) if valid_dates else ""
 
         q = quotes_map.get(code)
         est_chg = round(float(getattr(q, "est_gszzl", getattr(q, "gszzl", 0.0))), 2) if q else 0.0
@@ -1066,6 +1157,23 @@ def api_v1_holdings(ledger_id: Optional[str] = None) -> Dict[str, Any]:
             "is_official_nav": is_off,
             "est_diff_pct": est_diff,
             "holding_days": h_days,
+            "min_holding_days": min_days,
+            "max_holding_days": max_days,
+            "first_buy_date": first_bdate or None,
+            "batches_count": len(batches),
+            "safe_shares": safe_shares,
+            "locked_shares": locked_shares,
+            "batches": [
+                {
+                    "batch_id": str(b.batch_id),
+                    "buy_date": str(b.buy_date),
+                    "shares": round(float(b.shares), 4),
+                    "cost_nav": round(float(b.cost_nav), 4),
+                    "holding_days": int(b.holding_days),
+                    "safety_lock": bool(b.safety_lock),
+                }
+                for b in batches
+            ],
             "redemption_fee_status": _redemption_fee_status(h_days, s_cls),
             "take_profit": tp_map.get(c6),
             "valuation_health": val_health_map.get(c6),
@@ -1442,17 +1550,36 @@ def api_v1_shadow_freeze(req: ShadowFreezeRequest) -> Dict[str, Any]:
         })
 
 
+class CreateBackupRequest(BaseModel):
+    reason: Optional[str] = "手动冷备快照"
+
+
 @app.get("/api/v1/backups")
 def api_v1_list_backups() -> Dict[str, Any]:
     raw_snaps = LedgerBackupVault.list_snapshots()
-    snaps = [
-        s for s in raw_snaps
-        if not any(
-            tok in str(s.get("reason", "")).lower() or tok in str(s.get("snapshot_id", "")).lower()
-            for tok in ("g29_gate_test", "test_rollback", "pytest")
-        )
-    ]
+    snaps = []
+    for s in raw_snaps:
+        reason_str = str(s.get("reason", ""))
+        sid_str = str(s.get("snapshot_id", ""))
+        if any(tok in reason_str.lower() or tok in sid_str.lower() for tok in ("g29_gate_test", "test_rollback", "pytest")):
+            continue
+        item = dict(s)
+        item["display_reason"] = _humanize_backup_reason(reason_str)
+        snaps.append(item)
     return _sanitize_v1_payload({"count": len(snaps), "snapshots": snaps})
+
+
+@app.post("/api/v1/backups")
+def api_v1_create_backup(req: Optional[CreateBackupRequest] = None) -> Dict[str, Any]:
+    with _LEDGER_WRITE_LOCK:
+        reason = str((req.reason if req and req.reason else "手动冷备快照")).strip() or "手动冷备快照"
+        snap_dir = LedgerBackupVault.create_snapshot(reason=reason)
+        return _sanitize_v1_payload({
+            "created": True,
+            "snapshot_id": snap_dir.name,
+            "reason": reason,
+            "display_reason": _humanize_backup_reason(reason),
+        })
 
 
 @app.post("/api/v1/backups/restore")
@@ -1461,6 +1588,10 @@ def api_v1_restore_backup(req: RestoreBackupRequest) -> Dict[str, Any]:
         ok = LedgerBackupVault.restore_snapshot(req.snapshot_id)
         if not ok:
             raise HTTPException(status_code=400, detail=f"快照恢复失败: {req.snapshot_id}")
+        try:
+            MultiLedgerManager.get_instance()._pm_cache.clear()
+        except Exception:
+            pass
         _invalidate_overview_cache()
         return _sanitize_v1_payload({"restored": True, "snapshot_id": req.snapshot_id})
 
@@ -1473,13 +1604,18 @@ def api_v1_import_text(req: ImportTextRequest) -> Dict[str, Any]:
         _, lid, pm, _ = _get_active_context(req.ledger_id)
         parsed = pm.parse_smart_text_holdings(req.text)
         applied = False
+        undo_snapshot_id = None
         if req.mode in ("merge", "overwrite") and parsed:
-            LedgerBackupVault.create_snapshot(reason=f"api_import_text_{lid}")
+            snap_dir = LedgerBackupVault.create_snapshot(reason=f"api_import_text_{lid}")
+            undo_snapshot_id = snap_dir.name
+            is_overwrite = (req.mode == "overwrite")
             pm.import_from_smart_text(
                 parsed,
-                available_cash=float(req.available_cash if req.available_cash is not None else pm.available_cash),
-                replace_existing=(req.mode == "overwrite"),
+                available_cash=float(req.available_cash if req.available_cash is not None else (pm.available_cash if is_overwrite else 0.0)),
+                replace_existing=is_overwrite,
             )
+            if not is_overwrite and req.available_cash is not None:
+                pm.available_cash = round(max(0.0, float(req.available_cash)), 2)
             pm.save_state()
             _invalidate_overview_cache(lid)
             applied = True
@@ -1489,6 +1625,8 @@ def api_v1_import_text(req: ImportTextRequest) -> Dict[str, Any]:
             "applied": applied,
             "parsed_count": len(parsed),
             "items": parsed,
+            "undo_snapshot_id": undo_snapshot_id,
+            "undo_summary": f"已导入 {len(parsed)} 只持仓" if applied else None,
         })
 
 
@@ -1540,9 +1678,12 @@ def api_v1_import_ocr(request: Request) -> Dict[str, Any]:
             raise HTTPException(status_code=422, detail=f"截图 OCR 解析异常: {exc}")
 
         applied = False
+        undo_snapshot_id = None
         if mode in ("merge", "overwrite") and parsed:
-            LedgerBackupVault.create_snapshot(reason=f"api_import_ocr_{lid}")
-            pm.import_from_smart_text(parsed, available_cash=pm.available_cash, replace_existing=(mode == "overwrite"))
+            snap_dir = LedgerBackupVault.create_snapshot(reason=f"api_import_ocr_{lid}")
+            undo_snapshot_id = snap_dir.name
+            is_overwrite = (mode == "overwrite")
+            pm.import_from_smart_text(parsed, available_cash=(pm.available_cash if is_overwrite else 0.0), replace_existing=is_overwrite)
             pm.save_state()
             _invalidate_overview_cache(lid)
             applied = True
@@ -1553,6 +1694,7 @@ def api_v1_import_ocr(request: Request) -> Dict[str, Any]:
             "applied": applied,
             "parsed_count": len(parsed),
             "items": parsed,
+            "undo_snapshot_id": undo_snapshot_id,
         })
 
 
@@ -1586,6 +1728,8 @@ def api_v1_import_commit(req: ImportCommitRequest) -> Dict[str, Any]:
             row["market_value"] = round(mv, 2)
         if sh > 0:
             row["shares"] = round(sh, 4)
+        if raw.get("holding_days") is not None:
+            row["holding_days"] = max(0, int(raw.get("holding_days")))
         clean_items.append(row)
 
     if not clean_items:
@@ -1594,19 +1738,25 @@ def api_v1_import_commit(req: ImportCommitRequest) -> Dict[str, Any]:
     write_mode = "overwrite" if str(req.mode or "merge").strip().lower() == "overwrite" else "merge"
     with _LEDGER_WRITE_LOCK:
         _, lid, pm, _ = _get_active_context(req.ledger_id)
-        LedgerBackupVault.create_snapshot(reason=f"api_import_commit_{lid}")
+        snap_dir = LedgerBackupVault.create_snapshot(reason=f"api_import_commit_{lid}")
+        is_overwrite = (write_mode == "overwrite")
         pm.import_from_smart_text(
             clean_items,
-            available_cash=float(req.available_cash if req.available_cash is not None else pm.available_cash),
-            replace_existing=(write_mode == "overwrite"),
+            available_cash=float(req.available_cash if (is_overwrite and req.available_cash is not None) else (pm.available_cash if is_overwrite else 0.0)),
+            replace_existing=is_overwrite,
         )
+        if not is_overwrite and req.available_cash is not None:
+            pm.available_cash = round(max(0.0, float(req.available_cash)), 2)
         pm.save_state()
         _invalidate_overview_cache(lid)
+        mode_cn = "全量覆盖" if is_overwrite else "合并写入"
         return _sanitize_v1_payload({
             "ledger_id": lid,
             "mode": write_mode,
             "applied": True,
             "committed_count": len(clean_items),
+            "undo_snapshot_id": snap_dir.name,
+            "undo_summary": f"已{mode_cn} {len(clean_items)} 只持仓",
         })
 
 
@@ -1614,6 +1764,12 @@ class HoldingsReconcileRequest(BaseModel):
     ledger_id: Optional[str] = None
     updates: Any = []
     dry_run: bool = True
+
+
+class BatchDeleteHoldingsRequest(BaseModel):
+    ledger_id: Optional[str] = None
+    fund_codes: List[str] = []
+    reason: Optional[str] = None
 
 
 @app.post("/api/v1/holdings/reconcile")
@@ -1639,23 +1795,143 @@ def api_v1_holdings_reconcile(req: HoldingsReconcileRequest) -> Dict[str, Any]:
         diff_res = execution_tracker.reconcile_incremental_holdings_diff(getattr(pm, "holdings", {}), norm_updates)
 
         applied = False
-        if not req.dry_run and diff_res.get("modified_count", 0) > 0:
-            LedgerBackupVault.create_snapshot(reason=f"api_reconcile_{lid}")
+        undo_snapshot_id = None
+        modified_codes: List[str] = []
+        if not req.dry_run and norm_updates:
+            snap_dir = LedgerBackupVault.create_snapshot(reason=f"api_reconcile_{lid}")
+            undo_snapshot_id = snap_dir.name
+            today_dt = datetime.now().date()
+            from AGY2_FundAdvisory.domain_models import HoldingBatch
             for code, upd in norm_updates.items():
                 curr = pm.holdings.get(code)
-                if curr:
-                    if "shares" in upd:
-                        curr.shares = float(upd["shares"])
-                    if "cost_price" in upd:
-                        curr.cost_price = float(upd["cost_price"])
+                mode = str(upd.get("mode") or "overwrite").strip().lower()
+                is_append = (mode == "append" or bool(upd.get("append_batch", False)))
+
+                # 解析最新净值（优先传入 -> 存量净值 -> 1.0）
+                existing_nav = float(getattr(curr, "current_nav", 1.0) or 1.0) if curr else 1.0
+                nav = float(upd.get("current_nav") or existing_nav or 1.0)
+                if nav <= 0:
+                    nav = existing_nav if existing_nav > 0 else 1.0
+
+                # 支持双模输入：按金额(+盈亏) 或 按份额(+成本净值)
+                mv_in = upd.get("market_value")
+                if mv_in is None:
+                    mv_in = upd.get("amount")
+                sh_in = upd.get("shares")
+                cp_in = upd.get("cost_price")
+                pnl_in = upd.get("floating_pnl")
+
+                if mv_in is not None and float(mv_in) > 0 and (sh_in is None or str(upd.get("input_mode") or "").lower() == "amount"):
+                    mv_val = float(mv_in)
+                    shares_val = round(mv_val / nav, 4)
+                    if pnl_in is not None and str(pnl_in).strip() != "":
+                        cost_basis = max(0.01, mv_val - float(pnl_in))
+                        cost_val = round(cost_basis / max(shares_val, 1e-6), 4)
+                    elif cp_in is not None and float(cp_in) > 0:
+                        cost_val = float(cp_in)
+                    else:
+                        cost_val = float(getattr(curr, "cost_price", nav) or nav) if (curr and not is_append) else nav
                 else:
-                    pm.holdings[code] = HoldingItem(
+                    shares_val = float(sh_in) if sh_in is not None else (float(getattr(curr, "shares", 0.0)) if curr else 0.0)
+                    if cp_in is not None and float(cp_in) > 0:
+                        cost_val = float(cp_in)
+                    elif pnl_in is not None and shares_val > 0:
+                        cost_basis = max(0.01, shares_val * nav - float(pnl_in))
+                        cost_val = round(cost_basis / shares_val, 4)
+                    else:
+                        cost_val = float(getattr(curr, "cost_price", nav) or nav) if curr else nav
+
+                # 持有天数 / 份额确认日解析（符合证监会自然日规范）
+                confirm_date_str = str(upd.get("confirm_date") or upd.get("first_buy_date") or "").strip()
+                h_days_explicit = upd.get("holding_days")
+                h_days: Optional[int] = None
+                buy_date_str: Optional[str] = None
+                if confirm_date_str:
+                    try:
+                        c_dt = datetime.strptime(confirm_date_str[:10], "%Y-%m-%d").date()
+                        h_days = max(0, (today_dt - c_dt).days)
+                        buy_date_str = c_dt.strftime("%Y-%m-%d")
+                    except Exception:
+                        pass
+                if h_days is None and h_days_explicit is not None and str(h_days_explicit).strip() != "":
+                    h_days = max(0, int(float(h_days_explicit)))
+                    buy_date_str = (today_dt - timedelta(days=h_days)).strftime("%Y-%m-%d")
+
+                fname = str(upd.get("fund_name") or "").strip() or (str(getattr(curr, "fund_name", code)) if curr else code)
+
+                if curr is None:
+                    eff_days = h_days if h_days is not None else 30
+                    eff_bdate = buy_date_str or (today_dt - timedelta(days=eff_days)).strftime("%Y-%m-%d")
+                    pm.add_or_update_holding(
                         fund_code=code,
-                        fund_name=upd.get("fund_name", code),
-                        shares=float(upd.get("shares", 0.0)),
-                        cost_price=float(upd.get("cost_price", 1.0)),
-                        current_nav=float(upd.get("current_nav", upd.get("cost_price", 1.0))),
+                        shares=shares_val,
+                        nav=nav,
+                        cost_price=cost_val,
+                        holding_days=eff_days,
+                        fund_name=fname,
+                        notes="快捷手动新增持仓",
+                        append_batch=False,
+                        record_snapshot=False,
                     )
+                    if code in pm.holdings and pm.holdings[code].batches:
+                        pm.holdings[code].first_buy_date = eff_bdate
+                        pm.holdings[code].batches[0].buy_date = eff_bdate
+                        pm.holdings[code].batches[0].holding_days = eff_days
+                        pm.holdings[code].batches[0].safety_lock = (eff_days < 7)
+                elif is_append:
+                    eff_days = h_days if h_days is not None else 0
+                    eff_bdate = buy_date_str or (today_dt - timedelta(days=eff_days)).strftime("%Y-%m-%d")
+                    pm.add_or_update_holding(
+                        fund_code=code,
+                        shares=shares_val,
+                        nav=nav,
+                        cost_price=cost_val,
+                        holding_days=eff_days,
+                        fund_name=fname,
+                        notes=f"追加买入批次（确认日 {eff_bdate}）",
+                        append_batch=True,
+                        record_snapshot=False,
+                    )
+                    if code in pm.holdings and pm.holdings[code].batches:
+                        pm.holdings[code].batches[-1].buy_date = eff_bdate
+                        pm.holdings[code].batches[-1].holding_days = eff_days
+                        pm.holdings[code].batches[-1].safety_lock = (eff_days < 7)
+                else:
+                    # 覆盖校准已有持仓：同步更新 batches，确保 _recalculate_totals() 不会回滚修改！
+                    if fname and fname != code:
+                        curr.fund_name = fname
+                    curr.current_nav = nav
+                    curr.share_class = _infer_share_class(curr.fund_name, getattr(curr, "share_class", None))
+                    existing_days = int(getattr(curr, "holding_days", 30)) if getattr(curr, "holding_days", None) is not None else 30
+                    eff_days = h_days if h_days is not None else existing_days
+                    eff_bdate = buy_date_str or str(getattr(curr, "first_buy_date", "") or "") or (today_dt - timedelta(days=eff_days)).strftime("%Y-%m-%d")
+                    if h_days is not None or not curr.batches or len(curr.batches) == 1:
+                        curr.first_buy_date = eff_bdate
+                        curr.batches = [
+                            HoldingBatch(
+                                batch_id=(curr.batches[0].batch_id if curr.batches else f"B_MANUAL_{code}_001"),
+                                buy_date=eff_bdate,
+                                shares=round(max(0.0, shares_val), 4),
+                                cost_nav=round(max(0.0001, cost_val), 4),
+                                fee=0.0,
+                                holding_days=eff_days,
+                                safety_lock=(eff_days < 7),
+                                notes="行内校准更新",
+                            )
+                        ]
+                    else:
+                        # 多批次且未覆盖持有天数：按比例缩放份额并更新成本，完整保留各历史批次 FIFO 天数
+                        old_tot = sum(float(b.shares) for b in curr.batches)
+                        if old_tot > 1e-6 and shares_val > 0:
+                            ratio = shares_val / old_tot
+                            for b_item in curr.batches:
+                                b_item.shares = round(b_item.shares * ratio, 4)
+                                b_item.cost_nav = round(max(0.0001, cost_val), 4)
+                    curr.shares = round(max(0.0, shares_val), 4)
+                    curr.cost_price = round(max(0.0001, cost_val), 4)
+                modified_codes.append(code)
+
+            pm._recalculate_totals()
             pm.save_state()
             _invalidate_overview_cache(lid)
             applied = True
@@ -1664,9 +1940,44 @@ def api_v1_holdings_reconcile(req: HoldingsReconcileRequest) -> Dict[str, Any]:
             "ledger_id": lid,
             "dry_run": req.dry_run,
             "applied": applied,
-            "total_checked": diff_res.get("total_checked", 0),
-            "modified_count": diff_res.get("modified_count", 0),
+            "total_checked": diff_res.get("total_checked", len(norm_updates)),
+            "modified_count": len(modified_codes) if applied else diff_res.get("modified_count", 0),
             "diff_items": diff_res.get("diff_items", []),
+            "undo_snapshot_id": undo_snapshot_id,
+            "undo_summary": f"已更新 {len(modified_codes)} 只持仓" if applied else None,
+        })
+
+
+@app.post("/api/v1/holdings/batch_delete")
+def api_v1_batch_delete_holdings(req: BatchDeleteHoldingsRequest) -> Dict[str, Any]:
+    codes = []
+    seen = set()
+    for raw in (req.fund_codes or []):
+        c = str(raw or "").strip().zfill(6)
+        if c and c not in seen:
+            seen.add(c)
+            codes.append(c)
+    if not codes:
+        raise HTTPException(status_code=400, detail="请至少选择 1 只待删除基金")
+    with _LEDGER_WRITE_LOCK:
+        _, lid, pm, _ = _get_active_context(req.ledger_id)
+        existing_targets = [c for c in codes if c in pm.holdings]
+        if not existing_targets:
+            raise HTTPException(status_code=404, detail="所选基金不在当前账本中")
+        reason_label = str(req.reason or f"api_batch_delete_{lid}_{len(existing_targets)}")
+        snap_dir = LedgerBackupVault.create_snapshot(reason=reason_label)
+        for c in existing_targets:
+            del pm.holdings[c]
+        pm._recalculate_totals()
+        pm.save_state()
+        _invalidate_overview_cache(lid)
+        return _sanitize_v1_payload({
+            "ledger_id": lid,
+            "deleted": True,
+            "deleted_count": len(existing_targets),
+            "deleted_codes": existing_targets,
+            "undo_snapshot_id": snap_dir.name,
+            "undo_summary": f"已批量删除 {len(existing_targets)} 只持仓",
         })
 
 
@@ -1679,6 +1990,12 @@ def api_v1_ledger_export(ledger_id: Optional[str] = None) -> Dict[str, Any]:
         sh = float(getattr(h, "shares", 0.0))
         nav = float(getattr(h, "current_nav", 1.0))
         cost = float(getattr(h, "cost_price", 1.0))
+        h_days_raw = getattr(h, "holding_days", None)
+        h_days = int(h_days_raw) if h_days_raw is not None else 30
+        batches_list = [
+            asdict(b) if hasattr(b, "__dataclass_fields__") else dict(b)
+            for b in (getattr(h, "batches", []) or [])
+        ]
         holdings_dict[code] = {
             "fund_code": code,
             "fund_name": str(getattr(h, "fund_name", code)),
@@ -1686,7 +2003,10 @@ def api_v1_ledger_export(ledger_id: Optional[str] = None) -> Dict[str, Any]:
             "cost_price": cost,
             "current_nav": nav,
             "market_value": round(sh * nav, 2),
-            "share_class": str(getattr(h, "share_class", "A")),
+            "share_class": _infer_share_class(getattr(h, "fund_name", code), getattr(h, "share_class", None)),
+            "holding_days": h_days,
+            "first_buy_date": str(getattr(h, "first_buy_date", "") or "") or None,
+            "batches": batches_list,
         }
     pending = [
         o if isinstance(o, dict) else (asdict(o) if hasattr(o, "__dataclass_fields__") else getattr(o, "__dict__", str(o)))
@@ -1695,6 +2015,7 @@ def api_v1_ledger_export(ledger_id: Optional[str] = None) -> Dict[str, Any]:
     checkins = load_daily_checkin()
     return _sanitize_v1_payload({
         "ledger_id": lid,
+        "exported_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "total_equity": round(float(getattr(pm, "total_equity", 0.0)), 2),
         "available_cash": round(float(getattr(pm, "available_cash", 0.0)), 2),
         "holdings": holdings_dict,
@@ -1706,9 +2027,11 @@ def api_v1_ledger_export(ledger_id: Optional[str] = None) -> Dict[str, Any]:
 @app.post("/api/v1/ledger/import")
 def api_v1_ledger_import(req: LedgerImportRequest) -> Dict[str, Any]:
     with _LEDGER_WRITE_LOCK:
-        mlm, lid, pm, _ = _get_active_context(req.ledger_id)
+        _, lid, pm, _ = _get_active_context(req.ledger_id)
+        undo_snapshot_id = None
         try:
-            LedgerBackupVault.create_snapshot(reason=f"cross_device_sync_{lid}")
+            snap_dir = LedgerBackupVault.create_snapshot(reason=f"cross_device_sync_{lid}")
+            undo_snapshot_id = snap_dir.name
         except Exception as exc:
             logger.warning("ledger/import 备份快照失败 (%s): %s", lid, exc)
 
@@ -1721,41 +2044,98 @@ def api_v1_ledger_import(req: LedgerImportRequest) -> Dict[str, Any]:
         if req.replace_existing:
             pm.holdings.clear()
 
+        from AGY2_FundAdvisory.domain_models import HoldingBatch
+        today_dt = datetime.now().date()
+        imported_cnt = 0
         for item in h_items:
             if not isinstance(item, dict):
                 continue
-            code = str(item.get("fund_code") or item.get("code") or "").strip()
-            if not code:
+            code = str(item.get("fund_code") or item.get("code") or "").strip().zfill(6)
+            if not code or not re.match(r"^\d{6}$", code):
                 continue
             name = str(item.get("fund_name") or item.get("name") or code)
-            shares = float(item.get("shares") or item.get("vol") or 0.0)
             nav = float(item.get("current_nav") or item.get("nav") or item.get("cost_price") or 1.0)
+            if nav <= 0:
+                nav = 1.0
             cost = float(item.get("cost_price") or item.get("cost") or nav)
-            s_class = str(item.get("share_class") or "A")
+            if cost <= 0:
+                cost = nav
+            shares = float(item.get("shares") or item.get("vol") or 0.0)
+            if shares <= 0 and float(item.get("market_value") or 0.0) > 0:
+                shares = round(float(item["market_value"]) / nav, 4)
+            if shares <= 0:
+                continue
+            s_class = _infer_share_class(name, item.get("share_class"))
+            h_days_raw = item.get("holding_days")
+            h_days = max(0, int(h_days_raw)) if h_days_raw is not None else 30
+            first_bdate = str(item.get("first_buy_date") or "").strip() or (today_dt - timedelta(days=h_days)).strftime("%Y-%m-%d")
+
+            raw_batches = item.get("batches")
+            rebuilt_batches: List[HoldingBatch] = []
+            if isinstance(raw_batches, list) and raw_batches:
+                for idx_b, rb in enumerate(raw_batches):
+                    if not isinstance(rb, dict):
+                        continue
+                    b_sh = float(rb.get("shares") or 0.0)
+                    if b_sh <= 0:
+                        continue
+                    b_days = max(0, int(rb.get("holding_days") if rb.get("holding_days") is not None else h_days))
+                    b_date = str(rb.get("buy_date") or "").strip() or (today_dt - timedelta(days=b_days)).strftime("%Y-%m-%d")
+                    rebuilt_batches.append(HoldingBatch(
+                        batch_id=str(rb.get("batch_id") or f"B_IMP_{code}_{idx_b+1:03d}"),
+                        buy_date=b_date,
+                        shares=round(b_sh, 4),
+                        cost_nav=round(float(rb.get("cost_nav") or cost), 4),
+                        fee=float(rb.get("fee") or 0.0),
+                        holding_days=b_days,
+                        safety_lock=bool(rb.get("safety_lock", b_days < 7)),
+                        notes=str(rb.get("notes") or "JSON备份导入"),
+                    ))
+            if not rebuilt_batches:
+                rebuilt_batches = [HoldingBatch(
+                    batch_id=f"B_IMP_{code}_001",
+                    buy_date=first_bdate,
+                    shares=round(shares, 4),
+                    cost_nav=round(cost, 4),
+                    fee=0.0,
+                    holding_days=h_days,
+                    safety_lock=(h_days < 7),
+                    notes="JSON备份导入",
+                )]
+
             holding = HoldingItem(
                 fund_code=code,
                 fund_name=name,
-                shares=shares,
-                cost_price=cost,
-                current_nav=nav,
+                shares=round(shares, 4),
+                cost_price=round(cost, 4),
+                current_nav=round(nav, 4),
                 share_class=s_class,
+                first_buy_date=first_bdate,
+                batches=rebuilt_batches,
             )
             pm.holdings[code] = holding
+            imported_cnt += 1
 
         if req.available_cash is not None:
-            pm.available_cash = float(req.available_cash)
+            pm.available_cash = round(max(0.0, float(req.available_cash)), 2)
 
+        if hasattr(pm, "_recalculate_totals"):
+            pm._recalculate_totals()
         if hasattr(pm, "save_state"):
             try:
                 pm.save_state(record_snapshot=True)
             except Exception as exc:
                 logger.exception("ledger/import 落盘失败 (%s): %s", lid, exc)
                 raise HTTPException(status_code=500, detail=f"账本落盘失败: {exc}")
+        _invalidate_overview_cache(lid)
 
         return _sanitize_v1_payload({
             "status": "ok",
             "ledger_id": lid,
             "holdings_count": len(pm.holdings),
+            "imported_count": imported_cnt,
+            "undo_snapshot_id": undo_snapshot_id,
+            "undo_summary": f"已导入 JSON 备份（{imported_cnt} 只持仓）",
         })
 
 
@@ -2231,6 +2611,17 @@ class UpdateCashRequest(BaseModel):
     available_cash: float
 
 
+class UpdateLedgerRequest(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    available_cash: Optional[float] = None
+
+
+class CloneLedgerRequest(BaseModel):
+    target_name: Optional[str] = None
+    ledger_type: str = "sandbox"
+
+
 @app.get("/api/v1/ledgers")
 def api_v1_list_ledgers() -> Dict[str, Any]:
     mlm = MultiLedgerManager.get_instance()
@@ -2242,15 +2633,19 @@ def api_v1_list_ledgers() -> Dict[str, Any]:
             pm = mlm.get_pm(lid)
             cnt = len(getattr(pm, "holdings", {}) or {})
             eq = round(float(getattr(pm, "total_equity", 0.0) or 0.0), 2)
+            cash = round(float(getattr(pm, "available_cash", 0.0) or 0.0), 2)
         except Exception:
             cnt = 0
             eq = 0.0
+            cash = 0.0
         items.append({
             "id": lid,
             "name": str(meta.get("name", lid)),
             "description": str(meta.get("description", "")),
             "is_demo": lid == "combat_29_funds",
+            "is_protected": bool(meta.get("is_protected", False) or lid in ("main_live", "combat_29_funds")),
             "holding_count": cnt,
+            "available_cash": cash,
             "total_equity": eq,
             "is_active": lid == active_id,
         })
@@ -2275,14 +2670,96 @@ def api_v1_create_ledger(req: CreateLedgerRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="账本名称不能为空")
     with _LEDGER_WRITE_LOCK:
         mlm = MultiLedgerManager.get_instance()
-        new_id = mlm.create_ledger(name=name, description=req.description or "用户自建实盘账本")
-        if req.initial_cash and float(req.initial_cash) > 0:
-            pm = mlm.get_pm(new_id)
-            pm.available_cash = float(req.initial_cash)
-            pm.save_state()
+        init_cash = round(max(0.0, float(req.initial_cash or 0.0)), 2)
+        new_id = mlm.create_ledger(
+            name=name,
+            base_cash=init_cash,
+            description=req.description or "用户自建实盘账本",
+        )
         mlm.set_active_ledger_id(new_id)
         _invalidate_overview_cache()
-        return _sanitize_v1_payload({"ledger_id": new_id, "name": name, "created": True})
+        return _sanitize_v1_payload({"ledger_id": new_id, "name": name, "available_cash": init_cash, "created": True})
+
+
+@app.patch("/api/v1/ledgers/{ledger_id}")
+def api_v1_update_ledger(ledger_id: str, req: UpdateLedgerRequest) -> Dict[str, Any]:
+    lid = str(ledger_id or "").strip()
+    if not lid:
+        raise HTTPException(status_code=400, detail="账本 ID 不能为空")
+    with _LEDGER_WRITE_LOCK:
+        mlm = MultiLedgerManager.get_instance()
+        meta = mlm.get_ledger_meta(lid)
+        if not meta:
+            raise HTTPException(status_code=404, detail=f"账本不存在: {lid}")
+        snap_dir = LedgerBackupVault.create_snapshot(reason=f"api_update_ledger_{lid}")
+        if req.name is not None and str(req.name).strip():
+            mlm.rename_ledger(lid, str(req.name).strip())
+        if req.description is not None:
+            data = mlm._read_index()
+            for item in data.get("ledgers", []):
+                if item.get("id") == lid:
+                    item["description"] = str(req.description).strip()
+                    item["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    break
+            mlm._write_index(data)
+        if req.available_cash is not None:
+            pm = mlm.get_pm(lid)
+            pm.available_cash = round(max(0.0, float(req.available_cash)), 2)
+            pm._recalculate_totals()
+            pm.save_state()
+        _invalidate_overview_cache(lid)
+        updated_meta = mlm.get_ledger_meta(lid) or meta
+        return _sanitize_v1_payload({
+            "ledger_id": lid,
+            "name": updated_meta.get("name", lid),
+            "description": updated_meta.get("description", ""),
+            "updated": True,
+            "undo_snapshot_id": snap_dir.name,
+            "undo_summary": f"已更新账本「{updated_meta.get('name', lid)}」",
+        })
+
+
+@app.delete("/api/v1/ledgers/{ledger_id}")
+def api_v1_delete_ledger(ledger_id: str) -> Dict[str, Any]:
+    lid = str(ledger_id or "").strip()
+    if not lid:
+        raise HTTPException(status_code=400, detail="账本 ID 不能为空")
+    with _LEDGER_WRITE_LOCK:
+        mlm = MultiLedgerManager.get_instance()
+        meta = mlm.get_ledger_meta(lid)
+        if not meta:
+            raise HTTPException(status_code=404, detail=f"账本不存在: {lid}")
+        snap_dir = LedgerBackupVault.create_snapshot(reason=f"api_delete_ledger_{lid}")
+        try:
+            ok = mlm.delete_ledger(lid)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        if not ok:
+            raise HTTPException(status_code=404, detail=f"账本删除失败: {lid}")
+        _invalidate_overview_cache()
+        return _sanitize_v1_payload({
+            "ledger_id": lid,
+            "deleted": True,
+            "active_ledger_id": mlm.get_active_ledger_id(),
+            "undo_snapshot_id": snap_dir.name,
+            "undo_summary": f"已删除账本「{meta.get('name', lid)}」",
+        })
+
+
+@app.post("/api/v1/ledgers/{ledger_id}/clone")
+def api_v1_clone_ledger(ledger_id: str, req: Optional[CloneLedgerRequest] = None) -> Dict[str, Any]:
+    lid = str(ledger_id or "").strip()
+    with _LEDGER_WRITE_LOCK:
+        mlm = MultiLedgerManager.get_instance()
+        meta = mlm.get_ledger_meta(lid)
+        if not meta:
+            raise HTTPException(status_code=404, detail=f"源账本不存在: {lid}")
+        target_name = str(req.target_name).strip() if (req and req.target_name and str(req.target_name).strip()) else f"{meta.get('name', lid)} (副本)"
+        ltype = req.ledger_type if (req and req.ledger_type) else "sandbox"
+        new_id = mlm.clone_ledger(lid, target_name=target_name, ledger_type=ltype)
+        mlm.set_active_ledger_id(new_id)
+        _invalidate_overview_cache()
+        return _sanitize_v1_payload({"ledger_id": new_id, "name": target_name, "cloned": True})
 
 
 @app.delete("/api/v1/holdings/{fund_code}")
@@ -2292,11 +2769,19 @@ def api_v1_delete_holding(fund_code: str, ledger_id: Optional[str] = None) -> Di
         _, lid, pm, _ = _get_active_context(ledger_id)
         if code not in pm.holdings:
             raise HTTPException(status_code=404, detail=f"账本 {lid} 中未找到基金 {code}")
-        LedgerBackupVault.create_snapshot(reason=f"api_delete_holding_{lid}_{code}")
+        fname = str(getattr(pm.holdings[code], "fund_name", code))
+        snap_dir = LedgerBackupVault.create_snapshot(reason=f"api_delete_holding_{lid}_{code}")
         del pm.holdings[code]
+        pm._recalculate_totals()
         pm.save_state()
         _invalidate_overview_cache(lid)
-        return _sanitize_v1_payload({"ledger_id": lid, "fund_code": code, "deleted": True})
+        return _sanitize_v1_payload({
+            "ledger_id": lid,
+            "fund_code": code,
+            "deleted": True,
+            "undo_snapshot_id": snap_dir.name,
+            "undo_summary": f"已删除 {fname} ({code})",
+        })
 
 
 @app.post("/api/v1/holdings/cash")
@@ -2304,11 +2789,18 @@ def api_v1_update_cash(req: UpdateCashRequest) -> Dict[str, Any]:
     cash_val = max(0.0, float(req.available_cash))
     with _LEDGER_WRITE_LOCK:
         _, lid, pm, _ = _get_active_context(req.ledger_id)
-        LedgerBackupVault.create_snapshot(reason=f"api_update_cash_{lid}")
+        snap_dir = LedgerBackupVault.create_snapshot(reason=f"api_update_cash_{lid}")
         pm.available_cash = round(cash_val, 2)
+        pm._recalculate_totals()
         pm.save_state()
         _invalidate_overview_cache(lid)
-        return _sanitize_v1_payload({"ledger_id": lid, "available_cash": pm.available_cash, "updated": True})
+        return _sanitize_v1_payload({
+            "ledger_id": lid,
+            "available_cash": pm.available_cash,
+            "updated": True,
+            "undo_snapshot_id": snap_dir.name,
+            "undo_summary": f"已更新可用现金为 ¥{pm.available_cash:,.2f}",
+        })
 
 
 _RISK_TIER_META: Dict[str, Dict[str, str]] = {

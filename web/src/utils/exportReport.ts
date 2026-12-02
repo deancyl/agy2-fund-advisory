@@ -1,4 +1,5 @@
 import type { BacktestCurvesResponse, BlueprintResponse } from '../api/client';
+import { exportFileNativeOrWeb } from './androidNative';
 import type { AppliedSolveParams } from '../context/WorkbenchContext';
 
 export function buildQuantResearchMarkdown(
@@ -60,11 +61,5 @@ export function buildQuantResearchMarkdown(
 }
 
 export function triggerFileDownload(filename: string, content: string, mime = 'text/markdown;charset=utf-8;') {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
+  return exportFileNativeOrWeb(filename, mime, content);
 }

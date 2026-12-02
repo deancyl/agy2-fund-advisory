@@ -10,6 +10,19 @@ use std::fs;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HoldingBatch {
+    pub batch_id: String,
+    #[serde(default)]
+    pub buy_date: String,
+    pub shares: f64,
+    pub cost_nav: f64,
+    #[serde(default = "default_days")]
+    pub holding_days: i64,
+    #[serde(default)]
+    pub safety_lock: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HoldingEntry {
     pub fund_code: String,
     pub fund_name: String,
@@ -21,6 +34,211 @@ pub struct HoldingEntry {
     pub holding_days: i64,
     #[serde(default)]
     pub first_buy_date: Option<String>,
+    #[serde(default)]
+    pub share_class: Option<String>,
+    #[serde(default)]
+    pub batches: Vec<HoldingBatch>,
+}
+
+pub fn infer_share_class(fund_name: &str, explicit: Option<&str>) -> String {
+    if let Some(sc) = explicit {
+        let up = sc.trim().to_uppercase();
+        if matches!(up.as_str(), "A" | "C" | "E" | "I") {
+            return up;
+        }
+    }
+    let up = fund_name.trim().to_uppercase();
+    if up.ends_with('C') || up.contains("C类") || up.contains("(C)") || up.contains("（C）") {
+        "C".to_string()
+    } else {
+        "A".to_string()
+    }
+}
+
+pub fn humanize_backup_reason(reason: &str) -> String {
+    let r = reason.trim();
+    if r.is_empty() {
+        return "自动冷备快照".to_string();
+    }
+    if r.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
+        return r.to_string();
+    }
+    let low = r.to_lowercase();
+    if low.starts_with("batch_delete") {
+        return "批量删除持仓前自动冷备".to_string();
+    }
+    if let Some(code) = low.strip_prefix("delete_") {
+        return format!("删除持仓 {} 前自动冷备", code.to_uppercase());
+    }
+    if low.contains("reconcile") {
+        return "编辑/新增持仓前自动冷备".to_string();
+    }
+    if low.contains("import_commit") || low.contains("import_text") {
+        return "导入持仓前自动冷备".to_string();
+    }
+    if low.contains("ledger_import") {
+        return "导入 JSON 备份前自动冷备".to_string();
+    }
+    if low.contains("update_cash") {
+        return "调整可用现金前自动冷备".to_string();
+    }
+    if low.contains("delete_ledger") {
+        return "删除账本前自动冷备".to_string();
+    }
+    if low.contains("update_ledger") {
+        return "编辑账本信息前自动冷备".to_string();
+    }
+    if low.contains("create_ledger") {
+        return "新建账本前自动冷备".to_string();
+    }
+    if low.contains("manual") {
+        return "手动冷备快照".to_string();
+    }
+    r.to_string()
+}
+
+pub fn compute_redemption_fee_status(holding_days: i64, share_class: &str) -> Value {
+    let sc = share_class.trim().to_uppercase();
+    if holding_days < 7 {
+        return json!({
+            "fee_rate_pct": 1.5,
+            "status_code": "PENALTY_LOCKED",
+            "label": "未满7天1.5%罚息",
+            "rule_note": "证监会规定：自份额确认日起持有不足7个自然日，赎回强制收1.5%费用并全额计入基金财产"
+        });
+    }
+    if sc == "C" {
+        if holding_days >= 30 {
+            return json!({
+                "fee_rate_pct": 0.0,
+                "status_code": "EXEMPT",
+                "label": "满30天免赎",
+                "rule_note": "C类份额满30个自然日主流免赎回费（以基金合同为准）"
+            });
+        }
+        return json!({
+            "fee_rate_pct": 0.5,
+            "status_code": "SHORT_HOLD",
+            "label": "C类7-29天0.5%",
+            "rule_note": format!("已避开1.5%惩罚费；再持约 {} 个自然日满30天主流免赎", (30 - holding_days).max(1))
+        });
+    }
+    if holding_days >= 365 {
+        return json!({
+            "fee_rate_pct": 0.0,
+            "status_code": "EXEMPT",
+            "label": "满1年免赎",
+            "rule_note": "A类份额满1年常见低费/免赎区间（部分产品满2年免赎）"
+        });
+    }
+    if holding_days >= 180 {
+        return json!({
+            "fee_rate_pct": 0.25,
+            "status_code": "LOW_FEE",
+            "label": "低费0.25%",
+            "rule_note": "A类份额持有满半年，进入低费阶梯"
+        });
+    }
+    if holding_days >= 30 {
+        return json!({
+            "fee_rate_pct": 0.5,
+            "status_code": "STANDARD_FEE",
+            "label": "标准0.5%",
+            "rule_note": "A类份额常规赎回费阶梯（具体以基金合同为准）"
+        });
+    }
+    json!({
+        "fee_rate_pct": 0.75,
+        "status_code": "SHORT_HOLD",
+        "label": "短期0.75%",
+        "rule_note": "已过7天惩罚期，仍处A类短期较高赎回费区间"
+    })
+}
+
+pub fn effective_holding_days_and_batches(
+    h: &HoldingEntry,
+    today: NaiveDate,
+) -> (i64, i64, i64, f64, f64, Option<String>, Vec<Value>) {
+    if !h.batches.is_empty() {
+        let mut min_days = i64::MAX;
+        let mut max_days = 0_i64;
+        let mut safe_shares = 0.0_f64;
+        let mut locked_shares = 0.0_f64;
+        let mut earliest_date: Option<String> = None;
+        let mut out_batches = Vec::with_capacity(h.batches.len());
+
+        for b in &h.batches {
+            let days = if let Ok(dt) = NaiveDate::parse_from_str(b.buy_date.trim(), "%Y-%m-%d") {
+                (today - dt).num_days().max(0)
+            } else {
+                b.holding_days.max(0)
+            };
+            let locked = days < 7 || b.safety_lock;
+            if days < min_days {
+                min_days = days;
+            }
+            if days > max_days {
+                max_days = days;
+            }
+            if locked {
+                locked_shares += b.shares.max(0.0);
+            } else {
+                safe_shares += b.shares.max(0.0);
+            }
+            if !b.buy_date.trim().is_empty() {
+                match &earliest_date {
+                    None => earliest_date = Some(b.buy_date.clone()),
+                    Some(prev) if b.buy_date < *prev => earliest_date = Some(b.buy_date.clone()),
+                    _ => {}
+                }
+            }
+            out_batches.push(json!({
+                "batch_id": b.batch_id,
+                "buy_date": b.buy_date,
+                "shares": round4(b.shares),
+                "cost_nav": round4(b.cost_nav),
+                "holding_days": days,
+                "safety_lock": locked,
+            }));
+        }
+        if min_days == i64::MAX {
+            min_days = h.holding_days.max(0);
+        }
+        let first_date = h.first_buy_date.clone().or(earliest_date);
+        return (
+            min_days,
+            min_days,
+            max_days,
+            round4(safe_shares),
+            round4(locked_shares),
+            first_date,
+            out_batches,
+        );
+    }
+
+    let eff_days = if let Some(ref d_str) = h.first_buy_date {
+        if let Ok(dt) = NaiveDate::parse_from_str(d_str.trim(), "%Y-%m-%d") {
+            (today - dt).num_days().max(0)
+        } else {
+            h.holding_days.max(0)
+        }
+    } else {
+        h.holding_days.max(0)
+    };
+    let (safe_sh, locked_sh) = if eff_days >= 7 {
+        (round4(h.shares), 0.0)
+    } else {
+        (0.0, round4(h.shares))
+    };
+    (
+        eff_days,
+        eff_days,
+        eff_days,
+        safe_sh,
+        locked_sh,
+        h.first_buy_date.clone(),
+        Vec::new(),
+    )
 }
 
 fn default_one() -> f64 {
@@ -170,16 +388,40 @@ impl LocalLedgerStore {
         Ok(())
     }
 
+    pub fn save_book_with_snapshot(&self, book: &LedgerBook, backup_reason: &str) -> Result<String, String> {
+        let snap_id = if self.ledgers_path().exists() {
+            self.create_backup(backup_reason)?
+        } else {
+            String::new()
+        };
+        self.save_book(book, None)?;
+        Ok(snap_id)
+    }
+
     pub fn create_backup(&self, reason: &str) -> Result<String, String> {
         let dir = self.backups_dir();
         fs::create_dir_all(&dir).map_err(|e| format!("Failed to create backups dir: {e}"))?;
-        let ts = Local::now().format("%Y%m%d_%H%M%S").to_string();
+        let now = Local::now();
+        let ts = now.format("%Y%m%d_%H%M%S_%3f").to_string();
         let id = format!("snap_{ts}");
+        let book = self.load_book();
+        let active_l = self.resolve_ledger(&book, None);
+        let h_cnt = active_l.holdings.len();
+        let tot_eq: f64 = active_l.available_cash
+            + active_l
+                .holdings
+                .values()
+                .map(|h| h.shares * h.current_nav.max(0.0001))
+                .sum::<f64>();
+        let disp_reason = humanize_backup_reason(reason);
         let snap = json!({
             "snapshot_id": id,
-            "created_at": Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            "created_at": now.format("%Y-%m-%d %H:%M:%S").to_string(),
             "reason": reason,
-            "book": self.load_book()
+            "display_reason": disp_reason,
+            "holdings_count": h_cnt,
+            "total_equity": round2(tot_eq),
+            "book": book
         });
         let p = dir.join(format!("{id}.json"));
         fs::write(&p, serde_json::to_string_pretty(&snap).unwrap_or_default())
@@ -198,16 +440,28 @@ impl LocalLedgerStore {
             if p.extension().and_then(|s| s.to_str()) == Some("json") {
                 if let Ok(raw) = fs::read_to_string(&p) {
                     if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                        let reason_str = v["reason"].as_str().unwrap_or("自动冷备");
+                        let disp = v["display_reason"]
+                            .as_str()
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| humanize_backup_reason(reason_str));
                         out.push(json!({
                             "snapshot_id": v["snapshot_id"].as_str().unwrap_or(""),
                             "created_at": v["created_at"].as_str().unwrap_or(""),
-                            "reason": v["reason"].as_str().unwrap_or("自动冷备")
+                            "reason": reason_str,
+                            "display_reason": disp,
+                            "holdings_count": v["holdings_count"].as_u64(),
+                            "total_equity": v["total_equity"].as_f64(),
                         }));
                     }
                 }
             }
         }
-        out.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
+        out.sort_by(|a, b| {
+            b["snapshot_id"]
+                .as_str()
+                .cmp(&a["snapshot_id"].as_str())
+        });
         out.truncate(20);
         out
     }
@@ -387,7 +641,8 @@ pub fn evaluate_holdings_and_radar(
 ) -> (Vec<Value>, Value, f64, f64, f64) {
     let mut hwm_all = store.load_hwm();
     let hwm_ledger = hwm_all.entry(ledger.id.clone()).or_default();
-    let today_str = Local::now().format("%Y-%m-%d").to_string();
+    let today_date = Local::now().date_naive();
+    let today_str = today_date.format("%Y-%m-%d").to_string();
 
     let mut total_mv = 0.0_f64;
     let mut total_cost = 0.0_f64;
@@ -400,17 +655,22 @@ pub fn evaluate_holdings_and_radar(
     let mut deep_val_cnt = 0usize;
 
     for h in ledger.holdings.values() {
-        let (lh_nav, lh_chg, bucket, asset_class, lh_peak) =
+        let (eff_days, min_days, max_days, safe_shares, locked_shares, first_bdate, batches_json) =
+            effective_holding_days_and_batches(h, today_date);
+        let trading_lookback = ((eff_days.max(5) as f64) * 250.0 / 365.0).round().max(5.0) as usize;
+
+        let (lh_nav, lh_chg, bucket, asset_class, lh_peak_ratio) =
             if let Some(&idx) = lh.code_to_idx.get(&h.fund_code) {
                 let (n, c, _) = lh.latest_nav_and_chg(idx);
                 let ser = lh.fund_valid_series(idx);
-                let lookback = (h.holding_days.max(5) as usize).min(ser.len());
+                let lookback = trading_lookback.min(ser.len());
                 let pk = ser[ser.len().saturating_sub(lookback)..]
                     .iter()
                     .map(|x| x.1)
                     .fold(n, f64::max);
+                let ratio = if n > 0.0001 { (pk / n).max(1.0) } else { 1.0 };
                 let meta = &lh.meta.funds[idx];
-                (n, c, meta.bucket_10.as_str(), meta.asset_class.as_str(), pk)
+                (n, c, meta.bucket_10.as_str(), meta.asset_class.as_str(), ratio)
             } else {
                 let infer_cls = if h.fund_name.contains("债") || h.fund_name.contains("货币") {
                     "bond"
@@ -421,14 +681,15 @@ pub fn evaluate_holdings_and_radar(
                 } else {
                     "equity"
                 };
-                (h.current_nav.max(0.0001), 0.0, "", infer_cls, h.current_nav.max(0.0001))
+                (h.current_nav.max(0.0001), 0.0, "", infer_cls, 1.0)
             };
 
         // Overlay authentic live EastMoney FundMNFInfo quote (covers ALL 28,000+ funds!)
         let (nav, day_chg_pct, is_official) = if let Some(lq) = live_quotes.get(&h.fund_code) {
             (lq.nav.max(0.0001), lq.chg_pct, lq.is_official_nav)
         } else {
-            (lh_nav, lh_chg, true)
+            let offline_nav = if h.current_nav > 0.0001 { h.current_nav } else { lh_nav };
+            (offline_nav, lh_chg, false)
         };
 
         let cost_p = h.cost_price.max(0.0001);
@@ -442,12 +703,13 @@ pub fn evaluate_holdings_and_radar(
         total_cost += cost_amt;
         total_day_pnl += day_pnl;
 
-        // Persistent HWM update (eliminates non-lakehouse take-profit blind spot)
+        // Persistent HWM update (scale adjusted lakehouse peak ratio onto unit nav — never mix adj NAV & unit NAV!)
+        let scaled_lh_peak = nav * lh_peak_ratio;
         let entry = hwm_ledger.entry(h.fund_code.clone()).or_insert(HwmRecord {
             peak_nav: nav.max(cost_p),
             updated_at: today_str.clone(),
         });
-        let peak_nav = entry.peak_nav.max(lh_peak).max(nav).max(cost_p);
+        let peak_nav = entry.peak_nav.max(scaled_lh_peak).max(nav).max(cost_p);
         entry.peak_nav = round4(peak_nav);
         entry.updated_at = today_str.clone();
 
@@ -461,14 +723,14 @@ pub fn evaluate_holdings_and_radar(
         let (tgt_pct, dd_th, _prof_label) = adaptive_take_profit_profile(&h.fund_name, bucket);
 
         // Exact v2.5.0 fixed trailing take-profit logic: check peak_pnl_pct >= tgt AND dd >= dd_th AND pnl_pct > 0
-        let (tp_status, tp_label, tp_tone, redeem_ratio, tip) = if h.holding_days < 7 {
+        let (tp_status, tp_label, tp_tone, redeem_ratio, tip) = if eff_days < 7 {
             penalty_cnt += 1;
             (
                 "HOLD_PENALTY",
                 "7天锁定期",
                 "danger",
                 0.0,
-                format!("仅持有 {} 天，赎回将触发 1.5% 惩罚性费用，请耐心持有满 7 天。", h.holding_days),
+                format!("仅持有 {} 个自然日，赎回将触发 1.5% 惩罚性费用，请耐心持有满 7 天。", eff_days),
             )
         } else if peak_pnl_pct >= tgt_pct && dd_from_peak_pct.abs() >= dd_th && pnl_pct > 0.0 {
             lock_cnt += 1;
@@ -518,11 +780,8 @@ pub fn evaluate_holdings_and_radar(
             )
         };
 
-        let share_cls = if h.fund_name.ends_with('C') || h.fund_name.contains("C类") {
-            "C"
-        } else {
-            "A"
-        };
+        let share_cls = infer_share_class(&h.fund_name, h.share_class.as_deref());
+        let fee_status = compute_redemption_fee_status(eff_days, &share_cls);
 
         raw_rows.push((mv, json!({
             "fund_code": h.fund_code,
@@ -533,17 +792,20 @@ pub fn evaluate_holdings_and_radar(
             "cost_price": round4(cost_p),
             "current_nav": round4(nav),
             "market_value": round2(mv),
-            "holding_days": h.holding_days,
+            "holding_days": eff_days,
+            "min_holding_days": min_days,
+            "max_holding_days": max_days,
+            "first_buy_date": first_bdate,
+            "batches_count": batches_json.len(),
+            "safe_shares": safe_shares,
+            "locked_shares": locked_shares,
+            "batches": batches_json,
             "est_chg_pct": round2(day_chg_pct),
             "official_chg_pct": round2(day_chg_pct),
             "floating_pnl": round2(pnl),
             "floating_pnl_pct": round2(pnl_pct),
             "is_official_nav": is_official,
-            "redemption_fee_status": if h.holding_days < 7 {
-                json!({"fee_rate_pct": 1.5, "status_code": "PENALTY", "label": "1.5%惩罚期"})
-            } else {
-                json!({"fee_rate_pct": 0.0, "status_code": "FREE", "label": "满7天免罚"})
-            },
+            "redemption_fee_status": fee_status,
             "take_profit": {
                 "status": tp_status,
                 "label": tp_label,
@@ -556,7 +818,7 @@ pub fn evaluate_holdings_and_radar(
                 "suggested_redeem_ratio": redeem_ratio,
                 "action_tip": tip
             },
-            "risk_tags": if h.holding_days < 7 { json!(["未满7天"]) } else { json!([]) }
+            "risk_tags": if eff_days < 7 { json!(["未满7天"]) } else { json!([]) }
         })));
     }
 
@@ -1252,7 +1514,9 @@ pub fn parse_smart_text_holdings(lh: &CompactLakehouse, text: &str, allow_networ
                 "shares": shares,
                 "cost_price": cost_price,
                 "current_nav": round4(latest_nav),
-                "floating_pnl": d.pnl.map(round2).unwrap_or(0.0)
+                "floating_pnl": d.pnl.map(round2).unwrap_or(0.0),
+                "holding_days": 30,
+                "holding_days_estimated": true
             })
         })
         .collect()

@@ -113,7 +113,13 @@ export function TopBar() {
           <div className="flex items-center gap-1.5 min-w-0 flex-1 md:flex-none justify-end">
             <select
               value={activeLedgerId}
-              onChange={(e) => void switchLedger(e.target.value)}
+              onChange={(e) => {
+                if (e.target.value === '__manage_ledgers__') {
+                  openDataCenter('ledgers');
+                  return;
+                }
+                void switchLedger(e.target.value);
+              }}
               aria-label="切换当前账本"
               className="min-h-8 min-w-0 flex-1 md:flex-none max-w-full md:max-w-[230px] px-2 sm:px-2.5 rounded-lg text-xs bg-white/10 border border-white/15 text-slate-100 focus:outline-none focus:border-amber-400 hover:bg-white/15 cursor-pointer truncate"
             >
@@ -123,6 +129,9 @@ export function TopBar() {
                   {l.name} ({l.holding_count}只)
                 </option>
               ))}
+              <option value="__manage_ledgers__" className="text-slate-900 font-semibold">
+                + 新建 / 管理账本…
+              </option>
             </select>
 
             <button

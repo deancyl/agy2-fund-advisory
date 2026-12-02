@@ -309,8 +309,9 @@ class WinRateEngine:
         # 实际买入净值（扣申购费后能买到的份额更少）
         effective_buy_cost = buy_nav * (1.0 + purchase_fee)
 
-        # 赎回费
-        redeem_fee_rate = _get_redemption_fee(holding_days, fund_type)
+        # 赎回费（holding_days 为交易日，按证监会自然日阶梯换算）
+        cal_days = max(1, int(round(holding_days * 365.0 / 250.0)))
+        redeem_fee_rate = _get_redemption_fee(cal_days, fund_type)
         effective_sell_value = sell_nav * (1.0 - redeem_fee_rate)
 
         # C 类额外扣年化销售服务费（holding_days 是交易日，需转换为自然日）
@@ -394,7 +395,8 @@ class WinRateEngine:
         # 总收益率
         if include_friction:
             purchase_fee = A_PURCHASE_FEE if fund_type == "A" else C_PURCHASE_FEE
-            redeem_fee = _get_redemption_fee(holding_days, fund_type)
+            cal_days = max(1, int(round(holding_days * 365.0 / 250.0)))
+            redeem_fee = _get_redemption_fee(cal_days, fund_type)
             effective_buy = buy_navs * (1.0 + purchase_fee)
             effective_sell = sell_navs * (1.0 - redeem_fee)
             if fund_type == "C":
@@ -602,7 +604,7 @@ class WinRateEngine:
                 sigma = 1e-8
             t_raw = rng.standard_t(df=5, size=(n_student, holding_days))
             t_unit = t_raw / np.sqrt(5.0 / 3.0)  # Var(t_5) = 5/3, 归一化为单位方差
-            student_paths = mu + sigma * t_unit
+            student_paths = np.clip(mu + sigma * t_unit, -0.15, 0.15)
         else:
             student_paths = np.empty((0, holding_days), dtype=np.float64)
 
@@ -619,10 +621,11 @@ class WinRateEngine:
 
         if include_friction:
             purchase_fee = A_PURCHASE_FEE if fund_type == "A" else C_PURCHASE_FEE
-            redeem_fee = _get_redemption_fee(holding_days, fund_type)
+            cal_days = max(1, int(round(holding_days * 365.0 / 250.0)))
+            redeem_fee = _get_redemption_fee(cal_days, fund_type)
             friction_mult = (1.0 - redeem_fee) / (1.0 + purchase_fee)
             if fund_type == "C":
-                service_fee = C_ANNUAL_SERVICE_FEE * (holding_days / 365.0)
+                service_fee = C_ANNUAL_SERVICE_FEE * (holding_days / 250.0)
                 friction_mult *= (1.0 - service_fee)
             cum_returns = (1.0 + cum_returns) * friction_mult - 1.0
 
