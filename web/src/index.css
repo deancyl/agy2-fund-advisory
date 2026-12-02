@@ -235,9 +235,27 @@ dialog::backdrop {
 }
 
 @media (max-width: 1023px) {
+  html {
+    scroll-padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
+  }
   .mobile-touch-target {
     min-height: 44px;
     min-width: 44px;
+  }
+}
+
+@media (max-width: 767px) {
+  .inst-subtab {
+    min-block-size: 2.75rem;
+    padding-block: 0.65rem;
+  }
+
+  dialog.mobile-bottom-sheet:modal {
+    margin: auto 0 0 0;
+    max-width: 100vw;
+    width: 100vw;
+    max-height: 92dvh;
+    border-radius: 1rem 1rem 0 0;
   }
 }
 

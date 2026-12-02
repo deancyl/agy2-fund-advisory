@@ -243,7 +243,7 @@ fn make_agent(timeout_ms: u64) -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_millis(timeout_ms.min(2500)))
         .timeout(Duration::from_millis(timeout_ms))
-        .user_agent("Mozilla/5.0 (Linux; Android 14) AGY2-FundAdvisory/2.8.4")
+        .user_agent("Mozilla/5.0 (Linux; Android 14) AGY2-FundAdvisory/2.8.5")
         .build()
 }
 

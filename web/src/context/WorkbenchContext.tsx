@@ -29,7 +29,7 @@ import {
 } from '../utils/browserNotification';
 
 export type MainTab = 'quant_lab' | 'market' | 'holdings' | 'rebalance';
-export type DataCenterTab = 'import' | 'ledgers' | 'backups' | 'lakehouse';
+export type DataCenterTab = 'import' | 'ledgers' | 'backups' | 'lakehouse' | 'settings';
 
 export interface AppliedSolveParams {
   riskLevel: string;

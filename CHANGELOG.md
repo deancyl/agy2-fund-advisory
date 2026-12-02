@@ -1,5 +1,20 @@
 # Changelog
 
+## [v2.8.5] - 2026-12-02
+
+### 手机端专属（< 768px）展示、布局、触控目标与底部弹窗深度优化（桌面端零改动）
+- **全面屏安全区与触控标准对齐（WCAG 2.5.5 / 2.4.11）**：
+  - `App.tsx` 主内容区、页脚与栈式 Toast 统一叠加 `env(safe-area-inset-bottom)`（`calc(5rem~5.5rem + env(safe-area-inset-bottom, 0px))`），`index.css` 新增移动端 `scroll-padding-bottom` 防止焦点被底部导航栏遮挡；
+  - `BriefingDrawer.tsx` 补齐顶栏刘海安全区与底部安全区留白；`TopBar.tsx`、`ProactiveBriefingBanner.tsx`、`BriefingDrawer.tsx`、`DataCenterModal.tsx` 与 `HoldingsPage.tsx` 手机端按钮统一提升至 `40px~44px` 触控高度，`.inst-subtab` 移动端提升至 `44px`。
+- **消除全站 2×2 KPI 卡片分割线错位**：
+  - 修复 `HoldingsPage.tsx`（顶部资产 KPI + 收益归因）、`QuantLabPage.tsx`、`ExtremeCyclePanel.tsx`、`ScenarioBacktestPanel.tsx`、`DataCenterModal.tsx`、`CashflowModal.tsx` 等 6 处 `grid-cols-2 divide-y` 错位缺陷，移动端改为独立圆角卡片网格（`grid-cols-2 gap-2.5`），桌面端原样保持一体分割条。
+- **底部弹窗化、独立「通知隐私」页签 & 移动端顶栏关键入口补齐**：
+  - `DataCenterModal.tsx` 与 `QuickAddHoldingModal.tsx` 手机端改为全宽贴底弹窗（`mobile-bottom-sheet`，`max-height: 92dvh` + 底部安全区）；数据中心 5 个页签在手机端等宽全可见零截断，并将「三时段简报通知、手机首屏与 Android 隐私」拆出为独立「通知隐私」页签；
+  - 移除会静默覆盖三时段闹钟的旧版 `14:25` 独立开关，统一由三时段简报闹钟托管；
+  - `TopBar.tsx` 手机端顶栏新增带**数字角标**的显式简报铃铛按钮，并在 `···` 菜单顶部收入原先桌面端独占的「行情异常重试」「盘后日更（净值湖仓）」与「通知与隐私设置」入口。
+- **宽表移动端卡片化**：
+  - 为 `MarketSignalPage.tsx`（热门 ETF 溢价表，同步补齐 `overflow-x-auto`）、`HoldingsPage.tsx`（净值对账表 + 前瞻决策留档表）、`RebalancePage.tsx`（增量定投分配表）补充 `< sm`/`< md` 紧凑卡片视图，彻底告别窄屏横向拖拽。
+
 ## [v2.8.4] - 2026-12-02
 
 ### 三端快捷账本全生命周期 × 证监会持有期/FIFO规范审计修复 × 批量管理与一键撤销 × 未接线能力补齐

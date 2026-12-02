@@ -469,9 +469,9 @@ export function HoldingsPage() {
         </div>
       )}
 
-      {/* 顶部 4 列无彩虹底机构级资产 KPI 带（含真实年化 XIRR 与记流水入口） */}
-      <section className="inst-panel rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 tabular-nums">
-        <div className="p-4">
+      {/* 顶部 4 列无彩虹底机构级资产 KPI 带（移动端独立 2x2 圆角卡片，桌面端维持一体条） */}
+      <section className="grid grid-cols-2 gap-2.5 lg:gap-0 lg:grid-cols-4 lg:divide-x lg:divide-slate-200 lg:rounded-xl lg:bg-white lg:border lg:border-slate-200 lg:shadow-[var(--shadow-card)] tabular-nums">
+        <div className="p-3.5 lg:p-4 rounded-xl bg-white border border-slate-200 shadow-[var(--shadow-card)] lg:rounded-none lg:border-0 lg:shadow-none lg:bg-transparent">
           <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
             <span>组合总资产（含现金）</span>
             <button type="button" onClick={handleEditCash} className="text-blue-700 font-semibold hover:underline cursor-pointer">
@@ -486,7 +486,7 @@ export function HoldingsPage() {
           </div>
         </div>
 
-        <div className="p-4">
+        <div className="p-3.5 lg:p-4 rounded-xl bg-white border border-slate-200 shadow-[var(--shadow-card)] lg:rounded-none lg:border-0 lg:shadow-none lg:bg-transparent">
           <div className="text-[11px] font-medium text-slate-500">今日估算盈亏</div>
           <div
             className={`inst-kpi-val mt-1.5 ${
@@ -502,7 +502,7 @@ export function HoldingsPage() {
           </div>
         </div>
 
-        <div className="p-4">
+        <div className="p-3.5 lg:p-4 rounded-xl bg-white border border-slate-200 shadow-[var(--shadow-card)] lg:rounded-none lg:border-0 lg:shadow-none lg:bg-transparent">
           <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
             <span className="inline-flex items-center">
               累计盈亏 / 资金加权年化 (XIRR)
@@ -550,7 +550,7 @@ export function HoldingsPage() {
           </div>
         </div>
 
-        <div className="p-4">
+        <div className="p-3.5 lg:p-4 rounded-xl bg-white border border-slate-200 shadow-[var(--shadow-card)] lg:rounded-none lg:border-0 lg:shadow-none lg:bg-transparent">
           <div className="text-[11px] font-medium text-slate-500">
             极端风险底线 (CVaR 99%)
             <MetricTooltip specKey="cvar99" align="right" />
@@ -679,7 +679,7 @@ export function HoldingsPage() {
                   type="button"
                   onClick={() => setQuickAddOpen(true)}
                   data-testid="btn-holdings-quick-add"
-                  className="min-h-[36px] sm:h-8 px-3 rounded-md text-xs font-semibold bg-[#0A1628] text-white hover:bg-slate-800 inline-flex items-center gap-1 cursor-pointer"
+                  className="min-h-[40px] sm:min-h-0 sm:h-8 px-3 rounded-md text-xs font-semibold bg-[#0A1628] text-white hover:bg-slate-800 inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>新增持仓</span>
@@ -688,7 +688,7 @@ export function HoldingsPage() {
                   type="button"
                   onClick={() => openDataCenter('import')}
                   data-testid="btn-holdings-quick-import"
-                  className="min-h-[36px] sm:h-8 px-2.5 rounded-md text-xs font-semibold bg-amber-50 border border-amber-300 text-amber-900 hover:bg-amber-100 inline-flex items-center gap-1 cursor-pointer"
+                  className="min-h-[40px] sm:min-h-0 sm:h-8 px-2.5 rounded-md text-xs font-semibold bg-amber-50 border border-amber-300 text-amber-900 hover:bg-amber-100 inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   <span>导入</span>
@@ -701,7 +701,7 @@ export function HoldingsPage() {
                       setSelectedCodes([]);
                     }}
                     data-testid="btn-holdings-batch-toggle"
-                    className={`min-h-[36px] sm:h-8 px-2.5 rounded-md text-xs font-medium border inline-flex items-center gap-1 cursor-pointer ${
+                    className={`min-h-[40px] sm:min-h-0 sm:h-8 px-2.5 rounded-md text-xs font-medium border inline-flex items-center gap-1 cursor-pointer ${
                       batchMode
                         ? 'bg-red-50 border-red-300 text-red-700 font-semibold'
                         : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
@@ -719,14 +719,14 @@ export function HoldingsPage() {
                     onChange={(e) => setQuery(e.target.value)}
                     placeholder="搜索代码或名称..."
                     aria-label="搜索持仓基金"
-                    className="h-8 pl-8 pr-3 rounded-md text-xs bg-white border border-slate-200 focus:border-blue-600 focus:outline-none w-36 sm:w-40"
+                    className="h-10 sm:h-8 pl-8 pr-3 rounded-md text-xs bg-white border border-slate-200 focus:border-blue-600 focus:outline-none w-36 sm:w-40"
                   />
                 </div>
                 <select
                   value={tierFilter}
                   onChange={(e) => setTierFilter(e.target.value as 'all' | 'core' | 'tail')}
                   aria-label="按市值筛选持仓"
-                  className="h-8 px-2 rounded-md text-xs bg-white border border-slate-200 text-slate-700 cursor-pointer"
+                  className="h-10 sm:h-8 px-2 rounded-md text-xs bg-white border border-slate-200 text-slate-700 cursor-pointer"
                 >
                   <option value="all">全部持仓</option>
                   <option value="core">核心持仓 (≥¥500)</option>
@@ -735,7 +735,7 @@ export function HoldingsPage() {
                 <button
                   type="button"
                   onClick={handleExportCsv}
-                  className="h-8 px-2.5 rounded-md text-xs font-medium border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer"
+                  className="h-10 sm:h-8 px-2.5 rounded-md text-xs font-medium border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>导出 CSV</span>
@@ -1050,11 +1050,68 @@ export function HoldingsPage() {
               </div>
             )}
 
+            {/* 移动端 (<768px) 净值对账紧凑卡片视图 */}
+            {tableView === 'reconcile' && (
+              <div className="md:hidden divide-y divide-slate-100" data-testid="reconcile-mobile-cards">
+                {filtered.map((h) => {
+                  const est = Number(h.est_chg_pct ?? 0);
+                  const hasOff = h.is_official_nav && h.official_chg_pct !== null && h.official_chg_pct !== undefined;
+                  const off = hasOff ? Number(h.official_chg_pct) : null;
+                  const diff = off !== null ? est - off : null;
+                  return (
+                    <div key={`rec-m-${h.fund_code}`} className="p-3.5 space-y-2 tabular-nums">
+                      <div className="flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openInspector(h.fund_code)}
+                          className="text-left min-w-0 cursor-pointer"
+                        >
+                          <div className="text-xs font-bold text-slate-900 truncate">{h.fund_name}</div>
+                          <div className="text-[11px] font-mono text-slate-400">
+                            {h.fund_code} · 净值 {Number(h.current_nav ?? 0).toFixed(4)}
+                          </div>
+                        </button>
+                        <span
+                          className={`shrink-0 px-2 py-0.5 rounded text-[10px] font-semibold ${
+                            hasOff
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-blue-50 text-blue-700 border border-blue-200'
+                          }`}
+                        >
+                          {hasOff ? '官方净值已更新' : '盘中实时估算'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 rounded-lg bg-slate-50 border border-slate-100 px-2.5 py-2 text-[11px]">
+                        <div>
+                          <div className="text-[10px] text-slate-400">盘中估算</div>
+                          <div className={`font-mono font-bold mt-0.5 ${est >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                            {est >= 0 ? '+' : ''}{est.toFixed(2)}%
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-400">官方公布</div>
+                          <div className={`font-mono font-bold mt-0.5 ${off === null ? 'text-slate-400' : off >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                            {off === null ? '待公布' : `${off >= 0 ? '+' : ''}${off.toFixed(2)}%`}
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <div className="text-[10px] text-slate-400">估值误差</div>
+                          <div className="font-mono font-semibold text-slate-700 mt-0.5">
+                            {diff === null ? '--' : `${diff >= 0 ? '+' : ''}${diff.toFixed(2)}%`}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
             <div
               tabIndex={0}
               role="region"
               aria-labelledby={tableCaptionId}
-              className={`${tableView === 'holdings' ? 'hidden md:block ' : ''}table-wrapper`}
+              className="hidden md:block table-wrapper"
             >
               {tableView === 'holdings' ? (
                 <table className="text-left text-xs tabular-nums">
@@ -1507,29 +1564,29 @@ export function HoldingsPage() {
               </div>
               {threeWayAttr && threeWayAttr.has_holdings ? (
                 <>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 border border-slate-200 rounded-lg divide-y sm:divide-y-0 sm:divide-x divide-slate-200 text-xs tabular-nums">
-                    <div className="p-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-0 sm:border sm:border-slate-200 sm:rounded-lg sm:divide-x sm:divide-slate-200 text-xs tabular-nums">
+                    <div className="p-3 rounded-lg border border-slate-200 bg-white sm:rounded-none sm:border-0 sm:bg-transparent">
                       <div className="text-[10.5px] text-slate-500">市场行情 (Beta)</div>
                       <div className={`text-sm font-bold font-mono mt-1 ${threeWayAttr.market_beta_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
                         {threeWayAttr.market_beta_pct >= 0 ? '+' : ''}
                         {threeWayAttr.market_beta_pct.toFixed(2)}%
                       </div>
                     </div>
-                    <div className="p-3">
+                    <div className="p-3 rounded-lg border border-slate-200 bg-white sm:rounded-none sm:border-0 sm:bg-transparent">
                       <div className="text-[10.5px] text-slate-500">选基超额 (Alpha)</div>
                       <div className={`text-sm font-bold font-mono mt-1 ${threeWayAttr.selection_alpha_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
                         {threeWayAttr.selection_alpha_pct >= 0 ? '+' : ''}
                         {threeWayAttr.selection_alpha_pct.toFixed(2)}%
                       </div>
                     </div>
-                    <div className="p-3">
+                    <div className="p-3 rounded-lg border border-slate-200 bg-white sm:rounded-none sm:border-0 sm:bg-transparent">
                       <div className="text-[10.5px] text-slate-500">择时与纪律</div>
                       <div className={`text-sm font-bold font-mono mt-1 ${threeWayAttr.timing_discipline_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
                         {threeWayAttr.timing_discipline_pct >= 0 ? '+' : ''}
                         {threeWayAttr.timing_discipline_pct.toFixed(2)}%
                       </div>
                     </div>
-                    <div className="p-3 bg-slate-50/80">
+                    <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/80 sm:rounded-none sm:border-0">
                       <div className="text-[10.5px] text-slate-600 font-semibold">组合总收益</div>
                       <div className={`text-sm font-extrabold font-mono mt-1 ${threeWayAttr.total_return_pct >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
                         {threeWayAttr.total_return_pct >= 0 ? '+' : ''}
@@ -1716,45 +1773,75 @@ export function HoldingsPage() {
                 系统已自动启用前瞻审计（每个交易日最多留存 1 条不可篡改快照），后续将按 30/90/180 天自动对照基准检验胜率。
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left tabular-nums">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-white text-slate-500 text-[11px]">
-                      <th className="py-2 px-4 font-semibold">冻结日期</th>
-                      <th className="py-2 px-3 font-semibold">宏观状态</th>
-                      <th className="py-2 px-3 font-semibold">定调动作</th>
-                      <th className="py-2 px-3 font-semibold text-right">沪深300基准点位</th>
-                      <th className="py-2 px-4 font-semibold text-right">跟踪基金数</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {[...recentAuditLogs].reverse().slice(0, 8).map((lg, i) => {
-                      const tw = (lg.target_weights || {}) as Record<string, unknown>;
-                      const fundCodes = Array.isArray(lg.fund_codes) ? lg.fund_codes : [];
-                      const fundCount = Object.keys(tw).length || fundCodes.length;
-                      const pt = Number(lg.hs300_point ?? lg.c300_close ?? 0);
-                      const dateLabel = String(lg.date || lg.trade_date || (typeof lg.timestamp === 'string' ? lg.timestamp.slice(0, 10) : '') || '--');
-                      const regimeLabel = String(lg.market_regime || (lg.tier ? `${lg.tier} 量化方案` : 'NEUTRAL'));
-                      const actionLabel = String(lg.verdict_action || lg.model || 'HOLD');
-                      return (
-                        <tr key={i} className="hover:bg-slate-50/70">
-                          <td className="py-2 px-4 font-mono text-slate-800 whitespace-nowrap">{dateLabel}</td>
-                          <td className="py-2 px-3 font-medium text-slate-700 whitespace-nowrap">{regimeLabel}</td>
-                          <td className="py-2 px-3">
-                            <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-semibold whitespace-nowrap">
-                              {actionLabel}
-                            </span>
-                          </td>
-                          <td className="py-2 px-3 text-right font-mono text-slate-700">
-                            {pt > 0 ? pt.toLocaleString('zh-CN', { maximumFractionDigits: 1 }) : '--'}
-                          </td>
-                          <td className="py-2 px-4 text-right font-mono text-slate-600 whitespace-nowrap">{fundCount} 只</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <>
+                {/* 移动端 (<640px) 前瞻决策留档紧凑卡片视图 */}
+                <div className="sm:hidden divide-y divide-slate-100" data-testid="forward-audit-mobile-cards">
+                  {[...recentAuditLogs].reverse().slice(0, 8).map((lg, i) => {
+                    const tw = (lg.target_weights || {}) as Record<string, unknown>;
+                    const fundCodes = Array.isArray(lg.fund_codes) ? lg.fund_codes : [];
+                    const fundCount = Object.keys(tw).length || fundCodes.length;
+                    const pt = Number(lg.hs300_point ?? lg.c300_close ?? 0);
+                    const dateLabel = String(lg.date || lg.trade_date || (typeof lg.timestamp === 'string' ? lg.timestamp.slice(0, 10) : '') || '--');
+                    const regimeLabel = String(lg.market_regime || (lg.tier ? `${lg.tier} 量化方案` : 'NEUTRAL'));
+                    const actionLabel = String(lg.verdict_action || lg.model || 'HOLD');
+                    return (
+                      <div key={`fa-m-${i}`} className="p-3.5 space-y-1.5 text-xs tabular-nums">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-bold text-slate-900">{dateLabel}</span>
+                          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-semibold">
+                            {actionLabel}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                          <span className="truncate">{regimeLabel}</span>
+                          <span className="font-mono shrink-0">
+                            沪深300 {pt > 0 ? pt.toLocaleString('zh-CN', { maximumFractionDigits: 1 }) : '--'} · {fundCount} 只
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div tabIndex={0} role="region" aria-label="前瞻决策留档记录表" className="hidden sm:block overflow-x-auto">
+                  <table className="w-full text-xs text-left tabular-nums">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-white text-slate-500 text-[11px]">
+                        <th className="py-2 px-4 font-semibold">冻结日期</th>
+                        <th className="py-2 px-3 font-semibold">宏观状态</th>
+                        <th className="py-2 px-3 font-semibold">定调动作</th>
+                        <th className="py-2 px-3 font-semibold text-right">沪深300基准点位</th>
+                        <th className="py-2 px-4 font-semibold text-right">跟踪基金数</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {[...recentAuditLogs].reverse().slice(0, 8).map((lg, i) => {
+                        const tw = (lg.target_weights || {}) as Record<string, unknown>;
+                        const fundCodes = Array.isArray(lg.fund_codes) ? lg.fund_codes : [];
+                        const fundCount = Object.keys(tw).length || fundCodes.length;
+                        const pt = Number(lg.hs300_point ?? lg.c300_close ?? 0);
+                        const dateLabel = String(lg.date || lg.trade_date || (typeof lg.timestamp === 'string' ? lg.timestamp.slice(0, 10) : '') || '--');
+                        const regimeLabel = String(lg.market_regime || (lg.tier ? `${lg.tier} 量化方案` : 'NEUTRAL'));
+                        const actionLabel = String(lg.verdict_action || lg.model || 'HOLD');
+                        return (
+                          <tr key={i} className="hover:bg-slate-50/70">
+                            <td className="py-2 px-4 font-mono text-slate-800 whitespace-nowrap">{dateLabel}</td>
+                            <td className="py-2 px-3 font-medium text-slate-700 whitespace-nowrap">{regimeLabel}</td>
+                            <td className="py-2 px-3">
+                              <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-semibold whitespace-nowrap">
+                                {actionLabel}
+                              </span>
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono text-slate-700">
+                              {pt > 0 ? pt.toLocaleString('zh-CN', { maximumFractionDigits: 1 }) : '--'}
+                            </td>
+                            <td className="py-2 px-4 text-right font-mono text-slate-600 whitespace-nowrap">{fundCount} 只</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </section>
         </div>

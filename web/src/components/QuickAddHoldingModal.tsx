@@ -308,7 +308,7 @@ export function QuickAddHoldingModal({ open, onClose, existingHoldings }: QuickA
         if (e.target === dialogRef.current) onClose();
       }}
       data-testid="quick-add-holding-modal"
-      className="w-[calc(100vw-1rem)] sm:w-[540px] max-w-[96vw] rounded-2xl p-0 border border-slate-200 shadow-2xl bg-white overflow-hidden"
+      className="mobile-bottom-sheet w-full sm:w-[540px] max-w-full sm:max-w-[96vw] rounded-t-2xl sm:rounded-2xl p-0 border border-slate-200 shadow-2xl bg-white overflow-hidden"
     >
       {/* 顶栏 */}
       <div className="bg-[#0A1628] text-white px-4 sm:px-5 py-3.5 flex items-center justify-between gap-2">
@@ -631,7 +631,7 @@ export function QuickAddHoldingModal({ open, onClose, existingHoldings }: QuickA
       </div>
 
       {/* 底部操作栏 */}
-      <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+      <div className="px-4 sm:px-5 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] sm:pb-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
         <button
           type="button"
           onClick={onClose}

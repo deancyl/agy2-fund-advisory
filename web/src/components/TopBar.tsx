@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { RefreshCw, Database, Search, Activity, FlaskConical, PieChart, ClipboardCheck, HeartHandshake, MoreHorizontal, Bell } from 'lucide-react';
+import { RefreshCw, Database, Search, Activity, FlaskConical, PieChart, ClipboardCheck, HeartHandshake, MoreHorizontal, Bell, Settings2, AlertTriangle } from 'lucide-react';
 import { useWorkbench, type MainTab } from '../context/WorkbenchContext';
 import {
   isHumanisticCareEnabled,
@@ -121,7 +121,7 @@ export function TopBar() {
                 void switchLedger(e.target.value);
               }}
               aria-label="切换当前账本"
-              className="min-h-8 min-w-0 flex-1 md:flex-none max-w-full md:max-w-[230px] px-2 sm:px-2.5 rounded-lg text-xs bg-white/10 border border-white/15 text-slate-100 focus:outline-none focus:border-amber-400 hover:bg-white/15 cursor-pointer truncate"
+              className="min-h-[40px] md:min-h-8 min-w-0 flex-1 md:flex-none max-w-full md:max-w-[230px] px-2 sm:px-2.5 rounded-lg text-xs bg-white/10 border border-white/15 text-slate-100 focus:outline-none focus:border-amber-400 hover:bg-white/15 cursor-pointer truncate"
             >
               {ledgers.map((l) => (
                 <option key={l.id} value={l.id} className="text-slate-900">
@@ -193,15 +193,35 @@ export function TopBar() {
               <HeartHandshake className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
 
+            {/* 移动端 (<768px) 显式简报铃铛按钮（带数字角标，不再只靠 6px 隐蔽小点） */}
+            <button
+              type="button"
+              onClick={() => openBriefingDrawer()}
+              data-testid="btn-mobile-top-briefings"
+              title="今日三时段投顾简报"
+              aria-label={briefingUnreadCount > 0 ? `今日三时段简报，${briefingUnreadCount} 条未读` : '今日三时段简报'}
+              className="md:hidden relative h-10 w-10 rounded-lg flex items-center justify-center bg-white/10 border border-white/15 text-slate-100 hover:bg-white/20 transition-colors cursor-pointer shrink-0"
+            >
+              <Bell className="w-4 h-4" aria-hidden="true" />
+              {briefingUnreadCount > 0 && (
+                <span
+                  data-testid="mobile-briefing-unread-badge"
+                  className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-400 text-[#0B192C] text-[10px] font-extrabold leading-none flex items-center justify-center shadow-sm ring-2 ring-[#0B192C]"
+                >
+                  {briefingUnreadCount > 9 ? '9+' : briefingUnreadCount}
+                </span>
+              )}
+            </button>
+
             <button
               type="button"
               onClick={() => void refreshAll()}
               disabled={refreshing}
               title="同步最新行情与持仓估值"
               aria-label="同步最新行情与持仓估值"
-              className="h-8 w-8 rounded-md flex items-center justify-center bg-white/10 border border-white/15 text-slate-200 hover:bg-white/20 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+              className="h-10 w-10 md:h-8 md:w-8 rounded-lg md:rounded-md flex items-center justify-center bg-white/10 border border-white/15 text-slate-200 hover:bg-white/20 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <RefreshCw className={`w-4 h-4 md:w-3.5 md:h-3.5 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
             </button>
 
             {/* 移动端 (<768px) 「更多」功能弹出菜单 */}
@@ -212,18 +232,52 @@ export function TopBar() {
                 data-testid="btn-mobile-more-menu"
                 aria-label="更多功能菜单"
                 aria-expanded={mobileMenuOpen}
-                className="relative h-8 w-8 rounded-md flex items-center justify-center bg-white/10 border border-white/15 text-slate-100 hover:bg-white/20 transition-colors cursor-pointer"
+                className="relative h-10 w-10 rounded-lg flex items-center justify-center bg-white/10 border border-white/15 text-slate-100 hover:bg-white/20 transition-colors cursor-pointer"
               >
                 <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
-                {briefingUnreadCount > 0 && (
-                  <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-amber-400" />
+                {overviewError && !overview && (
+                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-red-400" />
                 )}
               </button>
               {mobileMenuOpen && (
                 <div
                   data-testid="mobile-more-dropdown"
-                  className="absolute right-0 mt-1.5 w-48 rounded-lg bg-white text-slate-800 shadow-xl border border-slate-200 py-1 z-50 text-xs"
+                  className="absolute right-0 mt-1.5 w-56 rounded-xl bg-white text-slate-800 shadow-xl border border-slate-200 py-1.5 z-50 text-xs"
                 >
+                  {overviewError && !overview && (
+                    <button
+                      type="button"
+                      data-testid="btn-mobile-retry-overview"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        void refreshAll();
+                      }}
+                      className="w-full min-h-[44px] px-3.5 py-2.5 text-left bg-amber-50 hover:bg-amber-100 flex items-center gap-2 font-semibold text-amber-900 border-b border-amber-200 cursor-pointer"
+                    >
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" aria-hidden="true" />
+                      <span>行情总览异常（点击重试）</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="btn-mobile-sync-daily"
+                    disabled={syncingDaily}
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      void syncLakehouseDaily();
+                    }}
+                    className="w-full min-h-[44px] px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-center justify-between gap-2 font-semibold text-slate-900 border-b border-slate-100 disabled:opacity-50 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2 min-w-0">
+                      <RefreshCw className={`w-3.5 h-3.5 text-blue-600 shrink-0 ${syncingDaily ? 'animate-spin' : ''}`} aria-hidden="true" />
+                      <span className="truncate">{syncingDaily ? '盘后日更同步中…' : '盘后日更（净值湖仓）'}</span>
+                    </span>
+                    {lakehouse?.latest_date && (
+                      <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                        {lakehouse.latest_date.slice(5)}
+                      </span>
+                    )}
+                  </button>
                   <button
                     type="button"
                     data-testid="btn-mobile-open-briefings"
@@ -231,14 +285,16 @@ export function TopBar() {
                       setMobileMenuOpen(false);
                       openBriefingDrawer();
                     }}
-                    className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-center justify-between font-semibold text-slate-900 border-b border-slate-100 cursor-pointer"
+                    className="w-full min-h-[44px] px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-center justify-between font-semibold text-slate-900 border-b border-slate-100 cursor-pointer"
                   >
                     <span className="inline-flex items-center gap-2">
                       <Bell className="w-3.5 h-3.5 text-blue-600" aria-hidden="true" />
                       <span>今日三时段简报</span>
                     </span>
                     {briefingUnreadCount > 0 && (
-                      <span className="w-2 h-2 rounded-full bg-amber-500" />
+                      <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-amber-400 text-[#0B192C] text-[10px] font-extrabold inline-flex items-center justify-center">
+                        {briefingUnreadCount > 9 ? '9+' : briefingUnreadCount}
+                      </span>
                     )}
                   </button>
                   <button
@@ -247,10 +303,22 @@ export function TopBar() {
                       setMobileMenuOpen(false);
                       openDataCenter('import');
                     }}
-                    className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-center gap-2 font-semibold text-slate-900 cursor-pointer"
+                    className="w-full min-h-[44px] px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-center gap-2 font-semibold text-slate-900 cursor-pointer"
                   >
                     <Database className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
-                    <span>数据与账本（导入）</span>
+                    <span>数据与账本（导入/管理）</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="btn-mobile-open-settings"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      openDataCenter('settings');
+                    }}
+                    className="w-full min-h-[44px] px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-center gap-2 text-slate-700 cursor-pointer"
+                  >
+                    <Settings2 className="w-3.5 h-3.5 text-slate-600" aria-hidden="true" />
+                    <span>通知与隐私设置</span>
                   </button>
                   <button
                     type="button"
@@ -258,7 +326,7 @@ export function TopBar() {
                       setMobileMenuOpen(false);
                       setCommandOpen(true);
                     }}
-                    className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-center gap-2 text-slate-700 cursor-pointer"
+                    className="w-full min-h-[44px] px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-center gap-2 text-slate-700 cursor-pointer"
                   >
                     <Search className="w-3.5 h-3.5 text-blue-600" aria-hidden="true" />
                     <span>全局检索基金</span>
@@ -269,7 +337,7 @@ export function TopBar() {
                       setMobileMenuOpen(false);
                       toggleCare();
                     }}
-                    className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-center justify-between text-slate-700 border-t border-slate-100 cursor-pointer"
+                    className="w-full min-h-[44px] px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-center justify-between text-slate-700 border-t border-slate-100 cursor-pointer"
                   >
                     <span className="inline-flex items-center gap-2">
                       <HeartHandshake className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />

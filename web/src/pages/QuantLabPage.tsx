@@ -685,16 +685,16 @@ export function QuantLabPage() {
           {/* ==================== 子视图 1：组合方案矩阵 ==================== */}
           {subTab === 'matrix' && (
             <div className="space-y-4 fade-in">
-              {/* 4 列极简无彩虹底纯排版 KPI 带 */}
-              <section className="inst-panel rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 tabular-nums">
-                <div className="p-4">
-                  <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
-                    <span>{curves?.period_label || '近1年'}实盘校准收益</span>
+              {/* 4 列极简无彩虹底纯排版 KPI 带（移动端独立 2x2 圆角卡片，桌面端维持一体条） */}
+              <section className="grid grid-cols-2 gap-2.5 lg:gap-0 lg:grid-cols-4 lg:divide-x lg:divide-slate-200 lg:rounded-xl lg:bg-white lg:border lg:border-slate-200 lg:shadow-[var(--shadow-card)] tabular-nums">
+                <div className="p-3.5 lg:p-4 rounded-xl bg-white border border-slate-200 shadow-[var(--shadow-card)] lg:rounded-none lg:border-0 lg:shadow-none lg:bg-transparent">
+                  <div className="flex items-center justify-between gap-1 text-[11px] font-medium text-slate-500">
+                    <span className="truncate">{curves?.period_label || '近1年'}实盘校准收益</span>
                     <select
                       value={period}
                       onChange={(e) => setPeriod(e.target.value)}
                       aria-label="回测统计周期"
-                      className="text-[10px] font-semibold text-slate-700 bg-slate-100 border border-slate-200 rounded px-1.5 py-0.5 cursor-pointer"
+                      className="min-h-[28px] lg:min-h-0 text-[10px] font-semibold text-slate-700 bg-slate-100 border border-slate-200 rounded px-1.5 py-0.5 cursor-pointer shrink-0"
                     >
                       {BACKTEST_PERIODS.map((p) => (
                         <option key={p.id} value={p.id}>
@@ -721,7 +721,7 @@ export function QuantLabPage() {
                   </div>
                 </div>
 
-                <div className="p-4">
+                <div className="p-3.5 lg:p-4 rounded-xl bg-white border border-slate-200 shadow-[var(--shadow-card)] lg:rounded-none lg:border-0 lg:shadow-none lg:bg-transparent">
                   <div className="text-[11px] font-medium text-slate-500">
                     区间最大回撤
                     <MetricTooltip specKey="cvar99" />
@@ -738,7 +738,7 @@ export function QuantLabPage() {
                   </div>
                 </div>
 
-                <div className="p-4">
+                <div className="p-3.5 lg:p-4 rounded-xl bg-white border border-slate-200 shadow-[var(--shadow-card)] lg:rounded-none lg:border-0 lg:shadow-none lg:bg-transparent">
                   <div className="text-[11px] font-medium text-slate-500">
                     滚动目标触达率
                     <MetricTooltip specKey="rolling_hit" />
@@ -755,7 +755,7 @@ export function QuantLabPage() {
                   </div>
                 </div>
 
-                <div className="p-4">
+                <div className="p-3.5 lg:p-4 rounded-xl bg-white border border-slate-200 shadow-[var(--shadow-card)] lg:rounded-none lg:border-0 lg:shadow-none lg:bg-transparent">
                   <div className="text-[11px] font-medium text-slate-500">
                     夏普比率 / 样本外胜率
                     <MetricTooltip specKey="sharpe" align="right" />

@@ -173,8 +173,8 @@ export function CashflowModal({
           <div className="p-5 overflow-y-auto space-y-4 text-xs">
             {/* XIRR 汇总条 */}
             {summary && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 border border-slate-200 rounded-lg divide-y sm:divide-y-0 sm:divide-x divide-slate-200 bg-slate-50/50 tabular-nums">
-                <div className="p-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-0 sm:border sm:border-slate-200 sm:rounded-lg sm:divide-x sm:divide-slate-200 sm:bg-slate-50/50 tabular-nums">
+                <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/50 sm:rounded-none sm:border-0 sm:bg-transparent">
                   <div className="text-[11px] text-slate-500">年化资金加权 XIRR</div>
                   <div
                     className={`text-lg font-extrabold mt-0.5 ${
@@ -186,19 +186,19 @@ export function CashflowModal({
                       : '--'}
                   </div>
                 </div>
-                <div className="p-3">
+                <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/50 sm:rounded-none sm:border-0 sm:bg-transparent">
                   <div className="text-[11px] text-slate-500">累计投入资金</div>
                   <div className="text-sm font-bold text-slate-900 mt-1">
                     ¥{summary.total_invested.toLocaleString('zh-CN', { minimumFractionDigits: 2 })}
                   </div>
                 </div>
-                <div className="p-3">
+                <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/50 sm:rounded-none sm:border-0 sm:bg-transparent">
                   <div className="text-[11px] text-slate-500">累计赎回 / 分红</div>
                   <div className="text-sm font-bold text-slate-900 mt-1">
                     ¥{summary.total_withdrawn.toLocaleString('zh-CN', { minimumFractionDigits: 2 })}
                   </div>
                 </div>
-                <div className="p-3">
+                <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/50 sm:rounded-none sm:border-0 sm:bg-transparent">
                   <div className="text-[11px] text-slate-500">累计净收益</div>
                   <div className={`text-sm font-bold mt-1 ${summary.net_profit >= 0 ? 'text-red-600' : 'text-emerald-700'}`}>
                     {summary.net_profit >= 0 ? '+' : '-'}¥

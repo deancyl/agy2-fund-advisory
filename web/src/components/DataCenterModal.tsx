@@ -32,7 +32,6 @@ import { NumericInput } from './NumericInput';
 import {
   exportJsonNativeOrWeb,
   getNativeBiometricLock,
-  getNativeCutoffReminder,
   getNativeNotificationReadiness,
   getNativePrivacyShield,
   isAndroidNativeBridgeAvailable,
@@ -41,7 +40,6 @@ import {
   sendNativeSystemNotification,
   setNativeBiometricLock,
   setNativeBriefingSchedule,
-  setNativeCutoffReminder,
   setNativePrivacyShield,
   subscribeAndroidNativeReady,
   triggerNativeHaptic,
@@ -163,7 +161,6 @@ export function DataCenterModal() {
   const hasAndroidNative = isAndroidNativeBridgeAvailable();
   const [privacyShield, setPrivacyShieldState] = useState<boolean>(() => getNativePrivacyShield());
   const [biometricLock, setBiometricLockState] = useState<boolean>(() => getNativeBiometricLock());
-  const [cutoffReminder, setCutoffReminderState] = useState<boolean>(() => getNativeCutoffReminder());
   const [androidReadiness, setAndroidReadiness] = useState<AndroidNotificationReadiness | null>(() =>
     getNativeNotificationReadiness()
   );
@@ -184,13 +181,12 @@ export function DataCenterModal() {
       setNativeReadyTick((t) => t + 1);
       setPrivacyShieldState(getNativePrivacyShield());
       setBiometricLockState(getNativeBiometricLock());
-      setCutoffReminderState(getNativeCutoffReminder());
       setAndroidReadiness(getNativeNotificationReadiness());
     });
   }, []);
 
   useEffect(() => {
-    if (!isOpen || activeTab !== 'lakehouse') return;
+    if (!isOpen || (activeTab !== 'lakehouse' && activeTab !== 'settings')) return;
     let alive = true;
     setWebNotifPerm(getBrowserNotificationPermission());
     setWebNotifOptInState(getLocalWebNotifOptIn());
@@ -540,52 +536,57 @@ export function DataCenterModal() {
   const selectedCount = previewRows.filter((r) => r.selected).length;
 
   return (
-    <dialog ref={dialogRef} aria-labelledby={titleId} className="rounded-lg shadow-2xl" data-testid="data-center-modal">
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+    <dialog ref={dialogRef} aria-labelledby={titleId} className="mobile-bottom-sheet rounded-t-2xl md:rounded-lg shadow-2xl" data-testid="data-center-modal">
+      <div className="bg-white border border-slate-200 rounded-t-2xl md:rounded-lg overflow-hidden">
         {/* 头部 */}
-        <div className="px-5 py-3.5 topbar-navy text-white flex items-center justify-between">
-          <div>
+        <div className="px-4 md:px-5 py-3.5 topbar-navy text-white flex items-center justify-between gap-2">
+          <div className="min-w-0">
             <h1 id={titleId} className="font-bold text-sm">
               数据与账本中心
             </h1>
-            <p className="text-[11px] text-slate-300 mt-0.5">
-              持仓导入核对（所见即所写）、多账本管理、冷备快照还原与本地真净值湖仓
+            <p className="text-[11px] text-slate-300 mt-0.5 line-clamp-1 md:line-clamp-none">
+              持仓导入核对（所见即所写）、多账本管理、冷备快照还原与通知隐私
             </p>
           </div>
           <button
             type="button"
             onClick={() => dialogRef.current?.close()}
             aria-label="关闭数据中心弹窗"
-            className="w-7 h-7 rounded flex items-center justify-center text-slate-300 hover:text-white hover:bg-white/15 cursor-pointer"
+            className="w-10 h-10 md:w-7 md:h-7 rounded-lg md:rounded flex items-center justify-center text-slate-300 hover:text-white hover:bg-white/15 cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* 统一下划线标签栏 */}
-        <div className="px-5 border-b border-slate-200 bg-slate-50/70 flex items-center gap-5 overflow-x-auto no-scrollbar">
+        {/* 统一下划线标签栏：手机端 5 项等宽完整可见零截断，桌面端保持原横向排布 */}
+        <div className="px-1.5 md:px-5 border-b border-slate-200 bg-slate-50/70 grid grid-cols-5 md:flex md:items-center md:gap-5 overflow-x-auto no-scrollbar" role="tablist" aria-label="数据与账本中心页签">
           {[
-            { id: 'import', label: '导入持仓与核对' },
-            { id: 'ledgers', label: `账本管理 (${ledgers.length})` },
-            { id: 'backups', label: '冷备快照还原' },
-            { id: 'lakehouse', label: '本地真净值湖仓' },
+            { id: 'import', label: '导入持仓与核对', shortLabel: '导入核对' },
+            { id: 'ledgers', label: `账本管理 (${ledgers.length})`, shortLabel: `账本(${ledgers.length})` },
+            { id: 'backups', label: '冷备快照还原', shortLabel: '冷备还原' },
+            { id: 'lakehouse', label: '本地真净值湖仓', shortLabel: '净值湖仓' },
+            { id: 'settings', label: '通知与隐私', shortLabel: '通知隐私' },
           ].map((t) => (
             <button
               key={t.id}
               type="button"
+              role="tab"
+              aria-selected={activeTab === t.id}
               data-active={activeTab === t.id}
+              data-testid={`dc-tab-${t.id}`}
               onClick={() => {
                 setErr('');
                 openDataCenter(t.id as DataCenterTab);
               }}
-              className="inst-subtab"
+              className="inst-subtab text-center md:text-left px-1 md:px-0.5 text-[11px] md:text-xs"
             >
-              {t.label}
+              <span className="md:hidden">{t.shortLabel}</span>
+              <span className="hidden md:inline">{t.label}</span>
             </button>
           ))}
         </div>
 
-        <div className="p-5 max-h-[72vh] overflow-y-auto space-y-4 text-xs">
+        <div className="p-4 md:p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] md:pb-5 max-h-[75dvh] md:max-h-[72vh] overflow-y-auto space-y-4 text-xs">
           {/* ==================== Tab 1：导入与核对 ==================== */}
           {activeTab === 'import' && (
             <div className="space-y-4">
@@ -1252,22 +1253,22 @@ export function DataCenterModal() {
           {/* ==================== Tab 4：本地真净值湖仓 ==================== */}
           {activeTab === 'lakehouse' && (
             <div className="space-y-4">
-              <div className="grid grid-cols-2 sm:grid-cols-4 border border-slate-200 rounded-md divide-y sm:divide-y-0 sm:divide-x divide-slate-200 tabular-nums">
-                <div className="p-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-0 sm:border sm:border-slate-200 sm:rounded-md sm:divide-x sm:divide-slate-200 tabular-nums">
+                <div className="p-3 rounded-lg border border-slate-200 bg-white sm:rounded-none sm:border-0 sm:bg-transparent">
                   <div className="text-[10px] text-slate-400">湖仓总基金数</div>
                   <div className="text-lg font-extrabold text-slate-900 mt-0.5">{lakehouse?.elite_fund_count ?? '--'}</div>
                 </div>
-                <div className="p-3">
+                <div className="p-3 rounded-lg border border-slate-200 bg-white sm:rounded-none sm:border-0 sm:bg-transparent">
                   <div className="text-[10px] text-slate-400">主动 / 低费指数</div>
                   <div className="text-lg font-extrabold text-slate-900 mt-0.5">
                     {lakehouse?.active_fund_count ?? '--'} / {lakehouse?.index_eligible_count ?? '--'}
                   </div>
                 </div>
-                <div className="p-3">
+                <div className="p-3 rounded-lg border border-slate-200 bg-white sm:rounded-none sm:border-0 sm:bg-transparent">
                   <div className="text-[10px] text-slate-400">最新净值日期</div>
                   <div className="text-sm font-mono font-bold text-slate-900 mt-1">{lakehouse?.latest_date || '--'}</div>
                 </div>
-                <div className="p-3">
+                <div className="p-3 rounded-lg border border-slate-200 bg-white sm:rounded-none sm:border-0 sm:bg-transparent">
                   <div className="text-[10px] text-slate-400">覆盖交易日</div>
                   <div className="text-lg font-extrabold text-slate-900 mt-0.5">{lakehouse?.trading_days ?? '--'}</div>
                 </div>
@@ -1290,13 +1291,35 @@ export function DataCenterModal() {
                     void syncLakehouseDaily();
                     pushToast('已发起本地湖仓安全日更检测', 'default');
                   }}
-                  className="px-3.5 py-1.5 rounded-md bg-[#0A1628] text-white font-semibold hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                  className="min-h-[40px] md:min-h-0 px-3.5 py-2 md:py-1.5 rounded-md bg-[#0A1628] text-white font-semibold hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${syncingDaily ? 'animate-spin' : ''}`} />
                   <span>{syncingDaily ? '同步中...' : '立即安全日更'}</span>
                 </button>
               </div>
 
+              <div className="p-3.5 rounded-md bg-white border border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+                <div className="space-y-0.5">
+                  <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                    <Bell className="w-4 h-4 text-blue-700" />
+                    <span>三时段简报、手机首屏与隐私安全</span>
+                  </div>
+                  <p className="text-[11px] text-slate-500">已独立拆分至「通知与隐私」页签，便于快捷配置与权限自检。</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openDataCenter('settings')}
+                  className="min-h-[40px] md:min-h-0 px-3 py-1.5 rounded-md border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 font-semibold cursor-pointer shrink-0"
+                >
+                  前往通知与隐私 →
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* ==================== Tab 5：通知与隐私设置（独立快捷入口） ==================== */}
+          {activeTab === 'settings' && (
+            <div className="space-y-4">
               <div className="p-3.5 rounded-md bg-white border border-slate-200 space-y-3" data-testid="proactive-briefing-settings">
                 <div className="flex items-center justify-between gap-2">
                   <div className="font-bold text-slate-900 inline-flex items-center gap-1.5">
@@ -1720,7 +1743,7 @@ export function DataCenterModal() {
                         triggerNativeHaptic('confirm');
                         pushToast(next ? '已开启防截屏与后台隐私遮蔽' : '已关闭防截屏遮蔽', 'default');
                       }}
-                      className={`px-2.5 py-1 rounded text-[11px] font-semibold border shrink-0 cursor-pointer disabled:opacity-45 ${
+                      className={`min-h-[40px] md:min-h-0 px-3 md:px-2.5 py-1.5 md:py-1 rounded text-[11px] font-semibold border shrink-0 cursor-pointer disabled:opacity-45 ${
                         privacyShield
                           ? 'bg-[#0A1628] text-white border-[#0A1628]'
                           : 'bg-slate-50 text-slate-600 border-slate-200'
@@ -1743,7 +1766,7 @@ export function DataCenterModal() {
                         triggerNativeHaptic('confirm');
                         pushToast(next ? '已开启本地账本身份锁' : '已关闭本地账本身份锁', 'default');
                       }}
-                      className={`px-2.5 py-1 rounded text-[11px] font-semibold border shrink-0 cursor-pointer disabled:opacity-45 ${
+                      className={`min-h-[40px] md:min-h-0 px-3 md:px-2.5 py-1.5 md:py-1 rounded text-[11px] font-semibold border shrink-0 cursor-pointer disabled:opacity-45 ${
                         biometricLock
                           ? 'bg-[#0A1628] text-white border-[#0A1628]'
                           : 'bg-slate-50 text-slate-600 border-slate-200'
@@ -1752,28 +1775,11 @@ export function DataCenterModal() {
                       {biometricLock ? '已开启' : '已关闭'}
                     </button>
                   </div>
-                  <div className="py-2 flex items-center justify-between gap-3">
+                  <div className="py-2 flex items-center justify-between gap-3 text-slate-500">
                     <div>
-                      <div className="font-semibold text-slate-800">工作日 14:25 尾盘决策本地提醒</div>
-                      <div className="text-slate-500">默认关闭；通过系统定时闹钟本地通知，零后台常驻耗电</div>
+                      <div className="font-semibold text-slate-700">尾盘交易截止提醒已合并至三时段简报</div>
+                      <div>为防止旧版单点开关覆盖盘前/午休/尾盘三闹钟，请统一在上方「尾盘必达」设置时间与开关。</div>
                     </div>
-                    <button
-                      type="button"
-                      disabled={!hasAndroidNative}
-                      onClick={() => {
-                        const next = setNativeCutoffReminder(!cutoffReminder);
-                        setCutoffReminderState(next);
-                        triggerNativeHaptic('confirm');
-                        pushToast(next ? '已开启工作日 14:25 本地提醒' : '已关闭 14:25 本地提醒', 'default');
-                      }}
-                      className={`px-2.5 py-1 rounded text-[11px] font-semibold border shrink-0 cursor-pointer disabled:opacity-45 ${
-                        cutoffReminder
-                          ? 'bg-[#0A1628] text-white border-[#0A1628]'
-                          : 'bg-slate-50 text-slate-600 border-slate-200'
-                      }`}
-                    >
-                      {cutoffReminder ? '已开启' : '已关闭'}
-                    </button>
                   </div>
                 </div>
               </div>

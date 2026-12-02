@@ -68,12 +68,12 @@ export function ProactiveBriefingBanner() {
         </div>
       </div>
 
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="flex items-center gap-1.5 shrink-0 w-full sm:w-auto justify-end">
         <button
           type="button"
           data-testid="btn-banner-open-briefing"
           onClick={() => openBriefingDrawer(latestUnreadBriefing.slot)}
-          className="h-7 px-2.5 rounded-md bg-[#0B192C] hover:bg-slate-800 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+          className="min-h-[40px] sm:min-h-0 sm:h-7 px-3 sm:px-2.5 rounded-md bg-[#0B192C] hover:bg-slate-800 text-white text-xs sm:text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
         >
           <span>查看简报</span>
           <ArrowRight className="w-3 h-3" aria-hidden="true" />
@@ -84,9 +84,9 @@ export function ProactiveBriefingBanner() {
           onClick={() => void dismissUnreadBriefing(latestUnreadBriefing)}
           title="标记已知晓并收起"
           aria-label="标记已知晓并收起"
-          className="h-7 px-2 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 text-[11px] inline-flex items-center gap-1 cursor-pointer"
+          className="min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 sm:h-7 px-2.5 sm:px-2 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 text-xs sm:text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer"
         >
-          <Check className="w-3 h-3" aria-hidden="true" />
+          <Check className="w-3.5 h-3.5 sm:w-3 sm:h-3" aria-hidden="true" />
           <span className="hidden sm:inline">已知晓</span>
         </button>
       </div>

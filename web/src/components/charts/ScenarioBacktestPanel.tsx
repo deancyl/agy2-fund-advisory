@@ -207,12 +207,12 @@ export function ScenarioBacktestPanel({
         </label>
       </div>
 
-      {/* 4 周期绩效带（极简无彩虹底） */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 border border-slate-200 rounded-lg divide-y lg:divide-y-0 lg:divide-x divide-slate-200 bg-slate-50/40 tabular-nums">
+      {/* 4 周期绩效带（移动端独立 2x2 卡片，桌面端保持一体条） */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 lg:gap-0 lg:border lg:border-slate-200 lg:rounded-lg lg:divide-x lg:divide-slate-200 lg:bg-slate-50/40 tabular-nums">
         {kpiCards.map(({ title, item }) => {
           if (!item) {
             return (
-              <div key={title} className="p-3 text-xs text-slate-400">
+              <div key={title} className="p-3 rounded-lg border border-slate-200 bg-slate-50/40 lg:rounded-none lg:border-0 lg:bg-transparent text-xs text-slate-400">
                 <div className="font-semibold text-slate-600">{title}</div>
                 <div className="mt-1.5">区间样本不足</div>
               </div>
@@ -220,7 +220,7 @@ export function ScenarioBacktestPanel({
           }
           const pos = item.net_return_pct >= 0;
           return (
-            <div key={title} className="p-3 space-y-0.5">
+            <div key={title} className="p-3 rounded-lg border border-slate-200 bg-slate-50/40 lg:rounded-none lg:border-0 lg:bg-transparent space-y-0.5">
               <div className="text-[11px] font-medium text-slate-500">
                 {title} <span className="text-slate-400">({item.days}天)</span>
               </div>

@@ -206,9 +206,9 @@ export function ExtremeCyclePanel({
         </div>
       </div>
 
-      {/* 顶部 4 列无彩虹底纯排版指标带 */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 border-b border-slate-200 bg-slate-50/40 tabular-nums">
-        <div className="p-4">
+      {/* 顶部 4 列无彩虹底纯排版指标带（移动端独立 2x2 卡片网格，桌面端保持分割线一体条） */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 p-3 lg:gap-0 lg:p-0 lg:divide-x divide-slate-200 border-b border-slate-200 bg-slate-50/40 tabular-nums">
+        <div className="p-3 lg:p-4 rounded-lg border border-slate-200 bg-white lg:rounded-none lg:border-0 lg:bg-transparent">
           <div className="text-[11px] text-slate-500">前瞻 MC 预计修复</div>
           <div className="text-xl font-extrabold text-slate-900 mt-1">
             {normalPeakRec} <span className="text-xs font-medium text-slate-500">交易日</span>
@@ -218,7 +218,7 @@ export function ExtremeCyclePanel({
           </div>
         </div>
 
-        <div className="p-4">
+        <div className="p-3 lg:p-4 rounded-lg border border-slate-200 bg-white lg:rounded-none lg:border-0 lg:bg-transparent">
           <div className="text-[11px] text-slate-500">历史极端真实修复</div>
           <div className="text-xl font-extrabold text-emerald-700 mt-1">
             均 {hist.avg_underwater_tdays} <span className="text-xs font-medium text-slate-500">交易日</span>
@@ -229,7 +229,7 @@ export function ExtremeCyclePanel({
           </div>
         </div>
 
-        <div className="p-4">
+        <div className="p-3 lg:p-4 rounded-lg border border-slate-200 bg-white lg:rounded-none lg:border-0 lg:bg-transparent">
           <div className="text-[11px] text-slate-500">历史完整周期（高→低→新高）</div>
           <div className="text-xl font-extrabold text-slate-900 mt-1">
             约 {cycSum.avg_full_cycle_months} <span className="text-xs font-medium text-slate-500">个月</span>
@@ -239,7 +239,7 @@ export function ExtremeCyclePanel({
           </div>
         </div>
 
-        <div className="p-4">
+        <div className="p-3 lg:p-4 rounded-lg border border-slate-200 bg-white lg:rounded-none lg:border-0 lg:bg-transparent">
           <div className="text-[11px] text-slate-500">量化建议止盈区间</div>
           <div className="text-xl font-extrabold text-red-600 mt-1">
             +{tp.recommended_zone_pct[0].toFixed(1)}% ~ +{tp.recommended_zone_pct[1].toFixed(1)}%

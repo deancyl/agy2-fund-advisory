@@ -232,7 +232,7 @@ export function BriefingDrawer() {
     >
       <div className="relative w-full max-w-xl h-full bg-[#F8FAFC] shadow-2xl flex flex-col border-l border-slate-200 overflow-hidden">
         {/* 顶栏 */}
-        <div className="bg-[#0B192C] text-white px-4 py-3.5 flex items-center justify-between gap-2 shrink-0">
+        <div className="bg-[#0B192C] text-white px-4 py-3.5 pt-[calc(0.875rem+env(safe-area-inset-top,0px))] md:pt-3.5 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="w-7 h-7 rounded-lg bg-amber-400/20 border border-amber-400/40 text-amber-300 flex items-center justify-center shrink-0">
               <Bell className="w-3.5 h-3.5" aria-hidden="true" />
@@ -259,20 +259,20 @@ export function BriefingDrawer() {
               type="button"
               onClick={() => {
                 closeBriefingDrawer();
-                openDataCenter('lakehouse');
+                openDataCenter('settings');
               }}
               title="通知与简报设置"
               aria-label="打开通知与简报设置"
-              className="h-8 px-2.5 rounded-md bg-white/10 hover:bg-white/20 text-slate-100 text-xs inline-flex items-center gap-1 cursor-pointer"
+              className="min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 md:h-8 px-2.5 rounded-lg md:rounded-md bg-white/10 hover:bg-white/20 text-slate-100 text-xs inline-flex items-center justify-center gap-1 cursor-pointer"
             >
-              <Settings2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <Settings2 className="w-4 h-4 md:w-3.5 md:h-3.5" aria-hidden="true" />
               <span className="hidden sm:inline">通知设置</span>
             </button>
             <button
               type="button"
               onClick={closeBriefingDrawer}
               aria-label="关闭简报抽屉"
-              className="h-8 w-8 rounded-md bg-white/10 hover:bg-white/20 text-slate-100 flex items-center justify-center cursor-pointer"
+              className="min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 md:h-8 md:w-8 rounded-lg md:rounded-md bg-white/10 hover:bg-white/20 text-slate-100 flex items-center justify-center cursor-pointer"
             >
               <X className="w-4 h-4" aria-hidden="true" />
             </button>
@@ -292,7 +292,7 @@ export function BriefingDrawer() {
                   type="button"
                   data-testid={`briefing-slot-tab-${s.id}`}
                   onClick={() => setBriefingSlot(s.id)}
-                  className={`px-2 py-1.5 rounded-lg text-xs border transition-all cursor-pointer flex flex-col items-center ${
+                  className={`min-h-[44px] md:min-h-0 px-2 py-1.5 rounded-lg text-xs border transition-all cursor-pointer flex flex-col items-center justify-center ${
                     selected
                       ? 'bg-[#0B192C] text-white border-[#0B192C] font-bold shadow-xs'
                       : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
@@ -320,7 +320,7 @@ export function BriefingDrawer() {
             disabled={generatingSlot !== null}
             onClick={() => void handleGenerate(briefingSlot, true)}
             data-testid="btn-generate-briefing"
-            className="h-10 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            className="min-h-[44px] md:min-h-0 md:h-10 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${generatingSlot === briefingSlot ? 'animate-spin' : ''}`} />
             <span>{activeCard ? '刷新' : '立即生成'}</span>
@@ -328,7 +328,7 @@ export function BriefingDrawer() {
         </div>
 
         {/* 主内容滚动区 */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
+        <div className="flex-1 overflow-y-auto p-4 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] md:pb-4 space-y-3.5">
           {todayData && !todayData.is_trade_day && (
             <div className="rounded-lg bg-slate-100 border border-slate-200 px-3.5 py-2.5 text-xs text-slate-600 flex items-center gap-2">
               <Clock className="w-4 h-4 text-slate-500 shrink-0" />

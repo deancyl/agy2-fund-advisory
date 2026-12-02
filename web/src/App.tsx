@@ -110,7 +110,7 @@ function WorkbenchShell() {
     <div className="min-h-screen flex flex-col bg-[#F4F7FB]">
       <TopBar />
 
-      <main className="flex-1 max-w-[1480px] w-full mx-auto px-3 sm:px-5 py-3.5 sm:py-5 pb-20 lg:pb-5">
+      <main className="flex-1 max-w-[1480px] w-full mx-auto px-3 sm:px-5 py-3.5 sm:py-5 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] lg:pb-5">
         <ProactiveBriefingBanner />
         {fullDetailFundCode ? (
           <FundDetailPage fundCode={fullDetailFundCode} onBack={closeFullDetail} />
@@ -140,7 +140,7 @@ function WorkbenchShell() {
         )}
       </main>
 
-      <footer className="border-t border-slate-200 bg-white py-3 px-3 pb-24 lg:pb-3 text-center text-[11px] text-slate-400 space-y-1">
+      <footer className="border-t border-slate-200 bg-white py-3 px-3 pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] lg:pb-3 text-center text-[11px] text-slate-400 space-y-1">
         <div>AGY2 智投 · 机构级纯本地量化投研与调仓参考工作台（不连接任何券商交易接口，数据仅存于本机）</div>
         <HumanisticQuote context="loading" compact allowRefresh />
       </footer>
@@ -157,7 +157,7 @@ function WorkbenchShell() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 lg:bottom-4 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 w-[calc(100vw-1.5rem)] sm:w-auto max-w-md pointer-events-none"
+          className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom,0px))] lg:bottom-4 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 w-[calc(100vw-1.5rem)] sm:w-auto max-w-md pointer-events-none"
         >
           {toasts.map((t) => (
             <div
@@ -176,7 +176,7 @@ function WorkbenchShell() {
                   type="button"
                   onClick={() => void undoSnapshot(t.undoSnapshotId!, t.id)}
                   data-testid="btn-toast-undo"
-                  className="shrink-0 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-amber-400 text-[#0A1628] hover:bg-amber-300 transition-colors cursor-pointer"
+                  className="shrink-0 min-h-[36px] md:min-h-0 px-3 md:px-2.5 py-1.5 md:py-1 rounded-md text-[11px] font-semibold bg-amber-400 text-[#0A1628] hover:bg-amber-300 transition-colors cursor-pointer"
                 >
                   撤销
                 </button>

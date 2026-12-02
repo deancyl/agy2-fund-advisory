@@ -720,39 +720,73 @@ export function RebalancePage() {
         {dcaLoading && dcaItems.length === 0 ? (
           <div className="text-xs text-slate-400 py-2">正在计算增量定投分配方案...</div>
         ) : (
-          <div className="overflow-x-auto border border-slate-200 rounded-md">
-            <table className="w-full text-xs text-left tabular-nums">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                  <th className="py-2 px-3 font-semibold">补齐标的</th>
-                  <th className="py-2 px-3 font-semibold text-right">建议定投金额</th>
-                  <th className="py-2 px-3 font-semibold text-right">目标占比</th>
-                  <th className="py-2 px-3 font-semibold">分配理由</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {dcaItems.map((d) => (
-                  <tr
-                    key={d.fund_code}
-                    onClick={() => openInspector(d.fund_code)}
-                    className="hover:bg-blue-50/30 cursor-pointer"
-                  >
-                    <td className="py-2 px-3">
-                      <span className="font-semibold text-slate-900 hover:text-blue-700">{d.fund_name}</span>{' '}
-                      <span className="font-mono text-[11px] text-slate-400">{d.fund_code}</span>
-                    </td>
-                    <td className="py-2 px-3 text-right font-bold text-slate-900">
-                      ¥{d.amount.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </td>
-                    <td className="py-2 px-3 text-right text-blue-700 font-semibold">
-                      {d.weight_pct !== undefined ? `${d.weight_pct.toFixed(1)}%` : '--'}
-                    </td>
-                    <td className="py-2 px-3 text-slate-500">{d.reason}</td>
+          <>
+            {/* 手机端 (<640px) 增量定投紧凑卡片视图 */}
+            <div className="sm:hidden divide-y divide-slate-200 border border-slate-200 rounded-lg bg-white" data-testid="dca-mobile-cards">
+              {dcaItems.map((d) => (
+                <button
+                  key={`m-${d.fund_code}`}
+                  type="button"
+                  onClick={() => openInspector(d.fund_code)}
+                  className="w-full text-left p-3 space-y-1.5 hover:bg-blue-50/30 cursor-pointer tabular-nums"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900 truncate">{d.fund_name}</div>
+                      <div className="text-[11px] font-mono text-slate-400">{d.fund_code}</div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div className="text-sm font-extrabold font-mono text-slate-900">
+                        ¥{d.amount.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </div>
+                      <div className="text-[11px] font-semibold text-blue-700">
+                        目标 {d.weight_pct !== undefined ? `${d.weight_pct.toFixed(1)}%` : '--'}
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-relaxed">{d.reason}</p>
+                </button>
+              ))}
+            </div>
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="增量定投分配方案表"
+              className="hidden sm:block overflow-x-auto border border-slate-200 rounded-md"
+            >
+              <table className="w-full text-xs text-left tabular-nums">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
+                    <th className="py-2 px-3 font-semibold">补齐标的</th>
+                    <th className="py-2 px-3 font-semibold text-right">建议定投金额</th>
+                    <th className="py-2 px-3 font-semibold text-right">目标占比</th>
+                    <th className="py-2 px-3 font-semibold">分配理由</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {dcaItems.map((d) => (
+                    <tr
+                      key={d.fund_code}
+                      onClick={() => openInspector(d.fund_code)}
+                      className="hover:bg-blue-50/30 cursor-pointer"
+                    >
+                      <td className="py-2 px-3">
+                        <span className="font-semibold text-slate-900 hover:text-blue-700">{d.fund_name}</span>{' '}
+                        <span className="font-mono text-[11px] text-slate-400">{d.fund_code}</span>
+                      </td>
+                      <td className="py-2 px-3 text-right font-bold text-slate-900">
+                        ¥{d.amount.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </td>
+                      <td className="py-2 px-3 text-right text-blue-700 font-semibold">
+                        {d.weight_pct !== undefined ? `${d.weight_pct.toFixed(1)}%` : '--'}
+                      </td>
+                      <td className="py-2 px-3 text-slate-500">{d.reason}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </section>
 
