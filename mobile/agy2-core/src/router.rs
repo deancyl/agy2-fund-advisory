@@ -196,7 +196,7 @@ impl Agy2Engine {
         match (m.as_str(), path) {
             ("GET", "/api/v1/health") => Ok(json!({
                 "status": "ok",
-                "version": "2.8.2",
+                "version": "2.8.3",
                 "engine": "rust_full_quant_core",
                 "fund_count": lh.meta.n_funds,
                 "latest_date": lh.meta.end_date,

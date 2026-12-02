@@ -660,14 +660,65 @@ export function DataCenterModal() {
                 </div>
               )}
 
-              {/* 所见即所写：可编辑预览核对表 */}
+              {/* 所见即所写：可编辑预览核对表（移动端双行防裁切卡片 + 桌面端标准表格） */}
               {previewRows.length > 0 && importMethod !== 'manual' && (
                 <div className="border border-slate-200 rounded-md overflow-hidden" data-testid="import-preview-table">
-                  <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[11px]">
+                  <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-1 text-[11px]">
                     <span className="font-bold text-slate-800">解析核对表（勾选 {selectedCount} / {previewRows.length} 条写入）</span>
-                    <span className="text-slate-400">支持直接修正金额或删除误识别行</span>
+                    <span className="text-slate-400">可改金额或删误识别行</span>
                   </div>
-                  <div className="max-h-52 overflow-y-auto">
+                  {/* 移动端紧凑双行卡片（零横向溢出，金额末位与删除按钮 100% 可见） */}
+                  <div className="sm:hidden max-h-60 overflow-y-auto divide-y divide-slate-100">
+                    {previewRows.map((row) => (
+                      <div key={row.uid} className={`p-2.5 space-y-1.5 ${row.selected ? 'bg-white' : 'opacity-45 bg-slate-50'}`}>
+                        <div className="flex items-start justify-between gap-2">
+                          <label className="flex items-start gap-2 min-w-0 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={row.selected}
+                              onChange={(e) =>
+                                setPreviewRows((prev) =>
+                                  prev.map((x) => (x.uid === row.uid ? { ...x, selected: e.target.checked } : x))
+                                )
+                              }
+                              className="mt-0.5 accent-blue-700 shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-slate-900 leading-snug break-all">{row.fund_name}</div>
+                              <div className="text-[11px] font-mono text-slate-400">{row.fund_code}</div>
+                            </div>
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewRows((prev) => prev.filter((x) => x.uid !== row.uid))}
+                            className="p-1 text-slate-400 hover:text-red-600 shrink-0 cursor-pointer"
+                            aria-label={`移除预览行 ${row.fund_code}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 pl-5">
+                          <span className="text-[11px] text-slate-500">持仓金额 (¥)</span>
+                          <NumericInput
+                            min={0}
+                            fallback={0}
+                            value={row.market_value}
+                            onChange={(val) =>
+                              setPreviewRows((prev) =>
+                                prev.map((x) =>
+                                  x.uid === row.uid ? { ...x, market_value: Math.max(0, val) } : x
+                                )
+                              )
+                            }
+                            aria-label={`编辑 ${row.fund_code} 金额`}
+                            className="w-28 h-7 px-2 rounded border border-slate-300 text-right text-xs font-bold tabular-nums"
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  {/* 桌面端 5 列核对表 */}
+                  <div className="hidden sm:block max-h-52 overflow-y-auto overflow-x-auto">
                     <table className="w-full text-xs text-left tabular-nums">
                       <thead>
                         <tr className="border-b border-slate-100 text-slate-500 bg-white">

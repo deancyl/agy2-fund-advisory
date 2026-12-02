@@ -606,8 +606,8 @@ mod tests {
             .unwrap()
             .with_network(false);
 
-        // 1. Multi-line Alipay card paste with blank lines, commas, embedded "50" & trailing labels
-        let pasted = "华夏科创50ETF联接C\n\n16,564.13\n\n-556.12\n\n-2,041.48\n\n持仓金额\n\n昨日收益\n\n持仓收益\n\n易方达沪深300ETF联接A\n\n6,879.21\n\n-149.58\n\n-626.59\n\n持仓金额\n\n昨日收益\n\n持仓收益";
+        // 1. Multi-line Alipay card paste + OCR section headers ("活期存款 322.66", "基金 13,705.37") must be ignored
+        let pasted = "AI辅助投资 管理\n活期存款 322.66\n基金 13,705.37\n华夏科创50ETF联接C\n\n16,564.13\n\n-556.12\n\n-2,041.48\n\n持仓金额\n\n昨日收益\n\n持仓收益\n\n易方达沪深300ETF联接A\n\n6,879.21\n\n-149.58\n\n-626.59\n\n持仓金额\n\n昨日收益\n\n持仓收益";
         let res = engine
             .dispatch("POST", "/api/v1/import/text", Some(&serde_json::json!({"text": pasted, "mode": "preview"}).to_string()))
             .unwrap();

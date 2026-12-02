@@ -703,3 +703,28 @@ def test_v282_multiline_alipay_smart_text_parser_exact_amounts_and_codes():
     expected_pnls = sorted([-2041.48, -626.59, -521.80, -610.15, -39.10])
     actual_pnls = sorted([round(it["floating_pnl"], 2) for it in items])
     assert actual_pnls == expected_pnls, f"Expected PnLs {expected_pnls}, got {actual_pnls}"
+
+    # 回归验证：手机 OCR 含“活期存款 322.66 / 基金 13,705.37”汇总头 + “易方达上证科创板人工智能ETF联接C”不跨公司误配
+    ocr_like = """AI辅助投资 管理
+活期存款 322.66
+基金 13,705.37
+银华集成电路混合C
+11,701.94 -430.80 -2,136.04
+持仓金额 昨日收益 持仓收益
+华夏科创50ETF联接C
+929.61 -31.21 -67.69
+持仓金额 昨日收益 持仓收益
+华富中证人工智能产业ETF联接C
+733.50 -17.56 -167.49
+持仓金额 昨日收益 持仓收益
+易方达上证科创板人工智能ETF联接C
+340.32 -11.65 -34.69
+持仓金额 昨日收益 持仓收益"""
+    ocr_items = ocr_importer.parse_smart_text_holdings(ocr_like)
+    assert len(ocr_items) == 4, f"Must skip section headers and parse 4 real funds, got {ocr_items}"
+    codes = {it["fund_code"]: it for it in ocr_items}
+    assert "005801" not in codes, "Section header '基金 13,705.37' must never match 005801"
+    assert "013841" in codes and abs(codes["013841"]["market_value"] - 11701.94) < 0.01
+    assert "011613" in codes and abs(codes["011613"]["market_value"] - 929.61) < 0.01
+    assert "008021" in codes and abs(codes["008021"]["market_value"] - 733.50) < 0.01
+    assert "023565" in codes and abs(codes["023565"]["market_value"] - 340.32) < 0.01

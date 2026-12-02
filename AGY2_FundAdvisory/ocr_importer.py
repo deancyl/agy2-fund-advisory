@@ -117,14 +117,18 @@ def parse_smart_text_holdings(text: str, catalog_df: Optional[pd.DataFrame] = No
         "持仓金额", "持有金额", "持有收益", "持仓收益", "昨日收益", "昨日盈亏",
         "累计收益", "日收益", "持有天数", "持仓份额", "持有份额", "持仓收益率",
         "持有收益率", "金额", "收益", "资产", "全部", "排序", "基金名称",
+        "基金", "活期存款", "定期存款", "理财", "余额宝", "总持仓",
+        "基金资产", "基金总额", "持仓汇总", "参考总资产", "AI辅助投资", "专项账户",
     }
 
     def _line_has_id(s: str) -> bool:
         if re.search(r'\b\d{6}\b', s):
             return True
-        clean_s = re.sub(r'[\s\(\)（）:：¥￥元,，]', '', s)
-        # 0. 纯属性/表头行必须最先拦截，防止被 fuzzy_match 误识别为基金名
-        if clean_s in _STOP_EXACT or any(clean_s == stop for stop in _STOP_EXACT):
+        # 剥离尾随金额/符号，防止“基金 13,705.37 ▲”或“活期存款 322.66”这类汇总行被当成基金
+        head_only = re.sub(r'[¥￥]?\s*[+-]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?\s*(?:元|万|份|%)?.*$', '', s).strip()
+        clean_s = re.sub(r'[\s\(\)（）:：¥￥元,，▲▼<>⋮]+', '', head_only or s)
+        # 0. 纯属性/分类汇总表头行必须最先拦截，防止被 fuzzy_match 误识别为基金名
+        if not clean_s or clean_s in _STOP_EXACT or len(clean_s) < 4:
             return False
         if re.match(r'^[+-]?\d+(?:\.\d+)?%?$', clean_s):
             return False
@@ -151,15 +155,18 @@ def parse_smart_text_holdings(text: str, catalog_df: Optional[pd.DataFrame] = No
     cur_blk = []
 
     for l in raw_lines:
+        l_has_id = _line_has_id(l)
         if not cur_blk:
-            cur_blk.append(l)
+            if l_has_id:
+                cur_blk.append(l)
             continue
         cur_has_id = any(_line_has_id(x) for x in cur_blk)
         cur_has_val = any(_line_has_val(x) for x in cur_blk)
-        l_has_id = _line_has_id(l)
 
         if cur_has_id and cur_has_val and l_has_id:
             aggregated_blocks.append(" ".join(cur_blk))
+            cur_blk = [l]
+        elif not cur_has_id and l_has_id:
             cur_blk = [l]
         elif l_has_id and not _line_has_val(l) and cur_has_id and not cur_has_val:
             if any(re.search(r'\b\d{6}\b', x) for x in cur_blk) and re.search(r'\b\d{6}\b', l):
@@ -687,11 +694,19 @@ def fuzzy_match_fund_by_name(
 
     best_match = None
     best_score = 0.0
+    cjk_prefix = "".join(re.findall(r'[\u4e00-\u9fff]', clean_name))[:2]
 
     for sym, name, pinyin in candidates:
         name_class = "C" if name.endswith("C") or sym.endswith("3") or sym.endswith("7") else "A"
-        class_bonus = 0.05 if (share_class and name_class == share_class) else 0.0
-        score = difflib.SequenceMatcher(None, clean_name, name).ratio() + class_bonus
+        class_bonus = 0.08 if (share_class and name_class == share_class) else (-0.08 if share_class else 0.0)
+        # 基金公司前缀校验（防止“易方达上证科创板人工智能”错配为“华夏上证科创板人工智能”）
+        company_bonus = 0.0
+        if len(cjk_prefix) == 2:
+            if name.startswith(cjk_prefix):
+                company_bonus = 0.22
+            elif cjk_prefix not in name:
+                company_bonus = -0.22
+        score = difflib.SequenceMatcher(None, clean_name, name).ratio() + class_bonus + company_bonus
         if score > best_score:
             best_score = score
             best_match = (sym, name, name_class)

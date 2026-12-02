@@ -806,6 +806,9 @@ pub fn parse_smart_text_holdings(lh: &CompactLakehouse, text: &str, allow_networ
         "收益率", "日涨跌幅", "最新净值", "持仓份额", "持有份额",
         "持有天数", "金额", "收益", "资产", "全部", "排序", "基金名称",
         "总金额", "总资产", "我的持有", "持有基金", "最新估值",
+        "基金", "活期存款", "定期存款", "理财", "余额宝", "总持仓",
+        "基金资产", "基金总额", "持仓汇总", "参考总资产", "AI辅助投资",
+        "专项账户", "管理", "股票", "黄金", "债券", "混合", "指数", "货币",
     ];
 
     const FUND_HINTS: &[&str] = &[
@@ -842,15 +845,29 @@ pub fn parse_smart_text_holdings(lh: &CompactLakehouse, text: &str, allow_networ
         if code_re.is_match(t) {
             return true;
         }
-        let cjk_cnt = t.chars().filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c)).count();
-        if cjk_cnt < 2 {
+        // Extract non-numeric leading text (handles OCR merged rows like "基金 13,705.37" or "活期存款 322.66")
+        let head_text: String = t
+            .split_whitespace()
+            .take_while(|tok| {
+                !(signed_num_re.is_match(tok)
+                    && tok.chars().filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c)).count() == 0
+                    && !tok.to_ascii_uppercase().contains("ETF"))
+            })
+            .collect::<Vec<_>>()
+            .join("");
+        if head_text.is_empty() || is_stop_label(&head_text) {
             return false;
         }
-        if FUND_HINTS.iter().any(|h| t.contains(h)) {
+        let cjk_cnt = head_text.chars().filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c)).count();
+        // Real Chinese mutual fund names have >= 4 chars and >= 3 CJK chars (blocks "基金 13,705.37" / "管理")
+        if head_text.chars().count() < 4 || cjk_cnt < 3 {
+            return false;
+        }
+        if FUND_HINTS.iter().any(|h| head_text.contains(h)) {
             return true;
         }
-        // Ends with share class A/C/E/I after Chinese text
-        let upper = t.to_ascii_uppercase();
+        // Ends with share class A/C/E after Chinese text
+        let upper = head_text.to_ascii_uppercase();
         if cjk_cnt >= 3 && (upper.ends_with('A') || upper.ends_with('C') || upper.ends_with('E')) {
             return true;
         }
@@ -900,11 +917,17 @@ pub fn parse_smart_text_holdings(lh: &CompactLakehouse, text: &str, allow_networ
             name_tokens.push(tok);
         }
         let query = name_tokens.join("").trim().to_string();
-        if query.chars().count() < 2 || is_stop_label(&query) {
+        if query.chars().count() < 4 || is_stop_label(&query) {
             return None;
         }
         let wanted_cls = extract_share_class(&query);
         let q_norm = norm_match_name(&query);
+        // Fund company prefix (first 2 CJK chars, e.g. "易方", "华夏", "银华", "华富") prevents cross-company mismatch
+        let q_company_prefix: String = query
+            .chars()
+            .filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c))
+            .take(2)
+            .collect();
 
         // 0. Fast built-in exact aliases for classic A/C sibling funds (guarantees exact C-class code even offline)
         let builtin_ac: &[(&str, &str, &str)] = &[
@@ -923,7 +946,7 @@ pub fn parse_smart_text_holdings(lh: &CompactLakehouse, text: &str, allow_networ
             }
         }
 
-        // 1. Score lakehouse candidates (exact normalized match & share-class match prioritized)
+        // 1. Score lakehouse candidates (exact normalized match, company prefix & share-class match prioritized)
         let mut best_lh: Option<(i32, String, String)> = None;
         for f in &lh.meta.funds {
             let f_norm = norm_match_name(&f.name);
@@ -933,7 +956,6 @@ pub fn parse_smart_text_holdings(lh: &CompactLakehouse, text: &str, allow_networ
             } else if f_norm.contains(&q_norm) || q_norm.contains(&f_norm) {
                 score += 70;
             } else {
-                // Bigram overlap for abbreviated names like "华夏科创50ETF联接C" vs "华夏上证科创板50成份ETF发起式联接C"
                 let q_chars: Vec<char> = q_norm.chars().collect();
                 let hits = q_chars
                     .windows(2)
@@ -947,6 +969,13 @@ pub fn parse_smart_text_holdings(lh: &CompactLakehouse, text: &str, allow_networ
                 }
             }
             if score > 0 {
+                if q_company_prefix.chars().count() == 2 {
+                    if f.name.starts_with(&q_company_prefix) {
+                        score += 50;
+                    } else if !f.name.contains(&q_company_prefix) {
+                        score -= 75;
+                    }
+                }
                 if let Some(wc) = wanted_cls {
                     let fc = extract_share_class(&f.name);
                     if fc == Some(wc) {
@@ -961,25 +990,28 @@ pub fn parse_smart_text_holdings(lh: &CompactLakehouse, text: &str, allow_networ
             }
         }
         if let Some((sc, c, n)) = best_lh {
-            if sc >= 95 {
+            if sc >= 145 {
                 return Some((c, n));
             }
-            // If only a weak/partial lakehouse hit and network is allowed, prefer exact EastMoney lookup
             if !allow_network {
                 return Some((c, n));
             }
         }
 
-        // 2. Network search across all 28,000+ China OTC funds via EastMoney (rank top 8 by exact name + share class)
+        // 2. Network search across all 28,000+ China OTC funds via EastMoney (rank top 20 by company prefix + name + share class)
         if allow_network {
             let mut search_keys = vec![query.clone()];
+            if query.contains("上证科创板") {
+                search_keys.push(query.replace("上证科创板", "科创"));
+                search_keys.push(query.replace("上证科创板", "科创板"));
+            }
             if query.contains("ETF联接") {
                 search_keys.push(query.replace("ETF联接", "ETF发起式联接"));
                 search_keys.push(query.replace("ETF联接", ""));
             }
             let mut best_net: Option<(i32, String, String)> = None;
             for sk in search_keys {
-                let hits = live_net::search_eastmoney_funds(&sk, 8);
+                let hits = live_net::search_eastmoney_funds(&sk, 20);
                 for h in hits {
                     let c = h["code"].as_str().unwrap_or("").to_string();
                     let n = h["name"].as_str().unwrap_or("").to_string();
@@ -1005,6 +1037,13 @@ pub fn parse_smart_text_holdings(lh: &CompactLakehouse, text: &str, allow_networ
                             sc += (overlap * 70 / (q_chars.len() - 1).max(1)) as i32;
                         }
                     }
+                    if q_company_prefix.chars().count() == 2 {
+                        if n.starts_with(&q_company_prefix) {
+                            sc += 60;
+                        } else if !n.contains(&q_company_prefix) {
+                            sc -= 80;
+                        }
+                    }
                     if let Some(wc) = wanted_cls {
                         let nc = extract_share_class(&n);
                         if nc == Some(wc) {
@@ -1017,12 +1056,12 @@ pub fn parse_smart_text_holdings(lh: &CompactLakehouse, text: &str, allow_networ
                         best_net = Some((sc, c, n));
                     }
                 }
-                if best_net.as_ref().map(|b| b.0 >= 100).unwrap_or(false) {
+                if best_net.as_ref().map(|b| b.0 >= 150).unwrap_or(false) {
                     break;
                 }
             }
             if let Some((sc, c, n)) = best_net {
-                if sc >= 45 {
+                if sc >= 55 {
                     return Some((c, n));
                 }
             }
