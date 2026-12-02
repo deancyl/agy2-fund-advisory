@@ -1,10 +1,10 @@
-# AGY2-FundAdvisory v2.8.1 · 中国场外公募基金量化投研与止盈调仓工作台
+# AGY2-FundAdvisory v2.8.2 · 中国场外公募基金量化投研与止盈调仓工作台
 
 <p align="center">
   <strong>[ 简体中文 ]</strong> &nbsp;|&nbsp; <a href="README_EN.md"><strong>[ English ]</strong></a>
 </p>
 
-[![Release](https://img.shields.io/badge/Release-v2.8.1-brightgreen.svg)](https://github.com/deancyl/agy2-fund-advisory/releases/tag/v2.8.1)
+[![Release](https://img.shields.io/badge/Release-v2.8.2-brightgreen.svg)](https://github.com/deancyl/agy2-fund-advisory/releases/tag/v2.8.2)
 [![CI Gate](https://github.com/deancyl/agy2-fund-advisory/actions/workflows/ci-quality-gate.yml/badge.svg)](https://github.com/deancyl/agy2-fund-advisory/actions/workflows/ci-quality-gate.yml)
 [![Windows Desktop](https://img.shields.io/badge/Desktop-Tauri%202%20Windows%20NSIS-0A1628.svg)](.github/workflows/release-desktop-windows.yml)
 [![Android Multi-ABI](https://img.shields.io/badge/Android-Tauri%202%20%2B%20Rust%20Core%20(All%20ABIs)-15803D.svg)](.github/workflows/release-android.yml)

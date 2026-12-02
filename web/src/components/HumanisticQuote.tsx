@@ -65,18 +65,23 @@ export const HumanisticQuote: React.FC<HumanisticQuoteProps> = ({
   return (
     <div
       data-testid={`humanistic-quote-${context}`}
-      className={`inline-flex items-center justify-center gap-1.5 text-slate-500 ${
+      className={`inline-flex items-start sm:items-center justify-center gap-1.5 text-left text-slate-500 ${
         compact ? 'text-[11px]' : 'text-[11.5px]'
       } leading-relaxed ${className}`}
     >
-      <HeartHandshake className="w-3.5 h-3.5 text-amber-600/80 shrink-0" />
-      <span>{quote.text}</span>
+      <HeartHandshake className="w-3.5 h-3.5 text-amber-600/80 shrink-0 mt-0.5 sm:mt-0" />
+      <span>
+        <span className="inline-block mr-1.5 px-1.5 py-0.2 rounded bg-amber-50 border border-amber-200/70 text-amber-700 text-[10px] font-medium align-middle">
+          {quote.tag}
+        </span>
+        <span className="align-middle">{quote.text}</span>
+      </span>
       {allowRefresh && (
         <button
           type="button"
           onClick={() => setQuote((prev) => pickCareQuote(context, prev.text))}
           aria-label="换一句"
-          className="ml-0.5 p-1 rounded hover:bg-slate-200/60 text-slate-400 hover:text-slate-600 cursor-pointer"
+          className="ml-0.5 p-1 rounded hover:bg-slate-200/60 text-slate-400 hover:text-slate-600 shrink-0 cursor-pointer"
         >
           <RefreshCw className="w-3 h-3" />
         </button>

@@ -9,7 +9,7 @@ use crate::ledger_store::{
 };
 use crate::live_net::{self, LiveFundQuote, RemoteSyncOutcome};
 use crate::quant_engine::{
-    build_fund_detail, build_staged_entry_plan, compute_fund_stats, round1, round2,
+    build_fund_detail, build_staged_entry_plan, compute_fund_stats, round1, round2, round4,
     solve_portfolio_and_curves, SolveRequest,
 };
 use crate::trade_calendar::TradeCalendar;
@@ -196,7 +196,7 @@ impl Agy2Engine {
         match (m.as_str(), path) {
             ("GET", "/api/v1/health") => Ok(json!({
                 "status": "ok",
-                "version": "2.8.1",
+                "version": "2.8.2",
                 "engine": "rust_full_quant_core",
                 "fund_count": lh.meta.n_funds,
                 "latest_date": lh.meta.end_date,
@@ -428,8 +428,29 @@ impl Agy2Engine {
                 if let Ok(mut jm) = self.jobs.lock() {
                     jm.insert(job_id.clone(), resp.clone());
                 }
+                let mut tw_map = serde_json::Map::new();
+                if let Some(arr) = blueprint["items"].as_array() {
+                    for it in arr {
+                        if let Some(c) = it["fund_code"].as_str() {
+                            tw_map.insert(c.to_string(), json!(round4(it["weight_pct"].as_f64().unwrap_or(0.0) / 100.0)));
+                        }
+                    }
+                }
+                let (_, bull_c, _, bear_c, valid_c, _) = self.compute_ten_dim_votes(&lh);
+                let regime_lbl = if valid_c >= 5 && bull_c > bear_c + 1 {
+                    "偏多进攻"
+                } else if valid_c >= 5 && bear_c > bull_c + 1 {
+                    "偏空防守"
+                } else {
+                    "均衡震荡"
+                };
                 self.store.append_forward_audit(json!({
+                    "date": Local::now().format("%Y-%m-%d").to_string(),
                     "timestamp": Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                    "market_regime": format!("{} · {}", req.risk_level, regime_lbl),
+                    "verdict_action": req.model_id,
+                    "hs300_point": Value::Null,
+                    "target_weights": Value::Object(tw_map),
                     "tier": req.risk_level,
                     "model": req.model_id,
                     "universe_mode": req.universe_mode,
@@ -1106,10 +1127,31 @@ impl Agy2Engine {
                     ..SolveRequest::default()
                 };
                 let (bp, _) = solve_portfolio_and_curves(&lh, &req);
+                let allocs: Vec<Value> = bp["items"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|mut it| {
+                        let wp = it["weight_pct"].as_f64().unwrap_or(0.0);
+                        let amt = it["suggested_amount"]
+                            .as_f64()
+                            .filter(|&v| v > 0.0)
+                            .unwrap_or_else(|| round2(monthly * wp / 100.0));
+                        if let Some(obj) = it.as_object_mut() {
+                            obj.insert("monthly_amount".to_string(), json!(amt));
+                            obj.insert("amount".to_string(), json!(amt));
+                            obj.insert("target_weight_pct".to_string(), json!(wp));
+                            obj.insert("reason".to_string(), json!("优先补齐低配核心底仓"));
+                        }
+                        it
+                    })
+                    .collect();
                 Ok(json!({
                     "dca_plan": {
                         "monthly_budget": monthly,
-                        "allocations": bp["items"]
+                        "summary_text": format!("按本月新增 ¥{:.0} 自动按目标风险预算分配至低配核心底仓（不卖老基金）", monthly),
+                        "allocations": allocs
                     }
                 }))
             }
@@ -1193,16 +1235,25 @@ impl Agy2Engine {
                         "global" => "海外权益",
                         _ => "A股权益",
                     };
-                    *cls.entry(c).or_insert(0.0) += h["weight_pct"].as_f64().unwrap_or(0.0);
+                    // Convert 0..100 weight_pct to 0..1 fraction (matches Python API & ExposureCharts * 100)
+                    *cls.entry(c).or_insert(0.0) += h["weight_pct"].as_f64().unwrap_or(0.0) / 100.0;
                 }
                 if ledger.available_cash > 0.0 && total_eq > 0.0 {
-                    *cls.entry("可用现金").or_insert(0.0) += round2(ledger.available_cash / total_eq * 100.0);
+                    *cls.entry("可用现金").or_insert(0.0) += ledger.available_cash / total_eq;
                 }
+                let cls_clean: HashMap<&str, f64> = cls.into_iter().map(|(k, v)| (k, round4(v))).collect();
+                let target_classes = json!({
+                    "A股权益": 0.45,
+                    "固收债券": 0.35,
+                    "海外权益": 0.12,
+                    "黄金商品": 0.08
+                });
                 Ok(json!({
-                    "status": "ok",
+                    "status": if items.is_empty() && ledger.available_cash <= 0.0 { "empty" } else { "ok" },
                     "holdings_count": items.len(),
                     "total_equity": round2(total_eq),
-                    "asset_classes": cls,
+                    "asset_classes": cls_clean,
+                    "target_classes": target_classes,
                     "top_industries": {}
                 }))
             }
@@ -1277,7 +1328,14 @@ impl Agy2Engine {
                             if !shared.is_empty() {
                                 let n1 = ledger.holdings.get(c1).map(|h| h.fund_name.as_str()).unwrap_or(c1);
                                 let n2 = ledger.holdings.get(c2).map(|h| h.fund_name.as_str()).unwrap_or(c2);
+                                let denom = (pos_map[c1].len().min(pos_map[c2].len())).max(1) as f64;
+                                let ov_pct = round2(((shared.len() as f64) / denom * 100.0).min(100.0));
+                                let shared_preview = shared.iter().take(3).cloned().collect::<Vec<_>>().join("、");
                                 overlap_pairs.push(json!({
+                                    "pair_name": format!("{n1} × {n2}"),
+                                    "stock_name": format!("共同重仓 {} 只：{}", shared.len(), shared_preview),
+                                    "overlap_pct": ov_pct,
+                                    "funds": vec![format!("{n1} ({c1})"), format!("{n2} ({c2})")],
                                     "fund_a": format!("{n1} ({c1})"),
                                     "fund_b": format!("{n2} ({c2})"),
                                     "overlap_count": shared.len(),

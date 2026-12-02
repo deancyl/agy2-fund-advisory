@@ -1,3 +1,5 @@
+import { recognizeImageNativeOcr } from '../utils/androidNative';
+
 export interface LedgerMeta {
   id: string;
   name: string;
@@ -860,6 +862,8 @@ export interface RebalanceItem {
   fee_note?: string;
   current_weight?: number;
   target_weight?: number;
+  current_weight_pct?: number;
+  target_weight_pct?: number;
 }
 
 export interface RebalanceGroup {
@@ -1633,7 +1637,20 @@ export const api = {
     }),
   importOcr: async (file: File, mode: 'preview' | 'merge' | 'overwrite', ledger_id?: string) => {
     if (isMobileLocalCore()) {
-      throw new Error('Android 离线轻核暂不支持本地截图 OCR，请使用「文本粘贴导入」或「手工录入」。');
+      const base64DataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('读取本地截图失败，请重新选择图片'));
+        reader.readAsDataURL(file);
+      });
+      const ocrText = await recognizeImageNativeOcr(base64DataUrl);
+      if (!ocrText.trim()) {
+        throw new Error('离线 OCR 未在截图中识别到文字，请上传清晰的支付宝/天天基金持仓截图');
+      }
+      return requestJson<{ parsed_count: number; applied: boolean; items: Array<Record<string, unknown>> }>('/api/v1/import/text', {
+        method: 'POST',
+        body: JSON.stringify({ ledger_id, text: ocrText, mode }),
+      });
     }
     const fd = new FormData();
     fd.append('file', file);

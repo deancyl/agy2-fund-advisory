@@ -22,6 +22,7 @@ import type { UniverseMode } from '../api/client';
 import { MetricTooltip } from '../components/MetricTooltip';
 import { StagedEntryModal } from '../components/StagedEntryModal';
 import { HumanisticQuote } from '../components/HumanisticQuote';
+import { NumericInput } from '../components/NumericInput';
 import { BacktestCharts } from '../components/charts/BacktestCharts';
 import { ScenarioBacktestPanel } from '../components/charts/ScenarioBacktestPanel';
 import { ExtremeCyclePanel } from '../components/charts/ExtremeCyclePanel';
@@ -379,13 +380,13 @@ export function QuantLabPage() {
               <div className="grid grid-cols-2 gap-2">
                 <label className="space-y-1 text-[11px]">
                   <span className="text-slate-500 font-medium">期望收益 (%)</span>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={2}
                     max={60}
-                    step={1}
+                    fallback={10}
+                    allowDecimal={false}
                     value={targetReturnPct}
-                    onChange={(e) => setGoal(Number(e.target.value) || 10, horizonMonths)}
+                    onChange={(v) => setGoal(v, horizonMonths)}
                     aria-label="目标收益率百分比"
                     className="w-full h-8 px-2.5 rounded-md bg-slate-50 border border-slate-300 text-blue-700 font-bold tabular-nums focus:bg-white focus:border-blue-600 focus:outline-none"
                   />
@@ -393,12 +394,12 @@ export function QuantLabPage() {
 
                 <label className="space-y-1 text-[11px]">
                   <span className="text-slate-500 font-medium">拟投金额 (¥)</span>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={1000}
-                    step={5000}
+                    fallback={50000}
+                    allowDecimal={false}
                     value={amount}
-                    onChange={(e) => setAmount(Number(e.target.value))}
+                    onChange={(v) => setAmount(v)}
                     aria-label="拟投金额"
                     className="w-full h-8 px-2.5 rounded-md bg-slate-50 border border-slate-300 text-slate-900 font-bold tabular-nums focus:bg-white focus:border-blue-600 focus:outline-none"
                   />

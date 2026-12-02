@@ -28,6 +28,114 @@ import re
 import sys
 from pathlib import Path
 
+OCR_BRIDGE_KT = """package com.agy2.fundadvisory
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+object OcrBridge {
+  private data class LineBox(val y: Int, val x: Int, val h: Int, val text: String)
+
+  fun recognizeBase64(rawBase64: String): String {
+    val clean = rawBase64.substringAfter("base64,", rawBase64).trim()
+    if (clean.isEmpty()) throw IllegalArgumentException("未收到有效的图片内容")
+    val bytes = Base64.decode(clean, Base64.DEFAULT)
+
+    // Probe bounds first to avoid OOM on ultra-high-res long screenshots
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    var sample = 1
+    while (bounds.outWidth > 0 && (bounds.outWidth / sample) > 1600) {
+      sample *= 2
+    }
+    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+    val fullBmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+      ?: throw IllegalArgumentException("图片解码失败，请上传 PNG/JPG 持仓截图")
+
+    val recognizer = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+    val collected = mutableListOf<LineBox>()
+    try {
+      val w = fullBmp.width
+      val h = fullBmp.height
+      val sliceH = 1400
+      val overlap = 180
+      val step = sliceH - overlap
+      var curY = 0
+      while (curY < h) {
+        val endY = min(curY + sliceH, h)
+        val segH = endY - curY
+        if (segH <= 0) break
+        val sliceBmp = if (curY == 0 && endY == h) fullBmp else Bitmap.createBitmap(fullBmp, 0, curY, w, segH)
+        try {
+          val img = InputImage.fromBitmap(sliceBmp, 0)
+          val result = Tasks.await(recognizer.process(img), 25, TimeUnit.SECONDS)
+          for (block in result.textBlocks) {
+            for (line in block.lines) {
+              val txt = line.text.trim()
+              if (txt.isEmpty()) continue
+              val box = line.boundingBox
+              val gy = (box?.top ?: 0) + curY
+              val gx = box?.left ?: 0
+              val lh = max(16, (box?.height() ?: 24))
+              // Deduplicate identical lines captured twice inside overlap strip
+              val dup = collected.any { it.text == txt && abs(it.y - gy) <= max(28, lh) && abs(it.x - gx) <= 40 }
+              if (!dup) {
+                collected.add(LineBox(gy, gx, lh, txt))
+              }
+            }
+          }
+        } finally {
+          if (sliceBmp !== fullBmp) sliceBmp.recycle()
+        }
+        if (endY >= h) break
+        curY += step
+      }
+    } finally {
+      try { recognizer.close() } catch (_: Throwable) {}
+      fullBmp.recycle()
+    }
+
+    if (collected.isEmpty()) return ""
+    collected.sortWith(compareBy<LineBox>({ it.y }, { it.x }))
+
+    // Group items on the same horizontal visual row and join left-to-right
+    val rows = mutableListOf<MutableList<LineBox>>()
+    for (item in collected) {
+      val lastRow = rows.lastOrNull()
+      if (lastRow != null) {
+        val ref = lastRow.first()
+        val tol = max(18, (ref.h * 0.65).toInt())
+        if (abs(item.y - ref.y) <= tol) {
+          lastRow.add(item)
+          continue
+        }
+      }
+      rows.add(mutableListOf(item))
+    }
+
+    val out = StringBuilder()
+    for (row in rows) {
+      row.sortBy { it.x }
+      val lineStr = row.joinToString(" ") { it.text }.trim()
+      if (lineStr.isNotEmpty()) {
+        if (out.isNotEmpty()) out.append('\n')
+        out.append(lineStr)
+      }
+    }
+    return out.toString()
+  }
+}
+"""
+
 BRIEFING_BRIDGE_KT = """package com.agy2.fundadvisory
 
 object BriefingBridge {
@@ -493,6 +601,21 @@ class MainActivity : TauriActivity() {
 
     attachNativeBridgeWithRetry(contentRoot)
 
+    // 首次启动主动尝试申请 Android 13+ 系统通知权限（仅主动弹一次，不重复骚扰）
+    if (Build.VERSION.SDK_INT >= 33 && !hasPostNotifPermission() && !prefs().getBoolean("notif_perm_prompted_once", false)) {
+      prefs().edit().putBoolean("notif_perm_prompted_once", true).apply()
+      contentRoot.postDelayed({
+        if (!isFinishing && !hasPostNotifPermission()) {
+          notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+      }, 900L)
+    } else if (hasPostNotifPermission() && NotificationManagerCompat.from(this).areNotificationsEnabled()) {
+      if (!prefs().contains(CutoffReminderReceiver.KEY_CUTOFF_REMINDER)) {
+        prefs().edit().putBoolean(CutoffReminderReceiver.KEY_CUTOFF_REMINDER, true).apply()
+      }
+      rescheduleAllBriefingAlarms(this)
+    }
+
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {
         val wv = findFirstWebView(contentRoot)
@@ -538,6 +661,31 @@ class MainActivity : TauriActivity() {
   inner class Agy2NativeBridge {
     @JavascriptInterface
     fun isAvailable(): Boolean = true
+
+    @JavascriptInterface
+    fun hasOfflineOcr(): Boolean = true
+
+    @JavascriptInterface
+    fun recognizeImageBase64(base64Data: String, reqId: String): Boolean {
+      Thread {
+        val (ok, payload) = try {
+          Pair(true, OcrBridge.recognizeBase64(base64Data))
+        } catch (t: Throwable) {
+          Pair(false, t.message ?: "离线 OCR 识别异常")
+        }
+        runOnUiThread {
+          val root = findViewById<View>(android.R.id.content) ?: return@runOnUiThread
+          val wv = findFirstWebView(root) ?: return@runOnUiThread
+          val qId = JSONObject.quote(reqId)
+          val qPayload = JSONObject.quote(payload)
+          wv.evaluateJavascript(
+            "(function(){ if (window.__AGY2_OCR_RESULT__) { window.__AGY2_OCR_RESULT__($qId, $ok, $qPayload); } })();",
+            null
+          )
+        }
+      }.start()
+      return true
+    }
 
     @JavascriptInterface
     fun getPrivacyShield(): Boolean = prefs().getBoolean(KEY_PRIVACY_SHIELD, false)
@@ -875,10 +1023,40 @@ def _ensure_manifest_attr(app_open_tag: str, attr: str, value: str) -> str:
     return app_open_tag.rstrip(">") + f' {attr}="{value}">'
 
 
+PROGUARD_KEEP_RULES = """
+# AGY2 Native Bridge, JNI & Offline Bundled ML Kit Chinese OCR Keep Rules (v2.8.2)
+-keep class com.agy2.fundadvisory.BriefingBridge { *; }
+-keep class com.agy2.fundadvisory.OcrBridge { *; }
+-keep class com.agy2.fundadvisory.MainActivity$Agy2NativeBridge { *; }
+-keep class com.google.mlkit.** { *; }
+-dontwarn com.google.mlkit.**
+-keep class com.google.android.gms.internal.mlkit_vision_text.** { *; }
+-keep class com.google.android.gms.internal.mlkit_common.** { *; }
+-dontwarn com.google.android.gms.**
+"""
+
+
 def _patch_app_gradle(gradle_path: Path) -> None:
-    # Intentionally a no-op: background headless JNI runs via native BroadcastReceiver.goAsync()
-    # without injecting androidx.work:work-runtime-ktx (which can conflict with Tauri 2 startup).
-    return
+    if not gradle_path.is_file():
+        return
+    txt = gradle_path.read_text(encoding="utf-8")
+    # Bundled offline Chinese OCR (zero Google Play Services / zero WorkManager dependency)
+    dep = '    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")'
+    if "text-recognition-chinese" not in txt:
+        m = re.search(r"dependencies\s*\{", txt)
+        if m:
+            idx = m.end()
+            txt = txt[:idx] + "\n" + dep + txt[idx:]
+            gradle_path.write_text(txt, encoding="utf-8")
+            print(f"[OK] Added bundled offline ML Kit Chinese OCR to {gradle_path}")
+
+
+def _patch_proguard_rules(app_dir: Path) -> None:
+    pg_path = app_dir / "proguard-rules.pro"
+    existing = pg_path.read_text(encoding="utf-8") if pg_path.is_file() else ""
+    if "com.google.mlkit.**" not in existing:
+        pg_path.write_text(existing.rstrip() + "\n" + PROGUARD_KEEP_RULES.lstrip(), encoding="utf-8")
+        print(f"[OK] Added R8 keep rules for ML Kit OCR & Native/JNI bridges to {pg_path}")
 
 
 def patch_android_project(android_gen_dir: Path) -> None:
@@ -892,13 +1070,15 @@ def patch_android_project(android_gen_dir: Path) -> None:
 
     for kt_path in matches:
         kt_path.write_text(MAIN_ACTIVITY_KT, encoding="utf-8")
+        (kt_path.parent / "OcrBridge.kt").write_text(OCR_BRIDGE_KT, encoding="utf-8")
         (kt_path.parent / "BriefingBridge.kt").write_text(BRIEFING_BRIDGE_KT, encoding="utf-8")
         (kt_path.parent / "BriefingWorker.kt").write_text(BRIEFING_WORKER_KT, encoding="utf-8")
         (kt_path.parent / "CutoffReminderReceiver.kt").write_text(CUTOFF_RECEIVER_KT, encoding="utf-8")
         (kt_path.parent / "BootReceiver.kt").write_text(BOOT_RECEIVER_KT, encoding="utf-8")
-        print(f"[OK] Patched MainActivity, BriefingBridge, BriefingWorker, CutoffReminderReceiver & BootReceiver in {kt_path.parent}")
+        print(f"[OK] Patched MainActivity, OcrBridge, BriefingBridge, BriefingWorker, CutoffReminderReceiver & BootReceiver in {kt_path.parent}")
 
     _patch_app_gradle(android_gen_dir / "app" / "build.gradle.kts")
+    _patch_proguard_rules(android_gen_dir / "app")
 
     manifest_path = android_gen_dir / "app" / "src" / "main" / "AndroidManifest.xml"
     if manifest_path.is_file():

@@ -418,8 +418,8 @@ export function HoldingsPage() {
               data-testid="btn-open-cashflow-modal"
               className="text-blue-700 font-semibold hover:underline inline-flex items-center gap-0.5 cursor-pointer"
             >
-              <ReceiptText className="w-3 h-3" />
-              <span>记流水</span>
+              <ReceiptText className="w-3 h-3 shrink-0" />
+              <span className="whitespace-nowrap">记流水</span>
             </button>
           </div>
           <div
@@ -1348,20 +1348,25 @@ export function HoldingsPage() {
                   <tbody className="divide-y divide-slate-100">
                     {[...recentAuditLogs].reverse().slice(0, 8).map((lg, i) => {
                       const tw = (lg.target_weights || {}) as Record<string, unknown>;
+                      const fundCodes = Array.isArray(lg.fund_codes) ? lg.fund_codes : [];
+                      const fundCount = Object.keys(tw).length || fundCodes.length;
                       const pt = Number(lg.hs300_point ?? lg.c300_close ?? 0);
+                      const dateLabel = String(lg.date || lg.trade_date || (typeof lg.timestamp === 'string' ? lg.timestamp.slice(0, 10) : '') || '--');
+                      const regimeLabel = String(lg.market_regime || (lg.tier ? `${lg.tier} 量化方案` : 'NEUTRAL'));
+                      const actionLabel = String(lg.verdict_action || lg.model || 'HOLD');
                       return (
                         <tr key={i} className="hover:bg-slate-50/70">
-                          <td className="py-2 px-4 font-mono text-slate-800">{String(lg.date || lg.trade_date || '--')}</td>
-                          <td className="py-2 px-3 font-medium text-slate-700">{String(lg.market_regime || 'NEUTRAL')}</td>
+                          <td className="py-2 px-4 font-mono text-slate-800 whitespace-nowrap">{dateLabel}</td>
+                          <td className="py-2 px-3 font-medium text-slate-700 whitespace-nowrap">{regimeLabel}</td>
                           <td className="py-2 px-3">
-                            <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-semibold">
-                              {String(lg.verdict_action || 'HOLD')}
+                            <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-semibold whitespace-nowrap">
+                              {actionLabel}
                             </span>
                           </td>
                           <td className="py-2 px-3 text-right font-mono text-slate-700">
                             {pt > 0 ? pt.toLocaleString('zh-CN', { maximumFractionDigits: 1 }) : '--'}
                           </td>
-                          <td className="py-2 px-4 text-right font-mono text-slate-600">{Object.keys(tw).length} 只</td>
+                          <td className="py-2 px-4 text-right font-mono text-slate-600 whitespace-nowrap">{fundCount} 只</td>
                         </tr>
                       );
                     })}

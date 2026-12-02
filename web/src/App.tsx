@@ -139,7 +139,7 @@ function WorkbenchShell() {
         )}
       </main>
 
-      <footer className="border-t border-slate-200 bg-white py-3 px-3 pb-20 lg:pb-3 text-center text-[11px] text-slate-400 space-y-1">
+      <footer className="border-t border-slate-200 bg-white py-3 px-3 pb-24 lg:pb-3 text-center text-[11px] text-slate-400 space-y-1">
         <div>AGY2 智投 · 机构级纯本地量化投研与调仓参考工作台（不连接任何券商交易接口，数据仅存于本机）</div>
         <HumanisticQuote context="loading" compact allowRefresh />
       </footer>

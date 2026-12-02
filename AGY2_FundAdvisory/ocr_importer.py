@@ -113,26 +113,34 @@ def parse_smart_text_holdings(text: str, catalog_df: Optional[pd.DataFrame] = No
         raw_lines = [raw_text]
 
     # 智能跨行块聚合 (Fund Block Aggregation)
+    _STOP_EXACT = {
+        "持仓金额", "持有金额", "持有收益", "持仓收益", "昨日收益", "昨日盈亏",
+        "累计收益", "日收益", "持有天数", "持仓份额", "持有份额", "持仓收益率",
+        "持有收益率", "金额", "收益", "资产", "全部", "排序", "基金名称",
+    }
+
     def _line_has_id(s: str) -> bool:
         if re.search(r'\b\d{6}\b', s):
             return True
-        clean_s = re.sub(r'[\s\(\)（）:：¥元,，]', '', s)
-        # 1. 优先使用 fuzzy_match_fund_by_name 或基金核心关键词判断是否为有效基金行 (防单行含'持有金额'字样被误杀)
+        clean_s = re.sub(r'[\s\(\)（）:：¥￥元,，]', '', s)
+        # 0. 纯属性/表头行必须最先拦截，防止被 fuzzy_match 误识别为基金名
+        if clean_s in _STOP_EXACT or any(clean_s == stop for stop in _STOP_EXACT):
+            return False
+        if re.match(r'^[+-]?\d+(?:\.\d+)?%?$', clean_s):
+            return False
+        # 1. 优先使用基金核心关键词或 fuzzy_match_fund_by_name 判断是否为有效基金行
+        if any(w in clean_s for w in [
+            "ETF", "联接", "混合", "债券", "指数", "发起式", "基金", "价值", "成长", "回报",
+            "精选", "优势", "优选", "红利", "低波", "蓝筹", "标普", "纳指", "白酒", "新能源",
+            "芯片", "半导体", "黄金", "纯债", "短债", "稳健", "量化", "科创", "港股通"
+        ]):
+            return True
         try:
             f_test = fuzzy_match_fund_by_name(clean_s)
             if f_test and f_test.get("score", 0) >= 0.45:
                 return True
         except Exception:
             pass
-        if any(w in clean_s for w in [
-            "ETF", "联接", "混合", "债券", "指数", "基金", "价值", "成长", "回报",
-            "精选", "优势", "红利", "低波", "蓝筹", "标普", "纳指", "白酒", "新能源", "芯片", "半导体", "黄金", "纯债"
-        ]):
-            return True
-
-        # 2. 纯属性/表头行拦截
-        if any(stop in clean_s for stop in ["持有金额", "持有收益", "昨日收益", "累计收益", "日收益", "持有天数", "持仓份额"]):
-            return False
         return False
 
     def _line_has_val(s: str) -> bool:
@@ -189,13 +197,29 @@ def parse_smart_text_holdings(text: str, catalog_df: Optional[pd.DataFrame] = No
             fund_code = code_match.group(1)
             remain_line = remain_line.replace(fund_code, " ")
         else:
-            # 2. 直接调用 fuzzy_match_fund_by_name 进行模糊与别名精准匹配
-            f_match = fuzzy_match_fund_by_name(remain_line)
+            # 2. 提取纯净基金名称前缀（剥离多行聚合带入的金额、盈亏数字及表头标签），避免拉低模糊匹配相似度
+            name_probe = re.sub(
+                r'(?:持仓金额|持有金额|昨日收益|昨日盈亏|日收益|持仓收益|持有收益|累计收益|持有收益率|持仓收益率)',
+                ' ',
+                remain_line,
+            )
+            name_probe = re.sub(r'[¥￥]?\s*[+-]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?\s*(?:元|万|份|%)?', ' ', name_probe)
+            name_probe = re.sub(r'\s+', ' ', name_probe).strip()
+            # 若基金名中的数字（如 50 / 300）被上面剥离，优先取首行（原始标题行）
+            first_raw_tok = cleaned_line.split()[0] if cleaned_line.split() else ""
+            probe_for_match = first_raw_tok if (
+                len(first_raw_tok) >= 4
+                and not re.match(r'^[+-]?[0-9,.]+$', first_raw_tok)
+                and first_raw_tok not in _STOP_EXACT
+            ) else (name_probe or remain_line)
+            f_match = fuzzy_match_fund_by_name(probe_for_match)
             if f_match and f_match.get("score", 0) >= 0.45:
                 fund_code = f_match["fund_code"]
                 fund_name = f_match["fund_name"]
                 share_class = f_match.get("share_class", "A")
                 remain_line = remain_line.replace(fund_code, " ")
+                if first_raw_tok and first_raw_tok in remain_line:
+                    remain_line = remain_line.replace(first_raw_tok, " ", 1)
                 if fund_name in remain_line:
                     remain_line = remain_line.replace(fund_name, " ")
                 if f_match.get("raw_keyword"):
@@ -203,7 +227,7 @@ def parse_smart_text_holdings(text: str, catalog_df: Optional[pd.DataFrame] = No
 
             # 3. 若仍未匹配，分词搜索全量库（严格排除纯数字 w.isdigit() 且长度 >= 2）
             if not fund_code:
-                words = [w for w in re.findall(r'[\u4e00-\u9fa5A-Za-z0-9]+', remain_line) if not w.isdigit() and len(w) >= 2]
+                words = [w for w in re.findall(r'[\u4e00-\u9fa5A-Za-z0-9]+', probe_for_match) if not w.isdigit() and len(w) >= 2]
                 for w in words:
                     matches = search_funds_in_catalog(w, limit=1)
                     if matches:
@@ -288,8 +312,8 @@ def parse_smart_text_holdings(text: str, catalog_df: Optional[pd.DataFrame] = No
             explicit_pnl_pct = float(pct_match.group(1))
             remain_line = remain_line.replace(pct_match.group(0), " ")
 
-        # 优先提取带“持有金额/金额/市值/资产”的数字 (支持千分符逗号)
-        amt_match = re.search(r'(?:持有金额|金额|市值|持有资产|资产)[:：\s]*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)', remain_line)
+        # 优先提取带“持仓金额/持有金额/金额/市值/资产”的数字 (支持千分符逗号)
+        amt_match = re.search(r'(?:持仓金额|持有金额|金额|市值|持有资产|资产)[:：\s]*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)', remain_line)
         if amt_match:
             amount = float(amt_match.group(1).replace(',', ''))
             remain_line = remain_line.replace(amt_match.group(0), " ")
@@ -301,11 +325,27 @@ def parse_smart_text_holdings(text: str, catalog_df: Optional[pd.DataFrame] = No
             floating_pnl = -loss_val
             remain_line = remain_line.replace(loss_match.group(0), " ")
         else:
-            gain_match = re.search(r'(?:持有收益(?!率)|累计收益(?!率)|收益(?!率)|盈利(?!率)|浮盈|赚|盈|涨)[:：\s]*([+-]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)', remain_line)
+            gain_match = re.search(r'(?:持仓收益(?!率)|持有收益(?!率)|累计收益(?!率)|收益(?!率)|盈利(?!率)|浮盈|赚|盈|涨)[:：\s]*([+-]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)', remain_line)
             if gain_match:
                 gain_val = float(gain_match.group(1).replace(',', ''))
                 floating_pnl = gain_val
                 remain_line = remain_line.replace(gain_match.group(0), " ")
+
+        # 支付宝/蚂蚁财富/天天基金“值在前、标签在后”三联卡布局：[持仓金额, 昨日收益, 持仓收益] 后跟“持仓金额 昨日收益 持仓收益”
+        if amount <= 0 and abs(floating_pnl) < 1e-4 and any(lb in cleaned_line for lb in ("持仓金额", "持有金额", "持仓收益", "持有收益")):
+            signed_nums = re.findall(r'([+-]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)', remain_line)
+            parsed_tri = []
+            for ns in signed_nums:
+                try:
+                    parsed_tri.append(float(ns.replace(',', '')))
+                except Exception:
+                    pass
+            if len(parsed_tri) >= 3 and parsed_tri[0] > 0:
+                amount = parsed_tri[0]
+                floating_pnl = parsed_tri[2]
+            elif len(parsed_tri) == 2 and parsed_tri[0] > 0:
+                amount = parsed_tri[0]
+                floating_pnl = parsed_tri[1]
 
         # 检查份额
         shares_match = re.search(r'([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)\s*(?:份|股)', remain_line)
@@ -693,6 +733,8 @@ def parse_screenshot_ocr_holdings(image_bytes: bytes) -> List[Dict[str, Any]]:
         from rapidocr_onnxruntime import RapidOCR
         import numpy as np
         ocr = RapidOCR()
+    except ImportError as exc:
+        raise RuntimeError("当前本机 Python 环境缺少离线 OCR 组件 rapidocr-onnxruntime，请先安装或改用「粘贴文本」导入") from exc
     except Exception:
         return []
 

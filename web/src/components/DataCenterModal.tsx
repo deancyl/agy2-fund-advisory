@@ -23,6 +23,7 @@ import {
   type EnglishSourceMode,
 } from '../api/client';
 import { useWorkbench, type DataCenterTab, type MainTab } from '../context/WorkbenchContext';
+import { NumericInput } from './NumericInput';
 import {
   exportJsonNativeOrWeb,
   getNativeBiometricLock,
@@ -695,18 +696,19 @@ export function DataCenterModal() {
                             <td className="py-1.5 px-2 font-mono text-slate-700">{row.fund_code}</td>
                             <td className="py-1.5 px-2 text-slate-900 font-medium truncate max-w-[180px]">{row.fund_name}</td>
                             <td className="py-1.5 px-2 text-right">
-                              <input
-                                type="number"
-                                step="10"
+                              <NumericInput
+                                min={0}
+                                fallback={0}
                                 value={row.market_value}
-                                onChange={(e) =>
+                                onChange={(val) =>
                                   setPreviewRows((prev) =>
                                     prev.map((x) =>
-                                      x.uid === row.uid ? { ...x, market_value: Math.max(0, Number(e.target.value) || 0) } : x
+                                      x.uid === row.uid ? { ...x, market_value: Math.max(0, val) } : x
                                     )
                                   )
                                 }
-                                className="w-24 h-6 px-1.5 rounded border border-slate-300 text-right font-semibold"
+                                aria-label={`编辑 ${row.fund_code} 金额`}
+                                className="w-24 h-6 px-1.5 rounded border border-slate-300 text-right font-semibold tabular-nums"
                               />
                             </td>
                             <td className="py-1.5 px-2 text-right">

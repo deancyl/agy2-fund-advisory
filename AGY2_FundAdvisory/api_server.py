@@ -369,7 +369,7 @@ except Exception:
     pass
 
 
-app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.8.1", lifespan=_lifespan)
+app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.8.2", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_ALLOWED_CORS_ORIGINS,
@@ -477,11 +477,60 @@ def _get_active_context(ledger_id: Optional[str] = None):
     return mlm, lid, pm, snap
 
 
-def _target_weights_for_ledger(lid: str, snap: Dict[str, Any]) -> Dict[str, float]:
+def _target_weights_for_ledger(
+    lid: str,
+    snap: Dict[str, Any],
+    pm: Optional[Any] = None,
+    tier: str = "C3",
+) -> Dict[str, float]:
     rx = StrategyBridge.get_combat_29_vs_reconstructed_6_preset() if lid == "combat_29_funds" else {}
     if rx and rx.get("reconstructed_6_weights"):
         return dict(rx["reconstructed_6_weights"])
-    return dict(StrategyBridge.compute_dynamic_tier_weights("C3", snap).get("weights", {}))
+
+    # 个人自定义账本的「稳健低换手」模式：以用户现有核心持仓 (>=¥200) 为主锚，
+    # 仅按单基集中度上限(28%)与档位权益上限做平滑裁剪，严禁无理由要求用户卖光全部老基金！
+    holdings = getattr(pm, "holdings", None) if pm is not None else None
+    avail_cash = float(getattr(pm, "available_cash", 0.0) or 0.0) if pm is not None else 0.0
+    if isinstance(holdings, dict) and holdings:
+        core_rows = []
+        tot_eq = avail_cash
+        for code, h in holdings.items():
+            mv = float(getattr(h, "market_value", 0.0) or 0.0)
+            if mv <= 0.01:
+                continue
+            tot_eq += mv
+            h_days = int(getattr(h, "holding_days", 30) or 30)
+            if mv < 200.0 and h_days >= 7:
+                continue
+            fname = str(getattr(h, "fund_name", code) or code)
+            is_bond = any(k in fname for k in ("债", "纯债", "短债", "利率", "信用", "裕祥", "裕丰", "同业存单")) and "可转债" not in fname
+            is_gold = any(k in fname for k in ("黄金", "贵金属"))
+            core_rows.append((str(code).strip().zfill(6), mv, is_bond, is_gold))
+        if core_rows and tot_eq > 100.0:
+            eq_cap = {"C1": 0.25, "C2": 0.45, "C3": 0.65, "C4": 0.80, "C5": 0.95}.get(str(tier).upper(), 0.65)
+            single_cap = 0.28 if len(core_rows) >= 3 else (0.45 if len(core_rows) == 2 else 1.0)
+            tw: Dict[str, float] = {}
+            for c, mv, is_bond, _ in core_rows:
+                w = mv / tot_eq
+                if (not is_bond) and w > single_cap + 0.03:
+                    w = single_cap
+                tw[c] = w
+            eq_sum = sum(tw[c] for c, _, is_bond, is_gold in core_rows if not is_bond and not is_gold)
+            if eq_sum > eq_cap + 0.05:
+                scale = eq_cap / eq_sum
+                for c, _, is_bond, is_gold in core_rows:
+                    if not is_bond and not is_gold:
+                        tw[c] = tw[c] * scale
+            rem = max(0.0, 1.0 - sum(tw.values()))
+            if rem > 0.02:
+                bond_held = [c for c, _, is_bond, _ in core_rows if is_bond]
+                anchor = bond_held[0] if bond_held else "002351"
+                tw[anchor] = tw.get(anchor, 0.0) + rem
+            s_tw = sum(tw.values())
+            if s_tw > 0:
+                return {k: round(v / s_tw, 4) for k, v in tw.items() if v > 0.001}
+
+    return dict(StrategyBridge.compute_dynamic_tier_weights(tier or "C3", snap).get("weights", {}))
 
 
 def _redemption_fee_status(holding_days: int, share_class: str) -> Dict[str, Any]:
@@ -644,7 +693,7 @@ class RebalanceExecuteRequest(BaseModel):
 @app.get("/api/health", deprecated=True)
 def api_health() -> Dict[str, Any]:
     health = data_resilience_guard.DataSourceHealthRegistry.get_health_summary()
-    return {"status": "ok", "version": "2.8.1", "data_sources": health}
+    return {"status": "ok", "version": "2.8.2", "data_sources": health}
 
 
 @app.get("/api/v1/health")
@@ -652,7 +701,7 @@ async def api_v1_health() -> Dict[str, Any]:
     """轻量级本地探针（供 Tauri 2 桌面客户端 Sidecar 启动检测，< 2ms 响应）。"""
     return {
         "status": "ok",
-        "version": "2.8.1",
+        "version": "2.8.2",
         "pid": os.getpid(),
         "data_dir": str(runtime_paths.get_data_dir()),
         "web_dist_ready": bool((_WEB_DIST_DIR / "index.html").exists()),
@@ -1114,8 +1163,8 @@ def api_v1_rebalance(
             c_suffix = f" · 排除{len(ex_list)}/锁定{len(in_list)}"
         target_summary = f"已对齐量化实验室方案：{_QUANT_MODELS_META[clean_model]['name']} · {clean_tier} · {u_lbl} · {n_funds}只{c_suffix}"
     else:
-        tw = _target_weights_for_ledger(lid, snap)
-        target_summary = "稳健低换手模式：优先平滑优化存量持仓、保护现有核心底仓"
+        tw = _target_weights_for_ledger(lid, snap, pm=pm, tier=clean_tier)
+        target_summary = f"稳健低换手模式（{clean_tier}）：优先保护现有核心持仓，仅对单基超配或股债失衡做最小化微调"
 
     res = StrategyBridge.generate_ai_rebalance_orders(
         pm.holdings,

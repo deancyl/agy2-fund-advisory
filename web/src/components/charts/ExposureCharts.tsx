@@ -18,12 +18,14 @@ export function ExposureCharts({ exposure, loading }: ExposureChartsProps) {
 
     keys.sort((a, b) => Math.max(cur[a] || 0, tgt[a] || 0) - Math.max(cur[b] || 0, tgt[b] || 0));
 
+    const toPct = (v: number) => Number((v > 1.5 ? v : v * 100).toFixed(1));
     return {
       tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, valueFormatter: (v: unknown) => `${Number(v).toFixed(1)}%` },
       legend: { top: 0, right: 0, textStyle: { fontSize: 11, color: '#475569' } },
-      grid: { top: 36, left: 108, right: 20, bottom: 26 },
+      grid: { top: 36, left: 78, right: 20, bottom: 26 },
       xAxis: {
         type: 'value',
+        max: (v: { max: number }) => Math.min(100, Math.max(40, Math.ceil(v.max / 20) * 20)),
         axisLabel: { color: '#64748B', fontSize: 11, formatter: '{value}%' },
         splitLine: { lineStyle: { color: '#F1F5F9' } },
       },
@@ -38,14 +40,14 @@ export function ExposureCharts({ exposure, loading }: ExposureChartsProps) {
           type: 'bar',
           barMaxWidth: 12,
           itemStyle: { color: '#0EA5E9', borderRadius: [0, 4, 4, 0] },
-          data: keys.map((k) => Number(((cur[k] || 0) * 100).toFixed(1))),
+          data: keys.map((k) => toPct(cur[k] || 0)),
         },
         {
           name: 'AI 今日目标占比',
           type: 'bar',
           barMaxWidth: 12,
           itemStyle: { color: '#10B981', borderRadius: [0, 4, 4, 0] },
-          data: keys.map((k) => Number(((tgt[k] || 0) * 100).toFixed(1))),
+          data: keys.map((k) => toPct(tgt[k] || 0)),
         },
       ],
     };
@@ -111,7 +113,14 @@ export function ExposureCharts({ exposure, loading }: ExposureChartsProps) {
           <h3 className="text-xs font-bold text-slate-900">申万行业穿透暴露（底层股票汇总）</h3>
           <span className="text-[11px] text-slate-400">单行业红线 25%</span>
         </div>
-        <EChartBox option={industryOption} height={290} />
+        {Object.keys(industryOption).length === 0 ? (
+          <div className="h-[240px] flex flex-col items-center justify-center text-center px-4 rounded-md bg-slate-50/70 border border-dashed border-slate-200 text-xs text-slate-500 space-y-1">
+            <div className="font-semibold text-slate-700">当前持仓暂无季报申万行业明细缓存</div>
+            <div className="text-[11px] text-slate-400">可查看下方「底层重仓股交叉重叠穿透」，或联网刷新基金详情查看前十大重仓股</div>
+          </div>
+        ) : (
+          <EChartBox option={industryOption} height={290} />
+        )}
       </div>
     </div>
   );

@@ -597,4 +597,64 @@ mod tests {
         let auto_prep = engine.dispatch("POST", "/api/v1/briefings/auto_prepare", Some("{}")).unwrap();
         assert!(auto_prep["prepared"].is_boolean());
     }
+
+    #[test]
+    fn test_v282_multiline_parser_smooth_rebalance_dca_and_exposure() {
+        let bytes = build_synthetic_compact_bundle();
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = Agy2Engine::from_tar_gz_bytes(&bytes, tmp.path().to_path_buf())
+            .unwrap()
+            .with_network(false);
+
+        // 1. Multi-line Alipay card paste with blank lines, commas, embedded "50" & trailing labels
+        let pasted = "华夏科创50ETF联接C\n\n16,564.13\n\n-556.12\n\n-2,041.48\n\n持仓金额\n\n昨日收益\n\n持仓收益\n\n易方达沪深300ETF联接A\n\n6,879.21\n\n-149.58\n\n-626.59\n\n持仓金额\n\n昨日收益\n\n持仓收益";
+        let res = engine
+            .dispatch("POST", "/api/v1/import/text", Some(&serde_json::json!({"text": pasted, "mode": "preview"}).to_string()))
+            .unwrap();
+        let items = res["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2, "Expected 2 parsed items, got {items:?}");
+        assert!((items[0]["market_value"].as_f64().unwrap() - 16564.13).abs() < 0.02);
+        assert!((items[0]["floating_pnl"].as_f64().unwrap() - (-2041.48)).abs() < 0.02);
+        assert!((items[1]["market_value"].as_f64().unwrap() - 6879.21).abs() < 0.02);
+        assert!((items[1]["floating_pnl"].as_f64().unwrap() - (-626.59)).abs() < 0.02);
+
+        // 2. Commit 3 equity-heavy holdings -> verify ledger_smooth preserves core funds, doesn't dump everything
+        engine
+            .dispatch(
+                "POST",
+                "/api/v1/import/commit",
+                Some(r#"{"mode":"overwrite","items":[
+                    {"fund_code":"011612","fund_name":"华夏科创50ETF联接C","shares":16564.13,"cost_price":1.12,"current_nav":1.0},
+                    {"fund_code":"110020","fund_name":"易方达沪深300ETF联接A","shares":6879.21,"cost_price":1.09,"current_nav":1.0},
+                    {"fund_code":"005561","fund_name":"创金合信红利低波A","shares":6000.0,"cost_price":1.05,"current_nav":1.0}
+                ]}"#),
+            )
+            .unwrap();
+
+        let reb = engine.dispatch("GET", "/api/v1/rebalance?tier=C3&target_source=ledger_smooth", None).unwrap();
+        let core_trades = reb["core_trades"]["items"].as_array().unwrap();
+        let buys: Vec<_> = core_trades.iter().filter(|x| x["diff_amount"].as_f64().unwrap_or(0.0) > 0.0).collect();
+        let sells: Vec<_> = core_trades.iter().filter(|x| x["diff_amount"].as_f64().unwrap_or(0.0) < 0.0).collect();
+        // Smooth mode introduces at most 1-2 defensive anchors funded by trims, NEVER 6 random new funds
+        assert!(buys.len() <= 2, "ledger_smooth must not dump into 6 unrelated funds: {buys:?}");
+        assert!(!sells.is_empty(), "100% equity C3 portfolio should trim concentration/equity excess");
+        let sell_sum: f64 = sells.iter().map(|x| x["amount"].as_f64().unwrap_or(0.0)).sum();
+        let buy_sum: f64 = buys.iter().map(|x| x["amount"].as_f64().unwrap_or(0.0)).sum();
+        assert!((sell_sum - buy_sum).abs() < 5.0, "Buy ({buy_sum}) must be funded by Sell ({sell_sum})");
+
+        // 3. Verify DCA plan returns positive monthly_amount (never ¥0.00)
+        let dca = engine
+            .dispatch("POST", "/api/v1/cashflow/plan", Some(r#"{"monthly_new_cash":3000}"#))
+            .unwrap();
+        let allocs = dca["dca_plan"]["allocations"].as_array().unwrap();
+        assert!(!allocs.is_empty());
+        assert!(allocs.iter().all(|a| a["monthly_amount"].as_f64().unwrap_or(0.0) > 0.0));
+
+        // 4. Verify Exposure returns 0..=1.0 fraction (never 9999.0%)
+        let exp = engine.dispatch("GET", "/api/v1/diagnose/exposure", None).unwrap();
+        for (_k, v) in exp["asset_classes"].as_object().unwrap() {
+            let f = v.as_f64().unwrap();
+            assert!((0.0..=1.01).contains(&f), "asset_classes must be 0..1 fraction, got {f}");
+        }
+    }
 }

@@ -1,5 +1,7 @@
 export interface Agy2AndroidNativeBridge {
   isAvailable?: () => boolean;
+  hasOfflineOcr?: () => boolean;
+  recognizeImageBase64?: (base64Data: string, reqId: string) => boolean;
   getPrivacyShield?: () => boolean;
   setPrivacyShield?: (enabled: boolean) => boolean;
   getBiometricLock?: () => boolean;
@@ -233,4 +235,57 @@ export function triggerNativeHaptic(kind: 'tap' | 'confirm' = 'tap'): void {
   } catch {
     // ignore on non-Android hosts
   }
+}
+
+export function isAndroidOfflineOcrAvailable(): boolean {
+  const b = getBridge();
+  return Boolean(b?.recognizeImageBase64 && (b.hasOfflineOcr ? b.hasOfflineOcr() : true));
+}
+
+export function recognizeImageNativeOcr(base64DataUrl: string, timeoutMs = 30000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const b = getBridge();
+    if (!b?.recognizeImageBase64) {
+      reject(new Error('当前客户端版本未检测到离线 OCR 原生桥，请更新至最新安装包或改用「粘贴文本」导入'));
+      return;
+    }
+    const reqId = `ocr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const w = window as unknown as {
+      __AGY2_OCR_PENDING__?: Map<string, { resolve: (s: string) => void; reject: (e: Error) => void; timer: number }>;
+      __AGY2_OCR_RESULT__?: (id: string, ok: boolean, payload: string) => void;
+    };
+    if (!w.__AGY2_OCR_PENDING__) {
+      w.__AGY2_OCR_PENDING__ = new Map();
+    }
+    if (!w.__AGY2_OCR_RESULT__) {
+      w.__AGY2_OCR_RESULT__ = (id: string, ok: boolean, payload: string) => {
+        const entry = w.__AGY2_OCR_PENDING__?.get(id);
+        if (!entry) return;
+        window.clearTimeout(entry.timer);
+        w.__AGY2_OCR_PENDING__?.delete(id);
+        if (ok) {
+          entry.resolve(payload || '');
+        } else {
+          entry.reject(new Error(payload || '离线 OCR 识别失败'));
+        }
+      };
+    }
+    const timer = window.setTimeout(() => {
+      w.__AGY2_OCR_PENDING__?.delete(reqId);
+      reject(new Error('离线 OCR 识别超时，请裁剪单屏截图或改用「粘贴文本」导入'));
+    }, timeoutMs);
+    w.__AGY2_OCR_PENDING__.set(reqId, { resolve, reject, timer });
+    try {
+      const started = b.recognizeImageBase64(base64DataUrl, reqId);
+      if (!started) {
+        window.clearTimeout(timer);
+        w.__AGY2_OCR_PENDING__.delete(reqId);
+        reject(new Error('未能启动离线 OCR 引擎'));
+      }
+    } catch (e) {
+      window.clearTimeout(timer);
+      w.__AGY2_OCR_PENDING__.delete(reqId);
+      reject(e instanceof Error ? e : new Error('调用离线 OCR 失败'));
+    }
+  });
 }

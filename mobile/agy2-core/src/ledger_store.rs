@@ -795,8 +795,265 @@ pub fn seed_opening_cashflow(
 pub fn parse_smart_text_holdings(lh: &CompactLakehouse, text: &str, allow_network: bool) -> Vec<Value> {
     let code_re = Regex::new(r"\b(\d{6})\b").unwrap();
     let wan_re = Regex::new(r"(\d+(?:\.\d+)?)\s*万").unwrap();
-    let pnl_re = Regex::new(r"(盈利|盈|赚|亏损|亏|浮亏|浮盈)\s*([+-]?\d+(?:,\d{3})*(?:\.\d+)?)").unwrap();
-    let num_re = Regex::new(r"(\d+(?:,\d{3})*(?:\.\d+)?)").unwrap();
+    let pnl_re = Regex::new(r"(盈利|盈|赚|亏损|亏|浮亏|浮盈|持仓收益|持有收益|累计收益)[:：\s]*([+-]?\d+(?:,\d{3})*(?:\.\d+)?)").unwrap();
+    let yday_re = Regex::new(r"(?:昨日收益|昨日盈亏|日收益)[:：\s]*[+-]?\d+(?:,\d{3})*(?:\.\d+)?").unwrap();
+    let signed_num_re = Regex::new(r"([+-]?\d+(?:,\d{3})*(?:\.\d+)?)").unwrap();
+    let pure_num_line_re = Regex::new(r"^[¥￥]?\s*[+-]?\d+(?:,\d{3})*(?:\.\d+)?\s*(?:元|万|份|%)?$").unwrap();
+
+    const STOP_LABELS: &[&str] = &[
+        "持仓金额", "持有金额", "昨日收益", "昨日盈亏", "日收益",
+        "持仓收益", "持有收益", "累计收益", "持有收益率", "持仓收益率",
+        "收益率", "日涨跌幅", "最新净值", "持仓份额", "持有份额",
+        "持有天数", "金额", "收益", "资产", "全部", "排序", "基金名称",
+        "总金额", "总资产", "我的持有", "持有基金", "最新估值",
+    ];
+
+    const FUND_HINTS: &[&str] = &[
+        "ETF", "联接", "混合", "债券", "指数", "发起式", "基金", "价值",
+        "成长", "回报", "精选", "优势", "优选", "红利", "低波", "蓝筹",
+        "标普", "纳指", "纳斯达克", "白酒", "新能源", "芯片", "半导体",
+        "黄金", "纯债", "短债", "增强", "稳健", "量化", "科创", "沪深",
+        "中证", "创业板", "恒生", "港股通", "QDII", "LOF", "FOF", "货币",
+    ];
+
+    const INDEX_DIGITS_TO_STRIP: &[&str] = &[
+        "中证2000", "中证1000", "中证800", "中证500", "沪深300", "中证A500", "A500", "A50",
+        "科创100", "科创50", "科创板50", "创业板50", "标普500", "富时100", "富时A50",
+        "日经225", "纳斯达克100", "纳指100", "红利低波100", "中小企业100",
+        "30天持有", "60天持有", "90天持有", "180天持有", "360天持有", "365天持有",
+        "1年持有", "2年持有", "3年持有", "6个月持有", "3个月持有", "12个月持有",
+    ];
+
+    let is_stop_label = |s: &str| -> bool {
+        let compact: String = s.chars().filter(|c| !c.is_whitespace() && *c != ':' && *c != '：').collect();
+        STOP_LABELS.iter().any(|&lb| compact == lb)
+    };
+
+    let is_pure_num_line = |s: &str| -> bool {
+        let t = s.trim();
+        !t.is_empty() && pure_num_line_re.is_match(t) && !code_re.is_match(t)
+    };
+
+    let looks_like_fund_title = |s: &str| -> bool {
+        let t = s.trim();
+        if t.is_empty() || is_stop_label(t) || is_pure_num_line(t) {
+            return false;
+        }
+        if code_re.is_match(t) {
+            return true;
+        }
+        let cjk_cnt = t.chars().filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c)).count();
+        if cjk_cnt < 2 {
+            return false;
+        }
+        if FUND_HINTS.iter().any(|h| t.contains(h)) {
+            return true;
+        }
+        // Ends with share class A/C/E/I after Chinese text
+        let upper = t.to_ascii_uppercase();
+        if cjk_cnt >= 3 && (upper.ends_with('A') || upper.ends_with('C') || upper.ends_with('E')) {
+            return true;
+        }
+        false
+    };
+
+    let extract_share_class = |s: &str| -> Option<char> {
+        let u = s.to_ascii_uppercase();
+        if u.ends_with('C') || u.contains("C类") || u.contains("联接C") || u.contains("混合C") || u.contains("发起式C") || u.contains("债券C") || u.contains("指数C") {
+            Some('C')
+        } else if u.ends_with('A') || u.contains("A类") || u.contains("联接A") || u.contains("混合A") || u.contains("发起式A") || u.contains("债券A") || u.contains("指数A") {
+            Some('A')
+        } else if u.ends_with('E') || u.contains("E类") {
+            Some('E')
+        } else {
+            None
+        }
+    };
+
+    let norm_match_name = |s: &str| -> String {
+        s.replace(['(', ')', '（', '）', ' ', '　', '·', '-', '_'], "")
+            .replace("发起式", "")
+            .replace("上证科创板50成份", "科创50")
+            .replace("上证科创板50", "科创50")
+            .to_ascii_uppercase()
+    };
+
+    let resolve_fund_by_title = |title_raw: &str| -> Option<(String, String)> {
+        // Strip trailing inline amount/PnL numbers only, keeping embedded index numbers like 50 / 300 / 500
+        let mut clean = title_raw.trim().to_string();
+        if let Some(idx) = clean.find(['¥', '￥']) {
+            clean.truncate(idx);
+        }
+        // If there is whitespace followed by a number/amount token, take the name prefix before whitespace
+        let tokens: Vec<&str> = clean.split_whitespace().collect();
+        let mut name_tokens: Vec<&str> = Vec::new();
+        for tok in tokens {
+            let is_amt_tok = signed_num_re.is_match(tok)
+                && tok.chars().filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c)).count() == 0
+                && !tok.to_ascii_uppercase().contains("ETF");
+            if is_amt_tok && !name_tokens.is_empty() {
+                break;
+            }
+            if is_stop_label(tok) {
+                break;
+            }
+            name_tokens.push(tok);
+        }
+        let query = name_tokens.join("").trim().to_string();
+        if query.chars().count() < 2 || is_stop_label(&query) {
+            return None;
+        }
+        let wanted_cls = extract_share_class(&query);
+        let q_norm = norm_match_name(&query);
+
+        // 0. Fast built-in exact aliases for classic A/C sibling funds (guarantees exact C-class code even offline)
+        let builtin_ac: &[(&str, &str, &str)] = &[
+            ("华夏科创50ETF联接C", "011613", "华夏上证科创板50成份ETF发起式联接C"),
+            ("华夏科创50ETF联接A", "011612", "华夏上证科创板50成份ETF发起式联接A"),
+            ("易方达沪深300ETF联接C", "007339", "易方达沪深300ETF联接C"),
+            ("易方达沪深300ETF联接A", "110020", "易方达沪深300ETF联接A"),
+            ("创金合信中证红利低波指数C", "005562", "创金合信中证红利低波指数C"),
+            ("创金合信中证红利低波指数A", "005561", "创金合信中证红利低波指数A"),
+            ("华安黄金易ETF联接C", "000217", "华安黄金易(ETF联接)C"),
+            ("华安黄金易ETF联接A", "000216", "华安黄金易(ETF联接)A"),
+        ];
+        for (alias_k, c, n) in builtin_ac {
+            if norm_match_name(alias_k) == q_norm {
+                return Some(((*c).to_string(), (*n).to_string()));
+            }
+        }
+
+        // 1. Score lakehouse candidates (exact normalized match & share-class match prioritized)
+        let mut best_lh: Option<(i32, String, String)> = None;
+        for f in &lh.meta.funds {
+            let f_norm = norm_match_name(&f.name);
+            let mut score = 0_i32;
+            if f_norm == q_norm {
+                score += 100;
+            } else if f_norm.contains(&q_norm) || q_norm.contains(&f_norm) {
+                score += 70;
+            } else {
+                // Bigram overlap for abbreviated names like "华夏科创50ETF联接C" vs "华夏上证科创板50成份ETF发起式联接C"
+                let q_chars: Vec<char> = q_norm.chars().collect();
+                let hits = q_chars
+                    .windows(2)
+                    .filter(|w| {
+                        let bg: String = w.iter().collect();
+                        f_norm.contains(&bg)
+                    })
+                    .count();
+                if q_chars.len() >= 4 && hits * 100 / (q_chars.len() - 1) >= 65 {
+                    score += 45 + (hits as i32);
+                }
+            }
+            if score > 0 {
+                if let Some(wc) = wanted_cls {
+                    let fc = extract_share_class(&f.name);
+                    if fc == Some(wc) {
+                        score += 30;
+                    } else if fc.is_some() {
+                        score -= 40;
+                    }
+                }
+                if best_lh.as_ref().map(|b| score > b.0).unwrap_or(true) && score >= 60 {
+                    best_lh = Some((score, f.code.clone(), f.name.clone()));
+                }
+            }
+        }
+        if let Some((sc, c, n)) = best_lh {
+            if sc >= 95 {
+                return Some((c, n));
+            }
+            // If only a weak/partial lakehouse hit and network is allowed, prefer exact EastMoney lookup
+            if !allow_network {
+                return Some((c, n));
+            }
+        }
+
+        // 2. Network search across all 28,000+ China OTC funds via EastMoney (rank top 8 by exact name + share class)
+        if allow_network {
+            let mut search_keys = vec![query.clone()];
+            if query.contains("ETF联接") {
+                search_keys.push(query.replace("ETF联接", "ETF发起式联接"));
+                search_keys.push(query.replace("ETF联接", ""));
+            }
+            let mut best_net: Option<(i32, String, String)> = None;
+            for sk in search_keys {
+                let hits = live_net::search_eastmoney_funds(&sk, 8);
+                for h in hits {
+                    let c = h["code"].as_str().unwrap_or("").to_string();
+                    let n = h["name"].as_str().unwrap_or("").to_string();
+                    if c.len() != 6 || n.is_empty() {
+                        continue;
+                    }
+                    let n_norm = norm_match_name(&n);
+                    let mut sc = 0_i32;
+                    if n_norm == q_norm {
+                        sc += 120;
+                    } else if n_norm.contains(&q_norm) || q_norm.contains(&n_norm) {
+                        sc += 85;
+                    } else {
+                        let q_chars: Vec<char> = q_norm.chars().collect();
+                        let overlap = q_chars
+                            .windows(2)
+                            .filter(|w| {
+                                let bg: String = w.iter().collect();
+                                n_norm.contains(&bg)
+                            })
+                            .count();
+                        if q_chars.len() >= 2 {
+                            sc += (overlap * 70 / (q_chars.len() - 1).max(1)) as i32;
+                        }
+                    }
+                    if let Some(wc) = wanted_cls {
+                        let nc = extract_share_class(&n);
+                        if nc == Some(wc) {
+                            sc += 35;
+                        } else if nc.is_some() {
+                            sc -= 45;
+                        }
+                    }
+                    if best_net.as_ref().map(|b| sc > b.0).unwrap_or(true) {
+                        best_net = Some((sc, c, n));
+                    }
+                }
+                if best_net.as_ref().map(|b| b.0 >= 100).unwrap_or(false) {
+                    break;
+                }
+            }
+            if let Some((sc, c, n)) = best_net {
+                if sc >= 45 {
+                    return Some((c, n));
+                }
+            }
+        }
+        None
+    };
+
+    // Group multi-line blocks (handles Alipay/Ant Fortune/Tiantian card pastes with blank lines & trailing labels)
+    let raw_lines: Vec<String> = if text.contains('\n') {
+        text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+    } else if text.contains('；') || text.contains(';') {
+        text.split(['；', ';']).map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+    } else {
+        vec![text.trim().to_string()]
+    };
+
+    struct RawBlock {
+        title_line: String,
+        extra_lines: Vec<String>,
+    }
+    let mut blocks: Vec<RawBlock> = Vec::new();
+    for line in raw_lines {
+        if looks_like_fund_title(&line) {
+            blocks.push(RawBlock {
+                title_line: line,
+                extra_lines: Vec::new(),
+            });
+        } else if let Some(cur) = blocks.last_mut() {
+            cur.extra_lines.push(line);
+        }
+    }
 
     struct Draft {
         code: String,
@@ -809,87 +1066,116 @@ pub fn parse_smart_text_holdings(lh: &CompactLakehouse, text: &str, allow_networ
     let mut drafts: Vec<Draft> = Vec::new();
     let mut seen_codes = std::collections::HashSet::new();
 
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        // 1. Identify fund code (explicit 6-digit code OR Chinese name match in lakehouse / EastMoney)
-        let (code, name_hint, rest_for_nums) = if let Some(cap) = code_re.captures(trimmed) {
+    for blk in blocks {
+        let title_trimmed = blk.title_line.trim();
+        let (code, name_hint, inline_rest) = if let Some(cap) = code_re.captures(title_trimmed) {
             let c = cap[1].to_string();
             let n = lh
                 .code_to_idx
                 .get(&c)
                 .map(|&i| lh.meta.funds[i].name.clone())
                 .unwrap_or_else(|| format!("基金 {c}"));
-            (c.clone(), n, trimmed.replace(&c, " "))
+            (c.clone(), n, title_trimmed.replace(&c, " "))
+        } else if let Some((c, n)) = resolve_fund_by_title(title_trimmed) {
+            // Strip matched fund name & embedded index digits from title so e.g. "50" in "科创50" is never treated as ¥50
+            let mut rem = title_trimmed.replace(&n, " ");
+            for idx_kw in INDEX_DIGITS_TO_STRIP {
+                rem = rem.replace(idx_kw, " ");
+            }
+            // If the entire title line had no separate amount token, leave inline_rest empty
+            let has_inline_amt = title_trimmed.split_whitespace().skip(1).any(|tok| {
+                signed_num_re.is_match(tok) && tok.chars().filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c)).count() == 0
+            });
+            (c, n, if has_inline_amt { rem } else { String::new() })
         } else {
-            // Extract Chinese/English fund name prefix before first number
-            let name_part: String = trimmed
-                .chars()
-                .take_while(|ch| !ch.is_ascii_digit() && *ch != '¥' && *ch != '￥')
-                .collect::<String>()
-                .trim()
-                .to_string();
-            if name_part.chars().count() < 2 {
-                continue;
-            }
-            if let Some(f) = lh.meta.funds.iter().find(|f| f.name.contains(&name_part)) {
-                (f.code.clone(), f.name.clone(), trimmed.replacen(&name_part, " ", 1))
-            } else if allow_network {
-                let hits = live_net::search_eastmoney_funds(&name_part, 1);
-                if let Some(first) = hits.first() {
-                    let c = first["code"].as_str().unwrap_or("").to_string();
-                    let n = first["name"].as_str().unwrap_or(&name_part).to_string();
-                    if c.len() == 6 {
-                        (c, n, trimmed.replacen(&name_part, " ", 1))
-                    } else {
-                        continue;
-                    }
-                } else {
-                    continue;
-                }
-            } else {
-                continue;
-            }
+            continue;
         };
 
         if !seen_codes.insert(code.clone()) {
             continue;
         }
 
-        let mut pnl: Option<f64> = None;
-        let mut clean_rest = rest_for_nums.clone();
-        if let Some(pc) = pnl_re.captures(&rest_for_nums) {
-            let tag = &pc[1];
-            if let Ok(v) = pc[2].replace(',', "").parse::<f64>() {
-                let signed = if tag.contains('亏') { -v.abs() } else { v.abs() };
-                pnl = Some(signed);
+        // Collect pure numeric lines in this block (classic Alipay / Tiantian 3-value card: [持仓金额, 昨日收益, 持仓收益])
+        let mut block_num_vals: Vec<f64> = Vec::new();
+        let mut has_three_col_labels = false;
+        let mut extra_joined = String::new();
+        for ex in &blk.extra_lines {
+            if ex.contains("持仓金额") || ex.contains("持有金额") || ex.contains("持仓收益") || ex.contains("持有收益") {
+                has_three_col_labels = true;
             }
-            clean_rest = pnl_re.replace(&rest_for_nums, " ").to_string();
+            if is_pure_num_line(ex) && !ex.trim().ends_with('%') {
+                if let Some(m) = signed_num_re.captures(ex) {
+                    if let Ok(mut v) = m[1].replace(',', "").parse::<f64>() {
+                        if ex.contains('万') {
+                            v *= 10000.0;
+                        }
+                        block_num_vals.push(v);
+                    }
+                }
+            } else if !is_stop_label(ex) {
+                extra_joined.push(' ');
+                extra_joined.push_str(ex);
+            }
         }
 
-        let mv = if let Some(wc) = wan_re.captures(&clean_rest) {
-            wc[1].parse::<f64>().unwrap_or(1.0) * 10000.0
-        } else {
-            num_re
-                .captures_iter(&clean_rest)
-                .filter_map(|m| m[1].replace(',', "").parse::<f64>().ok())
-                .find(|&v| v > 0.0)
-                .unwrap_or(1000.0)
-        };
+        let mut mv: Option<f64> = None;
+        let mut pnl: Option<f64> = None;
+        let mut explicit_cost: Option<f64> = None;
 
-        let nums: Vec<f64> = num_re
-            .captures_iter(&clean_rest)
-            .filter_map(|m| m[1].replace(',', "").parse::<f64>().ok())
-            .filter(|v| *v > 0.0)
-            .collect();
-        let explicit_cost = nums.get(1).copied().filter(|&v| v > 0.1 && v < 20.0);
+        // Priority 1: Multi-line Alipay / Ant Fortune / Tiantian 3-value layout (e.g. 16,564.13 / -556.12 / -2,041.48)
+        if !block_num_vals.is_empty() {
+            if let Some(&first_pos) = block_num_vals.iter().find(|&&v| v > 0.0) {
+                mv = Some(first_pos);
+            }
+            if block_num_vals.len() >= 3 && has_three_col_labels {
+                // [0] 持仓金额, [1] 昨日收益, [2] 持仓收益
+                pnl = Some(block_num_vals[2]);
+            } else if block_num_vals.len() == 2 && has_three_col_labels {
+                // [0] 持仓金额, [1] 持仓收益
+                pnl = Some(block_num_vals[1]);
+            } else if block_num_vals.len() >= 3 {
+                // Default 3-line layout without labels: [0] 持仓金额, [1] 昨日收益, [2] 持仓收益
+                pnl = Some(block_num_vals[2]);
+            }
+        }
 
+        // Priority 2: Inline single-line or labeled text (e.g. "005561 8000 亏500" or "050025 1.5万")
+        let combined_inline = format!("{inline_rest} {extra_joined}");
+        let mut clean_rest = yday_re.replace_all(&combined_inline, " ").to_string();
+        for idx_kw in INDEX_DIGITS_TO_STRIP {
+            clean_rest = clean_rest.replace(idx_kw, " ");
+        }
+        if pnl.is_none() {
+            if let Some(pc) = pnl_re.captures(&clean_rest) {
+                let tag = &pc[1];
+                if let Ok(v) = pc[2].replace(',', "").parse::<f64>() {
+                    let signed = if tag.contains('亏') { -v.abs() } else { v };
+                    pnl = Some(signed);
+                }
+                clean_rest = pnl_re.replace(&clean_rest, " ").to_string();
+            }
+        }
+        if mv.is_none() {
+            if let Some(wc) = wan_re.captures(&clean_rest) {
+                mv = wc[1].parse::<f64>().ok().map(|v| v * 10000.0);
+            } else {
+                let nums: Vec<f64> = signed_num_re
+                    .captures_iter(&clean_rest)
+                    .filter_map(|m| m[1].replace(',', "").parse::<f64>().ok())
+                    .filter(|&v| v > 0.0)
+                    .collect();
+                if let Some(&first_v) = nums.first() {
+                    mv = Some(first_v);
+                }
+                explicit_cost = nums.get(1).copied().filter(|&v| v > 0.1 && v < 20.0);
+            }
+        }
+
+        let final_mv = mv.unwrap_or(1000.0);
         drafts.push(Draft {
             code,
             name: name_hint,
-            mv,
+            mv: final_mv,
             pnl,
             explicit_cost,
         });
@@ -926,7 +1212,8 @@ pub fn parse_smart_text_holdings(lh: &CompactLakehouse, text: &str, allow_networ
                 "market_value": round2(d.mv),
                 "shares": shares,
                 "cost_price": cost_price,
-                "current_nav": round4(latest_nav)
+                "current_nav": round4(latest_nav),
+                "floating_pnl": d.pnl.map(round2).unwrap_or(0.0)
             })
         })
         .collect()
@@ -1020,20 +1307,35 @@ pub fn build_rebalance_plan(
     let mut quota_splits = Vec::new();
     let mut recovered_cash = 0.0_f64;
 
+    let tier_str = blueprint["risk_level"].as_str().unwrap_or("C3");
+    let model_str = blueprint["model"].as_str().unwrap_or("all_weather");
+    let is_full_market = target_source == "full_market_solved";
+
+    let mut bp_items: Vec<(String, String, f64, f64, String)> = Vec::new();
     let mut target_map: HashMap<String, (String, f64, f64)> = HashMap::new();
-    let mut after_weights: Vec<(String, f64)> = Vec::new();
     if let Some(arr) = blueprint["items"].as_array() {
         for it in arr {
             let c = it["fund_code"].as_str().unwrap_or("").to_string();
             let n = it["fund_name"].as_str().unwrap_or(&c).to_string();
             let wp = it["weight_pct"].as_f64().unwrap_or(0.0);
             let lim = it["daily_limit"].as_f64().unwrap_or(1e10);
-            after_weights.push((c.clone(), wp));
+            let ac = it["asset_class"].as_str().unwrap_or("equity").to_string();
+            bp_items.push((c.clone(), n.clone(), wp, lim, ac));
             target_map.insert(c, (n, wp, lim));
         }
     }
 
-    let mut cur_map: HashMap<String, (String, f64, f64, i64, String)> = HashMap::new();
+    struct HeldInfo {
+        code: String,
+        name: String,
+        mv: f64,
+        cur_w: f64,
+        days: i64,
+        sc: String,
+        asset_class: String,
+    }
+    let mut held_list: Vec<HeldInfo> = Vec::new();
+    let mut cur_map: HashMap<String, usize> = HashMap::new();
     let mut before_weights: Vec<(String, f64)> = Vec::new();
     for h in holding_items {
         let c = h["fund_code"].as_str().unwrap_or("").to_string();
@@ -1042,9 +1344,20 @@ pub fn build_rebalance_plan(
         let wp = h["weight_pct"].as_f64().unwrap_or(0.0);
         let days = h["holding_days"].as_i64().unwrap_or(30);
         let sc = h["share_class"].as_str().unwrap_or("A").to_string();
+        let ac = h["asset_class"].as_str().unwrap_or("equity").to_string();
         before_weights.push((c.clone(), wp));
-        cur_map.insert(c, (n, mv, wp, days, sc));
+        cur_map.insert(c.clone(), held_list.len());
+        held_list.push(HeldInfo {
+            code: c,
+            name: n,
+            mv,
+            cur_w: wp,
+            days,
+            sc,
+            asset_class: ac,
+        });
     }
+    held_list.sort_by(|a, b| b.mv.partial_cmp(&a.mv).unwrap_or(std::cmp::Ordering::Equal));
 
     let push_quota_split = |splits: &mut Vec<Value>, code: &str, name: &str, amt: f64, lim: f64| {
         if lim > 0.0 && lim < 1e7 && amt > lim {
@@ -1077,103 +1390,357 @@ pub fn build_rebalance_plan(
         }
     };
 
-    // Tail sweep (< 200 RMB & >= 7d) + C->A zero-fee replacement (>= 30d) + core trades
-    for (code, (name, mv, cur_w, days, sc)) in &cur_map {
-        if *mv < 200.0 && *days >= 7 {
-            recovered_cash += *mv;
-            tail_items.push(json!({
-                "fund_code": code,
-                "fund_name": name,
-                "action": "🧹 建议清仓归拢",
-                "diff_amount": round2(-mv),
-                "amount": round2(*mv),
-                "current_weight": cur_w,
-                "target_weight": 0.0,
-                "reason": "市值 < ¥200 且已满 7 天免罚期，清扫碎片尾仓归拢核心组合",
-                "fee_note": "满 7 天免惩罚费"
-            }));
-            continue;
-        }
-        if sc == "C" && *days >= 30 && *mv >= 500.0 {
-            c_replace_items.push(json!({
-                "fund_code": code,
-                "fund_name": name,
-                "action": "🔄 C转A零费率置换",
-                "diff_amount": round2(-mv),
-                "amount": round2(*mv),
-                "current_weight": cur_w,
-                "target_weight": cur_w,
-                "reason": format!("已持有 {} 天（满 30 天 C 类 0 赎回费），长期持有转同标的 A 类可省约 0.30%~0.40%/年销售服务费", days),
-                "fee_note": "C 类满 30 天免赎回费"
-            }));
-        }
+    let mut after_weights_map: HashMap<String, f64> = HashMap::new();
+    let mut c_replace_codes: std::collections::HashSet<String> = std::collections::HashSet::new();
 
-        let (tgt_w, lim) = target_map
-            .get(code)
-            .map(|x| (x.1, x.2))
-            .unwrap_or((*cur_w, 1e10));
-        let diff_amt = round2(total_equity * (tgt_w - cur_w) / 100.0);
-        if diff_amt.abs() < 200.0 || (*days < 7 && diff_amt < 0.0) {
-            hold_items.push(json!({
-                "fund_code": code,
-                "fund_name": name,
-                "action": "☕ 建议不动",
-                "diff_amount": 0.0,
-                "current_weight": cur_w,
-                "target_weight": tgt_w,
-                "reason": if *days < 7 { "持有未满 7 天，锁定防 1.5% 惩罚费" } else { "偏离度在免折腾缓冲区内" }
-            }));
-        } else if diff_amt < 0.0 {
-            core_items.push(json!({
-                "fund_code": code,
-                "fund_name": name,
-                "action": "➖ 建议减仓",
-                "diff_amount": diff_amt,
-                "amount": diff_amt.abs(),
-                "current_weight": cur_w,
-                "target_weight": tgt_w,
-                "reason": "超配回落至目标风险预算"
-            }));
-        } else {
-            push_quota_split(&mut quota_splits, code, name, diff_amt, lim);
-            core_items.push(json!({
-                "fund_code": code,
-                "fund_name": name,
-                "action": "➕ 建议加仓",
-                "diff_amount": diff_amt,
-                "amount": diff_amt,
-                "current_weight": cur_w,
-                "target_weight": tgt_w,
-                "reason": "补足核心目标权重"
-            }));
+    // Known A/C sibling pairs for clear fee-saving guidance
+    let ac_pair_hint = |code: &str, name: &str| -> String {
+        match code {
+            "011613" => "建议同标的转换为 011612（A类）".to_string(),
+            "005562" => "建议同标的转换为 005561（A类）".to_string(),
+            "002352" => "建议同标的转换为 002351（A类）".to_string(),
+            "000217" => "建议同标的转换为 000216（A类）".to_string(),
+            _ => {
+                let a_name = name.trim_end_matches('C');
+                format!("可在原平台转换为同标的「{a_name}A」")
+            }
         }
-    }
+    };
 
-    // Target funds not yet held
-    if total_equity > 100.0 {
-        for (code, (name, tgt_w, lim)) in &target_map {
-            if !cur_map.contains_key(code) {
-                let buy_amt = round2(total_equity * tgt_w / 100.0);
-                if buy_amt >= 200.0 {
-                    push_quota_split(&mut quota_splits, code, name, buy_amt, *lim);
-                    core_items.push(json!({
-                        "fund_code": code,
-                        "fund_name": name,
-                        "action": "➕ 建议建仓",
-                        "diff_amount": buy_amt,
-                        "amount": buy_amt,
-                        "current_weight": 0.0,
-                        "target_weight": tgt_w,
-                        "reason": "按实验室量化目标分批引入核心标的"
+    if is_full_market {
+        // ============================================================
+        // Mode B: 对齐实验室全市场方案（显式换仓重构，不自相矛盾）
+        // ============================================================
+        for h in &held_list {
+            if h.mv < 200.0 && h.days >= 7 {
+                recovered_cash += h.mv;
+                tail_items.push(json!({
+                    "fund_code": h.code,
+                    "fund_name": h.name,
+                    "action": "🧹 建议清仓归拢",
+                    "diff_amount": round2(-h.mv),
+                    "amount": round2(h.mv),
+                    "current_weight": round1(h.cur_w),
+                    "target_weight": 0.0,
+                    "reason": "市值 < ¥200 且已满 7 天免罚期，清扫碎片尾仓归拢核心组合",
+                    "fee_note": "满 7 天免惩罚费"
+                }));
+                continue;
+            }
+            if let Some((_, tgt_w, lim)) = target_map.get(&h.code) {
+                after_weights_map.insert(h.code.clone(), *tgt_w);
+                let diff_amt = round2(total_equity * (tgt_w - h.cur_w) / 100.0);
+                if diff_amt.abs() < 200.0 || (h.days < 7 && diff_amt < 0.0) {
+                    hold_items.push(json!({
+                        "fund_code": h.code,
+                        "fund_name": h.name,
+                        "action": "☕ 建议不动",
+                        "diff_amount": 0.0,
+                        "current_weight": round1(h.cur_w),
+                        "target_weight": round1(*tgt_w),
+                        "reason": if h.days < 7 { "持有未满 7 天，锁定防 1.5% 惩罚费" } else { "已入选目标方案且偏离度在免折腾缓冲区内" }
                     }));
+                } else if diff_amt < 0.0 {
+                    core_items.push(json!({
+                        "fund_code": h.code,
+                        "fund_name": h.name,
+                        "action": "➖ 建议减仓",
+                        "diff_amount": diff_amt,
+                        "amount": diff_amt.abs(),
+                        "current_weight": round1(h.cur_w),
+                        "target_weight": round1(*tgt_w),
+                        "reason": format!("对齐实验室 {tier_str} 目标（当前 {:.1}% → 目标 {:.1}%），适度高抛超配部分", h.cur_w, tgt_w)
+                    }));
+                } else {
+                    push_quota_split(&mut quota_splits, &h.code, &h.name, diff_amt, *lim);
+                    core_items.push(json!({
+                        "fund_code": h.code,
+                        "fund_name": h.name,
+                        "action": "➕ 建议加仓",
+                        "diff_amount": diff_amt,
+                        "amount": diff_amt,
+                        "current_weight": round1(h.cur_w),
+                        "target_weight": round1(*tgt_w),
+                        "reason": format!("对齐实验室 {tier_str} 目标（当前 {:.1}% → 目标 {:.1}%），补足欠配仓位", h.cur_w, tgt_w)
+                    }));
+                }
+            } else if h.days < 7 {
+                after_weights_map.insert(h.code.clone(), h.cur_w);
+                hold_items.push(json!({
+                    "fund_code": h.code,
+                    "fund_name": h.name,
+                    "action": "☕ 暂不换出（未满7天）",
+                    "diff_amount": 0.0,
+                    "current_weight": round1(h.cur_w),
+                    "target_weight": 0.0,
+                    "reason": "未入选全市场方案，但持有未满 7 天（赎回费 1.5%），建议满 7 天后再分批换出"
+                }));
+            } else {
+                core_items.push(json!({
+                    "fund_code": h.code,
+                    "fund_name": h.name,
+                    "action": "➖ 建议换出",
+                    "diff_amount": round2(-h.mv),
+                    "amount": round2(h.mv),
+                    "current_weight": round1(h.cur_w),
+                    "target_weight": 0.0,
+                    "reason": format!("当前处于「对齐实验室 {tier_str} 全市场方案」重构模式，该基未入选目标池（当前 {:.1}% → 目标 0.0%）；若希望保留老基金仅微调比例，请切回「稳健低换手」", h.cur_w)
+                }));
+            }
+        }
+        if total_equity > 100.0 {
+            for (code, name, tgt_w, lim, _) in &bp_items {
+                if !cur_map.contains_key(code) {
+                    let buy_amt = round2(total_equity * tgt_w / 100.0);
+                    after_weights_map.insert(code.clone(), *tgt_w);
+                    if buy_amt >= 200.0 {
+                        push_quota_split(&mut quota_splits, code, name, buy_amt, *lim);
+                        core_items.push(json!({
+                            "fund_code": code,
+                            "fund_name": name,
+                            "action": "➕ 建议建仓",
+                            "diff_amount": buy_amt,
+                            "amount": buy_amt,
+                            "current_weight": 0.0,
+                            "target_weight": round1(*tgt_w),
+                            "reason": format!("对齐实验室 {tier_str} 全市场方案引入核心标的（目标占比 {:.1}%）", tgt_w)
+                        }));
+                    }
                 }
             }
         }
+    } else {
+        // ============================================================
+        // Mode A: 稳健低换手（平滑调优·默认）
+        // 铁律：保护存量核心持仓，严禁无理由要求用户卖光全部老基金买陌生新基！
+        // 仅做：① 清理 <¥200 尾仓；② 同标的 C->A 省费提示（不换赛道）；
+        // ③ 单基超配(>28%)或全组合权益超档位上限时适度微调，释放资金只补齐真正缺失的防守底仓（如纯债）。
+        // ============================================================
+        let equity_cap_pct: f64 = match tier_str {
+            "C1" => 25.0,
+            "C2" => 45.0,
+            "C3" => 65.0,
+            "C4" => 80.0,
+            _ => 95.0,
+        };
+        let core_held_cnt = held_list.iter().filter(|h| !(h.mv < 200.0 && h.days >= 7)).count();
+        let single_cap_pct: f64 = if core_held_cnt >= 3 {
+            28.0
+        } else if core_held_cnt == 2 {
+            45.0
+        } else {
+            100.0
+        };
+
+        // Step 1: Separate tail sweeps and compute initial retained weights
+        let mut working_w: HashMap<String, f64> = HashMap::new();
+        let mut trim_reasons: HashMap<String, String> = HashMap::new();
+
+        for h in &held_list {
+            if h.mv < 200.0 && h.days >= 7 {
+                recovered_cash += h.mv;
+                tail_items.push(json!({
+                    "fund_code": h.code,
+                    "fund_name": h.name,
+                    "action": "🧹 建议清仓归拢",
+                    "diff_amount": round2(-h.mv),
+                    "amount": round2(h.mv),
+                    "current_weight": round1(h.cur_w),
+                    "target_weight": 0.0,
+                    "reason": "市值 < ¥200 且已满 7 天免罚期，清扫碎片尾仓归拢核心组合",
+                    "fee_note": "满 7 天免惩罚费"
+                }));
+                continue;
+            }
+            working_w.insert(h.code.clone(), h.cur_w);
+
+            // Optional C->A fee-saving tip: same underlying fund (NOT selling out of the strategy!)
+            if h.sc == "C" && h.days >= 30 && h.mv >= 500.0 {
+                c_replace_codes.insert(h.code.clone());
+                let pair_tip = ac_pair_hint(&h.code, &h.name);
+                c_replace_items.push(json!({
+                    "fund_code": h.code,
+                    "fund_name": h.name,
+                    "action": "🔄 C转A省费置换",
+                    "diff_amount": round2(-h.mv),
+                    "amount": round2(h.mv),
+                    "current_weight": round1(h.cur_w),
+                    "target_weight": round1(h.cur_w),
+                    "reason": format!("同标的留仓降费（不换赛道）：{}。已满 {} 天免赎回费，若计划继续持有 1 年以上可年省约 0.30%~0.40% 销售服务费", pair_tip, h.days),
+                    "fee_note": "C 类满 30 天免赎回费"
+                }));
+            }
+        }
+
+        // Step 2: Single-fund concentration trim (only for non-bond funds exceeding single_cap_pct + 3% buffer)
+        let mut freed_pct = if total_equity > 0.0 {
+            (recovered_cash + ledger.available_cash) / total_equity * 100.0
+        } else {
+            0.0
+        };
+        for h in &held_list {
+            if h.asset_class == "bond" || h.days < 7 {
+                continue;
+            }
+            if let Some(w) = working_w.get_mut(&h.code) {
+                if *w > single_cap_pct + 3.0 {
+                    let cut = *w - single_cap_pct;
+                    *w = single_cap_pct;
+                    freed_pct += cut;
+                    trim_reasons.insert(
+                        h.code.clone(),
+                        format!(
+                            "单基集中度偏高（当前 {:.1}% 超出风控上限 {:.0}%），仅适度减仓至 {:.0}% 保留核心底仓",
+                            h.cur_w, single_cap_pct, single_cap_pct
+                        ),
+                    );
+                }
+            }
+        }
+
+        // Step 3: Portfolio-level equity ceiling check (e.g. 100% equity under C3 65% cap -> trim proportionally to add defense)
+        let cur_eq_pct: f64 = held_list
+            .iter()
+            .filter(|h| h.asset_class != "bond" && h.asset_class != "gold")
+            .filter_map(|h| working_w.get(&h.code))
+            .sum();
+        let cur_bond_pct: f64 = held_list
+            .iter()
+            .filter(|h| h.asset_class == "bond")
+            .filter_map(|h| working_w.get(&h.code))
+            .sum();
+
+        if cur_eq_pct > equity_cap_pct + 5.0 && total_equity >= 1000.0 {
+            let excess_eq = cur_eq_pct - equity_cap_pct;
+            let trimmable_eq: f64 = held_list
+                .iter()
+                .filter(|h| h.asset_class != "bond" && h.asset_class != "gold" && h.days >= 7)
+                .filter_map(|h| working_w.get(&h.code))
+                .sum();
+            if trimmable_eq > 1.0 {
+                for h in &held_list {
+                    if h.asset_class == "bond" || h.asset_class == "gold" || h.days < 7 {
+                        continue;
+                    }
+                    if let Some(w) = working_w.get_mut(&h.code) {
+                        let share_cut = (excess_eq * (*w / trimmable_eq)).min((*w - 5.0).max(0.0));
+                        let cut_amt = total_equity * share_cut / 100.0;
+                        if cut_amt >= 200.0 {
+                            *w -= share_cut;
+                            freed_pct += share_cut;
+                            let prev_r = trim_reasons.get(&h.code).cloned();
+                            let msg = if let Some(pr) = prev_r {
+                                format!("{pr}；同时组合总权益占比偏高（超 {tier_str} 上限 {equity_cap_pct:.0}%），联合减配至 {:.1}% 腾出防守资金", *w)
+                            } else {
+                                format!(
+                                    "组合权益总占比偏高（超出 {tier_str} 档风控上限 {equity_cap_pct:.0}%，固收防守仅 {cur_bond_pct:.1}%），按比例轻度减配至 {:.1}% 保留核心老基金",
+                                    *w
+                                )
+                            };
+                            trim_reasons.insert(h.code.clone(), msg);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Emit sells / holds for existing core funds (zero self-contradiction)
+        let mut total_core_sell = 0.0_f64;
+        for h in &held_list {
+            let Some(&tgt_w) = working_w.get(&h.code) else {
+                continue;
+            };
+            after_weights_map.insert(h.code.clone(), round2(tgt_w));
+            let diff_amt = round2(total_equity * (tgt_w - h.cur_w) / 100.0);
+            if diff_amt <= -200.0 {
+                total_core_sell += diff_amt.abs();
+                core_items.push(json!({
+                    "fund_code": h.code,
+                    "fund_name": h.name,
+                    "action": "➖ 建议减仓",
+                    "diff_amount": diff_amt,
+                    "amount": diff_amt.abs(),
+                    "current_weight": round1(h.cur_w),
+                    "target_weight": round1(tgt_w),
+                    "reason": trim_reasons.get(&h.code).cloned().unwrap_or_else(|| format!("按 {tier_str} 风险预算适度减仓（{:.1}% → {:.1}%）", h.cur_w, tgt_w))
+                }));
+            } else if !c_replace_codes.contains(&h.code) {
+                hold_items.push(json!({
+                    "fund_code": h.code,
+                    "fund_name": h.name,
+                    "action": "☕ 建议不动",
+                    "diff_amount": 0.0,
+                    "current_weight": round1(h.cur_w),
+                    "target_weight": round1(h.cur_w),
+                    "reason": if h.days < 7 {
+                        "持有未满 7 天，锁定防 1.5% 惩罚费"
+                    } else {
+                        "存量核心持仓权重处于安全区间内，保护老基金不折腾"
+                    }
+                }));
+            }
+        }
+
+        // Step 4: Deploy ONLY genuinely available budget (tail + core sells + idle cash) into missing defense anchor (1-2 funds max!)
+        let deployable_cash = round2(recovered_cash + total_core_sell + ledger.available_cash);
+        let bond_target_min = (100.0 - equity_cap_pct - 5.0).max(0.0);
+        if deployable_cash >= 200.0 && total_equity > 100.0 {
+            let deploy_pct = round2(deployable_cash / total_equity * 100.0);
+            // Prefer existing held bond fund if user already owns one; otherwise pick top 1 bond fund from blueprint
+            let existing_bond = held_list.iter().find(|h| h.asset_class == "bond" && working_w.contains_key(&h.code));
+            if cur_bond_pct < bond_target_min {
+                if let Some(eb) = existing_bond {
+                    let new_w = round2(working_w.get(&eb.code).copied().unwrap_or(eb.cur_w) + deploy_pct);
+                    after_weights_map.insert(eb.code.clone(), new_w);
+                    core_items.push(json!({
+                        "fund_code": eb.code,
+                        "fund_name": eb.name,
+                        "action": "➕ 建议加仓",
+                        "diff_amount": deployable_cash,
+                        "amount": deployable_cash,
+                        "current_weight": round1(eb.cur_w),
+                        "target_weight": round1(new_w),
+                        "reason": format!("当前固收防守占比 {:.1}% 低于 {tier_str} 建议下限 {:.0}%，用释放资金加仓您已持有的债券底仓（不引入陌生新基）", cur_bond_pct, bond_target_min)
+                    }));
+                } else if let Some((bc, bn, _, blim, _)) = bp_items.iter().find(|x| x.4 == "bond").or_else(|| bp_items.first()) {
+                    after_weights_map.insert(bc.clone(), deploy_pct);
+                    push_quota_split(&mut quota_splits, bc, bn, deployable_cash, *blim);
+                    core_items.push(json!({
+                        "fund_code": bc,
+                        "fund_name": bn,
+                        "action": "➕ 补齐防守底仓",
+                        "diff_amount": deployable_cash,
+                        "amount": deployable_cash,
+                        "current_weight": 0.0,
+                        "target_weight": round1(deploy_pct),
+                        "reason": format!("您当前组合固收债券占比为 {:.1}%（{tier_str} 档建议 ≥ {:.0}%），用上述减仓/尾仓资金补齐 1 只低波债券底仓以压降极端回撤", cur_bond_pct, bond_target_min)
+                    }));
+                }
+            } else if let Some(lowest_core) = held_list
+                .iter()
+                .rev()
+                .find(|h| working_w.contains_key(&h.code) && working_w.get(&h.code).copied().unwrap_or(0.0) < single_cap_pct)
+            {
+                let new_w = round2(working_w.get(&lowest_core.code).copied().unwrap_or(lowest_core.cur_w) + deploy_pct);
+                after_weights_map.insert(lowest_core.code.clone(), new_w);
+                core_items.push(json!({
+                    "fund_code": lowest_core.code,
+                    "fund_name": lowest_core.name,
+                    "action": "➕ 建议加仓",
+                    "diff_amount": deployable_cash,
+                    "amount": deployable_cash,
+                    "current_weight": round1(lowest_core.cur_w),
+                    "target_weight": round1(new_w),
+                    "reason": format!("组合股债比例已达标，将可用/回收资金 ¥{:.0} 补充至现有低占比核心持仓，零换基摩擦", deployable_cash)
+                }));
+            }
+        }
+        let _ = freed_pct;
     }
 
+    let after_weights: Vec<(String, f64)> = after_weights_map.into_iter().filter(|(_, w)| *w > 0.01).collect();
+
     // Real Before vs After Goal Comparison (on lakehouse NAV matrix)
-    let tier_str = blueprint["risk_level"].as_str().unwrap_or("C3");
-    let model_str = blueprint["model"].as_str().unwrap_or("all_weather");
     let goal_comparison = match (
         evaluate_weights_goal_analysis(lh, &before_weights, target_return_pct, horizon_months, tier_str, model_str),
         evaluate_weights_goal_analysis(lh, &after_weights, target_return_pct, horizon_months, tier_str, model_str),
@@ -1211,12 +1778,18 @@ pub fn build_rebalance_plan(
         ));
     }
 
+    let target_summary = if is_full_market {
+        format!("已对齐实验室全市场方案（{tier_str} · {}只）：将未入选老基金逐步换仓为优选组合", bp_items.len())
+    } else {
+        format!("稳健低换手模式（{tier_str}）：优先保护现有核心持仓，仅对单基超配或股债失衡做最小化微调")
+    };
+
     json!({
         "ledger_id": ledger.id,
         "tier": blueprint["risk_level"],
         "target_source": target_source,
-        "target_summary": "Rust 量化引擎三阶调仓与目标对齐",
-        "plan_mode": "balanced",
+        "target_summary": target_summary,
+        "plan_mode": if is_full_market { "对齐实验室全市场方案" } else { "稳健低换手保护存量" },
         "is_empty": ledger.holdings.is_empty() && ledger.available_cash <= 0.0,
         "goal_comparison": goal_comparison,
         "tail_sweep": {

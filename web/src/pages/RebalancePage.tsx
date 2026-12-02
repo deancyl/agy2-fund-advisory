@@ -3,6 +3,7 @@ import { Copy, Check, RefreshCw, ChevronDown, ChevronRight, CalendarClock, Coins
 import { api, type CutoffQuickBriefResponse, type DividendAdviceResponse, type RebalanceItem, type RebalanceResponse } from '../api/client';
 import { useWorkbench } from '../context/WorkbenchContext';
 import { HumanisticQuote } from '../components/HumanisticQuote';
+import { NumericInput } from '../components/NumericInput';
 import { shareTextNativeOrCopy, triggerNativeHaptic } from '../utils/androidNative';
 
 export function RebalancePage() {
@@ -108,7 +109,7 @@ export function RebalancePage() {
             list.slice(0, 6).map((x) => {
               const code = String(x.fund_code || x['基金代码'] || x.code || '');
               const name = String(x.fund_name || x['基金名称'] || x.name || code);
-              const amt = Number(x.monthly_amount ?? x['每月定投金额(元)'] ?? x.amount ?? x.buy_amount ?? 0);
+              const amt = Number(x.monthly_amount ?? x['每月定投金额(元)'] ?? x.amount ?? x.suggested_amount ?? x.buy_amount ?? 0);
               const pctRaw = x.target_weight_pct ?? x['目标配置占比'] ?? x.weight_pct;
               const pct = pctRaw !== undefined ? Number(String(pctRaw).replace('%', '')) : undefined;
               return {
@@ -396,13 +397,13 @@ export function RebalancePage() {
               </select>
               <label className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-slate-300 font-semibold text-slate-700">
                 <span>目标</span>
-                <input
-                  type="number"
+                <NumericInput
                   min={2}
                   max={60}
-                  step={1}
+                  fallback={10}
+                  allowDecimal={false}
                   value={targetReturnPct}
-                  onChange={(e) => setGoal(Number(e.target.value) || 10, horizonMonths)}
+                  onChange={(v) => setGoal(v, horizonMonths)}
                   aria-label="调仓目标收益率百分比"
                   className="w-12 h-5 text-center font-bold text-blue-700 tabular-nums focus:outline-none"
                 />
@@ -550,7 +551,12 @@ export function RebalancePage() {
               .filter((x) => x.group !== '清理尾仓')
               .map(({ group, item, code, name, amount }) => {
                 const isBuy = amount > 0;
+                const isCReplace = group === 'C转A省费';
                 const done = checkedSet.has(code);
+                const rawCurW = item.current_weight ?? item.current_weight_pct;
+                const rawTgtW = item.target_weight ?? item.target_weight_pct;
+                const curW = typeof rawCurW === 'number' ? rawCurW : undefined;
+                const tgtW = typeof rawTgtW === 'number' ? rawTgtW : undefined;
                 return (
                   <label
                     key={`${group}-${code}`}
@@ -562,35 +568,48 @@ export function RebalancePage() {
                       type="checkbox"
                       checked={done}
                       onChange={() => void toggleCheck(code, amount)}
-                      className="mt-0.5 w-4 h-4 accent-[#0A1628]"
+                      className="mt-0.5 w-4 h-4 accent-[#0A1628] shrink-0"
                     />
-                    <div className="flex-1 min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-600">{group}</span>
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
-                              isBuy ? 'bg-red-50 text-red-700 border-red-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            }`}
-                          >
-                            {isBuy ? '买入增配' : '卖出减仓'}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.preventDefault();
-                              openInspector(code);
-                            }}
-                            className={`font-bold text-xs text-slate-900 hover:text-blue-700 hover:underline cursor-pointer ${done ? 'line-through' : ''}`}
-                          >
-                            {name} <span className="font-mono text-[11px] text-slate-400">({code})</span>
-                          </button>
+                    <div className="flex-1 min-w-0 space-y-1.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-600">{group}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                isCReplace
+                                  ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                  : isBuy
+                                  ? 'bg-red-50 text-red-700 border-red-200'
+                                  : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              }`}
+                            >
+                              {isCReplace ? '同标的置换省费' : isBuy ? '买入增配' : '卖出减仓'}
+                            </span>
+                            {curW !== undefined && tgtW !== undefined && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-50 border border-slate-200 text-slate-600 tabular-nums">
+                                {curW.toFixed(1)}% → {tgtW.toFixed(1)}%
+                              </span>
+                            )}
+                          </div>
+                          <div>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                openInspector(code);
+                              }}
+                              className={`font-bold text-xs text-slate-900 hover:text-blue-700 hover:underline cursor-pointer text-left ${done ? 'line-through' : ''}`}
+                            >
+                              {name} <span className="font-mono text-[11px] text-slate-400">({code})</span>
+                            </button>
+                          </div>
                         </div>
-                        <span className="font-extrabold text-sm text-slate-900 tabular-nums">
+                        <span className="font-extrabold text-sm text-slate-900 tabular-nums shrink-0">
                           ¥{Math.abs(amount).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </span>
                       </div>
-                      <p className="text-[11px] text-slate-500">
+                      <p className="text-[11px] text-slate-500 leading-relaxed">
                         {item.reason || (isBuy ? '当前权重低于量化目标，建议补齐' : '当前权重偏高或风格重叠，建议适度减配')}
                       </p>
                     </div>
@@ -603,13 +622,13 @@ export function RebalancePage() {
                 <button
                   type="button"
                   onClick={() => setShowTails(!showTails)}
-                  className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-semibold text-amber-900 bg-amber-50/40 hover:bg-amber-50 cursor-pointer"
+                  className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold text-amber-900 bg-amber-50/40 hover:bg-amber-50 cursor-pointer"
                 >
-                  <span className="inline-flex items-center gap-1.5">
-                    {showTails ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                  <span className="inline-flex items-center gap-1.5 text-left">
+                    {showTails ? <ChevronDown className="w-3.5 h-3.5 shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0" />}
                     展开 {tailCount} 只碎片尾仓清理清单（回收 ¥{tailCash.toLocaleString('zh-CN', { minimumFractionDigits: 2 })}）
                   </span>
-                  <span className="text-[11px] text-amber-800">均满 7 天免惩罚费</span>
+                  <span className="text-[11px] text-amber-800 whitespace-nowrap shrink-0">满 7 天免罚费</span>
                 </button>
                 {showTails && (
                   <div className="divide-y divide-slate-100 bg-slate-50/40">
@@ -686,12 +705,13 @@ export function RebalancePage() {
           </div>
           <label className="flex items-center gap-2 text-xs font-medium text-slate-600 shrink-0">
             <span>本月新增资金 (¥)</span>
-            <input
-              type="number"
+            <NumericInput
               min={500}
-              step={500}
+              fallback={3000}
+              allowDecimal={false}
               value={dcaAmount}
-              onChange={(e) => setDcaAmount(Number(e.target.value))}
+              onChange={(v) => setDcaAmount(v)}
+              aria-label="本月新增定投金额"
               className="w-28 h-8 px-2.5 rounded-md bg-white border border-slate-300 text-slate-900 font-bold tabular-nums text-xs focus:border-blue-600 focus:outline-none"
             />
           </label>
@@ -800,47 +820,49 @@ export function RebalancePage() {
           <div className="grid grid-cols-2 gap-2 tabular-nums">
             <label className="space-y-0.5">
               <span className="text-[10px] text-slate-500">投入金额 (¥)</span>
-              <input
-                type="number"
+              <NumericInput
                 value={acAmount}
                 min={1000}
-                step={5000}
-                onChange={(e) => setAcAmount(Math.max(1000, Number(e.target.value) || 10000))}
+                fallback={10000}
+                allowDecimal={false}
+                onChange={(v) => setAcAmount(v)}
+                aria-label="A/C类对比投入金额"
                 className="w-full h-7 px-2 rounded bg-slate-50 border border-slate-200 text-xs font-semibold"
               />
             </label>
             <label className="space-y-0.5">
               <span className="text-[10px] text-slate-500">预计持有 (天)</span>
-              <input
-                type="number"
+              <NumericInput
                 value={acDays}
                 min={7}
-                step={30}
-                onChange={(e) => setAcDays(Math.max(7, Number(e.target.value) || 30))}
+                fallback={30}
+                allowDecimal={false}
+                onChange={(v) => setAcDays(v)}
+                aria-label="预计持有天数"
                 className="w-full h-7 px-2 rounded bg-slate-50 border border-slate-200 text-xs font-semibold"
               />
             </label>
             <label className="space-y-0.5">
               <span className="text-[10px] text-slate-500">A类申购费 (%)</span>
-              <input
-                type="number"
+              <NumericInput
                 value={acSubFee}
                 min={0}
                 max={2}
-                step={0.05}
-                onChange={(e) => setAcSubFee(Math.max(0, Number(e.target.value) || 0))}
+                fallback={0.15}
+                onChange={(v) => setAcSubFee(v)}
+                aria-label="A类申购费率"
                 className="w-full h-7 px-2 rounded bg-slate-50 border border-slate-200 text-xs font-semibold"
               />
             </label>
             <label className="space-y-0.5">
               <span className="text-[10px] text-slate-500">C类年服务费 (%)</span>
-              <input
-                type="number"
+              <NumericInput
                 value={acSalesFee}
                 min={0}
                 max={2}
-                step={0.05}
-                onChange={(e) => setAcSalesFee(Math.max(0, Number(e.target.value) || 0))}
+                fallback={0.4}
+                onChange={(v) => setAcSalesFee(v)}
+                aria-label="C类年销售服务费率"
                 className="w-full h-7 px-2 rounded bg-slate-50 border border-slate-200 text-xs font-semibold"
               />
             </label>

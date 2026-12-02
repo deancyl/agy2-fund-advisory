@@ -844,6 +844,26 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         setBriefingUnreadCount(Number(t?.unread_count || 0));
         setLatestUnreadBriefing(t?.latest_unread_card || null);
         if (res.slot) setBriefingSlot(res.slot);
+        if (
+          res.prepared &&
+          res.card &&
+          getNotificationHostEnvironment() === 'web' &&
+          getLocalWebNotifOptIn() &&
+          getBrowserNotificationPermission() === 'granted'
+        ) {
+          const title = res.card.notification_preview?.title || res.card.headline || 'AGY2 智投简报';
+          const body = res.card.notification_preview?.body_masked || res.card.rule_summary || '';
+          if (
+            showBrowserNotification({
+              title,
+              body,
+              briefingId: res.card.briefing_id,
+              onClick: () => openBriefingDrawer(res.slot),
+            })
+          ) {
+            void api.ackBriefing(res.card.briefing_id, 'web', 'delivered');
+          }
+        }
       })
       .catch(() => {
         if (alive) void refreshBriefingsOverview();

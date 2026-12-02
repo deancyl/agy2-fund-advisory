@@ -584,6 +584,10 @@ def test_v281_android_patcher_system_notification_and_jni_contract():
     patcher = (ROOT_DIR / "scripts" / "patch_android_edge_to_edge.py").read_text(encoding="utf-8")
     # 确认 Android 真实系统通知与阶段 B 无头 JNI WorkManager 全部静态契约就位
     for token in [
+        "OcrBridge.kt",
+        "recognizeImageBase64",
+        "com.google.mlkit:text-recognition-chinese",
+        "proguard-rules.pro",
         "BriefingBridge.kt",
         "BriefingWorker.kt",
         "computeBriefingJson",
@@ -609,3 +613,93 @@ def test_v281_android_patcher_system_notification_and_jni_contract():
         "__AGY2_REFRESH_BRIEFINGS__",
     ]:
         assert token in desktop_main, f"Missing required Windows v2.8.1 contract token: {token}"
+
+
+def test_v282_multiline_alipay_smart_text_parser_exact_amounts_and_codes():
+    import ocr_importer
+
+    sample = """华夏科创50ETF联接C
+
+16,564.13
+
+-556.12
+
+-2,041.48
+
+持仓金额
+
+昨日收益
+
+持仓收益
+
+泰康新锐成长混合C
+
+6,879.21
+
+-149.58
+
+-626.59
+
+持仓金额
+
+昨日收益
+
+持仓收益
+
+富国稳健增长混合C
+
+5,999.16
+
+-42.73
+
+-521.80
+
+持仓金额
+
+昨日收益
+
+持仓收益
+
+睿远港股通核心价值混合C
+
+5,894.62
+
+1.82
+
+-610.15
+
+持仓金额
+
+昨日收益
+
+持仓收益
+
+华夏智胜优选混合发起式C
+
+4,466.72
+
+-10.71
+
+-39.10
+
+持仓金额
+
+昨日收益
+
+持仓收益"""
+
+    items = ocr_importer.parse_smart_text_holdings(sample)
+    assert len(items) == 5, f"Expected 5 holdings, got {len(items)}: {items}"
+    by_code = {it["fund_code"]: it for it in items}
+    # 关键断言：华夏科创50ETF联接C 必须识别为 C 类 011613 且金额绝不能错识成 ¥50
+    assert "011613" in by_code, f"Expected 011613 (C类), got keys {list(by_code.keys())}"
+    assert abs(by_code["011613"]["market_value"] - 16564.13) < 0.01
+    assert abs(by_code["011613"]["floating_pnl"] - (-2041.48)) < 0.01
+
+    expected_mvs = sorted([16564.13, 6879.21, 5999.16, 5894.62, 4466.72])
+    actual_mvs = sorted([round(it["market_value"], 2) for it in items])
+    assert actual_mvs == expected_mvs, f"Expected {expected_mvs}, got {actual_mvs}"
+
+    expected_pnls = sorted([-2041.48, -626.59, -521.80, -610.15, -39.10])
+    actual_pnls = sorted([round(it["floating_pnl"], 2) for it in items])
+    assert actual_pnls == expected_pnls, f"Expected PnLs {expected_pnls}, got {actual_pnls}"
