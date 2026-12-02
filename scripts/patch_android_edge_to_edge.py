@@ -127,11 +127,10 @@ object OcrBridge {
       row.sortBy { it.x }
       val lineStr = row.joinToString(" ") { it.text }.trim()
       if (lineStr.isNotEmpty()) {
-        if (out.isNotEmpty()) out.append('\n')
-        out.append(lineStr)
+        out.appendLine(lineStr)
       }
     }
-    return out.toString()
+    return out.toString().trimEnd()
   }
 }
 """

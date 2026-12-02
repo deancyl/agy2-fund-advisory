@@ -11,7 +11,7 @@ const CARE_EVENT_NAME = 'agy2:humanistic-care-changed';
 export const CARE_QUOTES: Record<CareContext, CareQuote[]> = {
   loading: [
     { text: '基金有风险，投资需谨慎。慢一点，往往比盲目快更稳。', tag: '理性提醒' },
-    { text: '投资不是你唯一需要关注的，家庭、健康与三餐同样重要。', tag: '生活温度' },
+    { text: '投资不是你唯一需要关注的，家庭也同样重要。', tag: '生活温度' },
     { text: '赚钱是为了更好地生活，别让净值波动偷走了眼前的安稳。', tag: '生活温度' },
     { text: '把计算交给纪律与时间，把此刻的温柔留给身边人。', tag: '长期主义' },
     { text: '只用闲钱、绝不加杠杆，是普通家庭穿越一切牛熊的底气。', tag: '底线守护' },
@@ -29,7 +29,7 @@ export const CARE_QUOTES: Record<CareContext, CareQuote[]> = {
   ],
   drawdown_empathy: [
     {
-      text: '无论面对怎样的回调，先照顾好生活与家人——留得青山在，账面浮亏只是暂时的风浪，切忌在情绪最差的一天做出透支生活的决定。',
+      text: '无论你遇到什么样的绝境，想一想家庭——留得青山在，账面浮亏只是暂时的风浪，切忌在情绪最差的一天做出透支生活的决定。',
       tag: '风浪陪伴',
     },
     {
