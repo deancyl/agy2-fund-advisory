@@ -19,6 +19,7 @@ AGY2 全市场 28,177 只离线精英净值湖仓驱动 · 目标量化选基、
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import threading
@@ -2210,6 +2211,7 @@ def evaluate_goal_achievement(
     best_ret_pct = 0.0
     avg_reach_months: Optional[float] = None
     windows_tested = 0
+    eval_error: Optional[str] = None
 
     try:
         snap = market_snapshot if market_snapshot is not None else StrategyBridge.get_latest_market_snapshot(force_reload=False)
@@ -2274,8 +2276,9 @@ def evaluate_goal_achievement(
                     seed=42,
                 )
                 mc_prob_pct = round(float(mc_res.get("prob_reach_target", 0.0)) * 100.0, 1)
-    except Exception:
-        pass
+    except Exception as exc:
+        eval_error = f"{type(exc).__name__}: {exc}"
+        logging.getLogger(__name__).warning("evaluate_goal_achievement failed: %s", eval_error)
 
     eff_prob = 0.45 * hit_rate_pct + 0.30 * cond_wr_pct + 0.25 * mc_prob_pct if mc_prob_pct > 0 else hit_rate_pct
     if eff_prob >= 68.0 and not has_collision:
@@ -2318,6 +2321,7 @@ def evaluate_goal_achievement(
         "p05_worst_return_pct": worst_ret_pct,
         "p95_best_return_pct": best_ret_pct,
         "avg_reach_months": avg_reach_months,
+        "eval_error": eval_error,
     }
 
 

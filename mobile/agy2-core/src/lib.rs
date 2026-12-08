@@ -814,4 +814,89 @@ mod tests {
             .unwrap();
         assert!(wl_rm["items"].as_array().unwrap().is_empty());
     }
+
+    #[test]
+    fn test_v286_mc_parity_official_nav_and_lakehouse_sync() {
+        // 1. TradeCalendar latest_completed_trade_date (before/after 15:00 & weekend)
+        let cal = crate::trade_calendar::TradeCalendar::from_dates(&[]);
+        assert_eq!(cal.latest_completed_trade_date("2026-12-08", true), "2026-12-08");
+        assert_eq!(cal.latest_completed_trade_date("2026-12-08", false), "2026-12-07");
+        // Saturday 2026-12-05 -> Friday 2026-12-04
+        assert_eq!(cal.latest_completed_trade_date("2026-12-05", true), "2026-12-04");
+
+        // 2. Official NAV Supremacy (Constitution Core Rule #2):
+        // Case A: 15:05 on trade day 2026-12-08, official PDATE is still yesterday (2026-12-07) and no GSZ
+        // MUST NOT mark is_official_nav=true and MUST NOT disguise yesterday's NAVCHGRT as today's return.
+        let stale_item = serde_json::json!({
+            "FCODE": "110020",
+            "SHORTNAME": "易方达沪深300ETF联接A",
+            "PDATE": "2026-12-07",
+            "NAV": "1.5000",
+            "NAVCHGRT": "-1.85",
+            "GSZ": "--",
+            "GSZZL": "--",
+            "GZTIME": ""
+        });
+        let q_stale = live_net::parse_fund_mnf_quote(&stale_item, "2026-12-08", "2026-12-08").unwrap();
+        assert!(!q_stale.is_official_nav, "T-1 NAV after today's close must NOT be marked official");
+        assert_eq!(q_stale.chg_pct, 0.0, "T-1 NAVCHGRT must NOT be reused as today's change");
+
+        // Case B: Weekend (cutoff=2026-12-04), PDATE=2026-12-04 -> valid official NAV
+        let weekend_item = serde_json::json!({
+            "FCODE": "110020",
+            "SHORTNAME": "易方达沪深300ETF联接A",
+            "PDATE": "2026-12-04",
+            "NAV": "1.5000",
+            "NAVCHGRT": "0.65",
+            "GSZ": "--",
+            "GSZZL": "--",
+            "GZTIME": ""
+        });
+        let q_wknd = live_net::parse_fund_mnf_quote(&weekend_item, "2026-12-05", "2026-12-04").unwrap();
+        assert!(q_wknd.is_official_nav);
+        assert_eq!(q_wknd.chg_pct, 0.65);
+
+        // Case C: Intraday GSZ valid for today while PDATE is T-1 -> authentic intraday valuation
+        let intraday_item = serde_json::json!({
+            "FCODE": "110020",
+            "SHORTNAME": "易方达沪深300ETF联接A",
+            "PDATE": "2026-12-07",
+            "NAV": "1.5000",
+            "NAVCHGRT": "-1.85",
+            "GSZ": "1.5210",
+            "GSZZL": "1.40",
+            "GZTIME": "2026-12-08 14:30"
+        });
+        let q_live = live_net::parse_fund_mnf_quote(&intraday_item, "2026-12-08", "2026-12-08").unwrap();
+        assert!(!q_live.is_official_nav);
+        assert_eq!(q_live.chg_pct, 1.40);
+
+        // 3. Hybrid 2,000-path MC (70% CBB block=10 + 30% Student-t nu=5) with end-of-period friction
+        let mut nav = Vec::with_capacity(300);
+        let mut cur = 1.0_f64;
+        for i in 0..300 {
+            let r = if i % 7 == 0 { -0.008 } else { 0.0018 };
+            cur *= 1.0 + r;
+            nav.push(cur);
+        }
+        let t0 = std::time::Instant::now();
+        let mc1 = crate::quant_engine::run_block_bootstrap_mc(&nav, 250, 8.0);
+        let elapsed_ms = t0.elapsed().as_millis();
+        let mc2 = crate::quant_engine::run_block_bootstrap_mc(&nav, 250, 8.0);
+        assert_eq!(mc1.hit_prob_pct, mc2.hit_prob_pct, "MC must be deterministic");
+        assert!(mc1.cvar99_dd_pct >= mc1.var95_dd_pct, "CVaR99 must be >= VaR95");
+        assert!(mc1.hit_prob_pct >= 0.0 && mc1.hit_prob_pct <= 100.0);
+        println!("[v2.8.6 MC BENCH] 2000 paths hybrid CBB+Student-t elapsed={}ms hit={}% var95={}% cvar99={}%",
+            elapsed_ms, mc1.hit_prob_pct, mc1.var95_dd_pct, mc1.cvar99_dd_pct);
+
+        // 4. Lakehouse status exposes latest_completed_trade_date & needs_sync
+        let raw = build_synthetic_compact_bundle();
+        let td = tempfile::tempdir().unwrap();
+        let engine = Agy2Engine::from_tar_gz_bytes(&raw, td.path().to_path_buf())
+            .unwrap()
+            .with_network(false);
+        let st = engine.dispatch("GET", "/api/v1/lakehouse/status", None).unwrap();
+        assert!(st["latest_completed_trade_date"].as_str().is_some());
+        assert!(st["needs_sync"].is_boolean());
+    }
 }

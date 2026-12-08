@@ -370,7 +370,7 @@ except Exception:
     pass
 
 
-app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.8.5", lifespan=_lifespan)
+app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.8.6", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_ALLOWED_CORS_ORIGINS,
@@ -774,7 +774,7 @@ class RebalanceExecuteRequest(BaseModel):
 @app.get("/api/health", deprecated=True)
 def api_health() -> Dict[str, Any]:
     health = data_resilience_guard.DataSourceHealthRegistry.get_health_summary()
-    return {"status": "ok", "version": "2.8.5", "data_sources": health}
+    return {"status": "ok", "version": "2.8.6", "data_sources": health}
 
 
 @app.get("/api/v1/health")
@@ -782,7 +782,7 @@ async def api_v1_health() -> Dict[str, Any]:
     """轻量级本地探针（供 Tauri 2 桌面客户端 Sidecar 启动检测，< 2ms 响应）。"""
     return {
         "status": "ok",
-        "version": "2.8.5",
+        "version": "2.8.6",
         "pid": os.getpid(),
         "data_dir": str(runtime_paths.get_data_dir()),
         "web_dist_ready": bool((_WEB_DIST_DIR / "index.html").exists()),
@@ -3521,8 +3521,30 @@ def _build_backtest_curves_payload(
 
 @app.get("/api/v1/lakehouse/status")
 def api_v1_lakehouse_status() -> Dict[str, Any]:
+    from datetime import datetime, timedelta, timezone
     from market_lakehouse import get_lakehouse_status
-    return _sanitize_v1_payload(get_lakehouse_status())
+
+    st = dict(get_lakehouse_status() or {})
+    latest_date = str(st.get("latest_date") or "").strip()[:10]
+    completed_td = latest_date
+    try:
+        from trading_calendar import CalendarParser
+
+        cal = CalendarParser()
+        bj_now = datetime.now(timezone(timedelta(hours=8)))
+        today_ymd = bj_now.strftime("%Y-%m-%d")
+        after_close = bj_now.hour >= 15
+        if after_close and cal.is_trade_day(today_ymd):
+            completed_td = today_ymd
+        else:
+            prev = cal.get_offset_trade_day(today_ymd, -1)
+            if prev:
+                completed_td = f"{prev[:4]}-{prev[4:6]}-{prev[6:8]}" if len(prev) == 8 else prev[:10]
+    except Exception:
+        pass
+    st["latest_completed_trade_date"] = completed_td
+    st["needs_sync"] = bool(latest_date and completed_td and latest_date < completed_td)
+    return _sanitize_v1_payload(st)
 
 
 @app.post("/api/v1/lakehouse/sync_daily")

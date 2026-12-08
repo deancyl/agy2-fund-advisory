@@ -25,7 +25,7 @@ fn make_agent(timeout_secs: u64) -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(timeout_secs.min(6)))
         .timeout(Duration::from_secs(timeout_secs))
-        .user_agent("Mozilla/5.0 (Linux; Android 14) AGY2-FundAdvisory/2.8.5")
+        .user_agent("Mozilla/5.0 (Linux; Android 14) AGY2-FundAdvisory/2.8.6")
         .build()
 }
 
@@ -132,9 +132,77 @@ pub fn fetch_remote_compact_bundle(
     Err(format!("云端同步失败（保留本地数据包）：{last_err}"))
 }
 
+/// Parse one EastMoney `FundMNFInfo` item with strict Official NAV Supremacy (Constitution Core Rule #2):
+/// 1. Only when `PDATE >= latest_completed_trade_date` can `is_official_nav = true` be asserted.
+/// 2. Otherwise, if today's intraday `GSZ/GSZZL` is present, return authentic intraday valuation (`is_official_nav = false`).
+/// 3. Otherwise (e.g. 15:00-21:00 before today's NAV is published and without intraday GSZ), keep latest NAV as base
+///    with `chg_pct = 0.0` and `is_official_nav = false` so yesterday's `NAVCHGRT` is NEVER disguised as today's official NAV.
+pub fn parse_fund_mnf_quote(
+    item: &Value,
+    today_str: &str,
+    latest_completed_trade_date: &str,
+) -> Option<LiveFundQuote> {
+    let code = item["FCODE"].as_str().unwrap_or("").trim().to_string();
+    if code.is_empty() {
+        return None;
+    }
+    let name = item["SHORTNAME"].as_str().unwrap_or(&code).trim().to_string();
+    let pdate = item["PDATE"].as_str().unwrap_or("").trim().to_string();
+    let nav_official = parse_f64_field(&item["NAV"]);
+    let chg_official = parse_f64_field(&item["NAVCHGRT"]);
+    let gsz = parse_f64_field(&item["GSZ"]);
+    let gszzl = parse_f64_field(&item["GSZZL"]);
+    let gztime = item["GZTIME"].as_str().unwrap_or("").trim().to_string();
+
+    let cutoff = if latest_completed_trade_date.trim().is_empty() {
+        today_str
+    } else {
+        latest_completed_trade_date.trim()
+    };
+    let official_is_completed = !pdate.is_empty() && pdate.as_str() >= cutoff;
+    let est_is_today = !gztime.is_empty() && gztime.starts_with(today_str);
+
+    let (nav, chg, dt, is_off) = if official_is_completed && nav_official.is_some() {
+        (
+            nav_official.unwrap_or(1.0),
+            chg_official.unwrap_or(0.0),
+            pdate,
+            true,
+        )
+    } else if est_is_today && gsz.is_some() && gszzl.is_some() {
+        (gsz.unwrap(), gszzl.unwrap(), today_str.to_string(), false)
+    } else if let Some(n) = nav_official {
+        (n, 0.0, pdate, false)
+    } else {
+        return None;
+    };
+
+    if nav > 0.0 && nav.is_finite() {
+        Some(LiveFundQuote {
+            code,
+            name,
+            nav: round4(nav),
+            chg_pct: round2(chg),
+            nav_date: dt,
+            is_official_nav: is_off,
+        })
+    } else {
+        None
+    }
+}
+
 /// Single HTTP batch request to EastMoney `FundMNFInfo` for ALL held funds (28,000+ OTC universe)
 /// Strictly obeys Official NAV Supremacy (Constitution Core Rule #2).
 pub fn fetch_batch_fund_quotes(codes: &[String]) -> HashMap<String, LiveFundQuote> {
+    let default_cal = crate::trade_calendar::TradeCalendar::from_dates(&[]);
+    let cutoff = default_cal.current_cn_completed_trade_date();
+    fetch_batch_fund_quotes_with_cutoff(codes, &cutoff)
+}
+
+pub fn fetch_batch_fund_quotes_with_cutoff(
+    codes: &[String],
+    latest_completed_trade_date: &str,
+) -> HashMap<String, LiveFundQuote> {
     let mut out = HashMap::new();
     let clean_codes: Vec<String> = codes
         .iter()
@@ -146,7 +214,9 @@ pub fn fetch_batch_fund_quotes(codes: &[String]) -> HashMap<String, LiveFundQuot
     }
 
     let agent = make_agent(5);
-    let today_str = Local::now().format("%Y-%m-%d").to_string();
+    let today_str = (chrono::Utc::now() + chrono::Duration::hours(8))
+        .format("%Y-%m-%d")
+        .to_string();
 
     for chunk in clean_codes.chunks(50) {
         let fcodes = chunk.join(",");
@@ -163,51 +233,8 @@ pub fn fetch_batch_fund_quotes(codes: &[String]) -> HashMap<String, LiveFundQuot
             continue;
         };
         for item in datas {
-            let code = item["FCODE"].as_str().unwrap_or("").trim().to_string();
-            if code.is_empty() {
-                continue;
-            }
-            let name = item["SHORTNAME"].as_str().unwrap_or(&code).trim().to_string();
-            let pdate = item["PDATE"].as_str().unwrap_or("").trim().to_string();
-            let nav_official = parse_f64_field(&item["NAV"]);
-            let chg_official = parse_f64_field(&item["NAVCHGRT"]);
-            let gsz = parse_f64_field(&item["GSZ"]);
-            let gszzl = parse_f64_field(&item["GSZZL"]);
-            let gztime = item["GZTIME"].as_str().unwrap_or("").trim().to_string();
-
-            let official_is_today = !pdate.is_empty() && pdate.as_str() >= today_str.as_str();
-            let est_is_today = !gztime.is_empty() && gztime.starts_with(today_str.as_str());
-
-            // Official NAV Supremacy: if official PDATE is today, ALWAYS use official NAV;
-            // else if today's intraday GSZ/GSZZL is valid, use authentic intraday valuation;
-            // else use latest official closing NAV.
-            let (nav, chg, dt, is_off) = if official_is_today {
-                (
-                    nav_official.unwrap_or(1.0),
-                    chg_official.unwrap_or(0.0),
-                    pdate,
-                    true,
-                )
-            } else if est_is_today && gsz.is_some() && gszzl.is_some() {
-                (gsz.unwrap(), gszzl.unwrap(), today_str.clone(), false)
-            } else if let Some(n) = nav_official {
-                (n, chg_official.unwrap_or(0.0), pdate, true)
-            } else {
-                continue;
-            };
-
-            if nav > 0.0 && nav.is_finite() {
-                out.insert(
-                    code.clone(),
-                    LiveFundQuote {
-                        code,
-                        name,
-                        nav: round4(nav),
-                        chg_pct: round2(chg),
-                        nav_date: dt,
-                        is_official_nav: is_off,
-                    },
-                );
+            if let Some(q) = parse_fund_mnf_quote(item, &today_str, latest_completed_trade_date) {
+                out.insert(q.code.clone(), q);
             }
         }
     }

@@ -43,6 +43,12 @@ PUBLIC_BUNDLE_WHITELIST: Tuple[str, ...] = (
 DEFAULT_GITHUB_RELEASE_BASE = (
     "https://github.com/deancyl/agy2-fund-advisory/releases/download/data-latest"
 )
+DEFAULT_BUNDLE_RELEASE_MIRRORS: Tuple[str, ...] = (
+    "https://gh-proxy.com/https://github.com/deancyl/agy2-fund-advisory/releases/download/data-latest",
+    "https://ghfast.top/https://github.com/deancyl/agy2-fund-advisory/releases/download/data-latest",
+    "https://gh-proxy.org/https://github.com/deancyl/agy2-fund-advisory/releases/download/data-latest",
+    DEFAULT_GITHUB_RELEASE_BASE,
+)
 DEFAULT_NEWS_RELEASE_MIRRORS: Tuple[Tuple[str, str], ...] = (
     (
         "gh-proxy",
@@ -103,12 +109,16 @@ def extract_public_bundle_atomic(
     tar_path: Path,
     data_dir: Path,
     expected_sha256: Optional[str] = None,
+    require_sha256: bool = False,
 ) -> Dict[str, Any]:
     """
     严格白名单 + SHA256 + 原子落盘解压公共数据包：
     发现任何非白名单成员、路径穿越、软硬链接或哈希不匹配立即抛 ValueError 拒绝落盘。
     """
-    if expected_sha256 and not verify_sha256(tar_path, expected_sha256):
+    clean_sha = str(expected_sha256 or "").strip()
+    if require_sha256 and not clean_sha:
+        raise ValueError(f"Missing required SHA256 digest for bundle {tar_path.name}")
+    if clean_sha and not verify_sha256(tar_path, clean_sha):
         raise ValueError(f"SHA256 mismatch for bundle {tar_path.name}")
 
     allowed = set(PUBLIC_BUNDLE_WHITELIST)
@@ -179,8 +189,10 @@ def _candidate_base_urls() -> List[str]:
         v = os.environ.get(env_key, "").strip().rstrip("/")
         if v and v not in urls:
             urls.append(v)
-    if DEFAULT_GITHUB_RELEASE_BASE not in urls:
-        urls.append(DEFAULT_GITHUB_RELEASE_BASE)
+    for mirror_url in DEFAULT_BUNDLE_RELEASE_MIRRORS:
+        clean_url = mirror_url.rstrip("/")
+        if clean_url and clean_url not in urls:
+            urls.append(clean_url)
     return urls
 
 
@@ -222,6 +234,8 @@ def sync_public_bundle_with_fallback(
             bundle_name = str(manifest.get("bundle_file") or DEFAULT_BUNDLE_FILENAME)
             bundle_url = f"{base_url}/{bundle_name}"
             expected_sha = str(manifest.get("sha256") or "").strip()
+            if not expected_sha:
+                raise ValueError("Manifest missing required sha256 digest")
             bundle_bytes = http_get(bundle_url, max(eff_timeout, 20.0))
 
             with tempfile.TemporaryDirectory(prefix="agy2_bundle_") as td:
@@ -230,7 +244,8 @@ def sync_public_bundle_with_fallback(
                 ext = extract_public_bundle_atomic(
                     tar_path=tmp_tar,
                     data_dir=target_dir,
-                    expected_sha256=expected_sha or None,
+                    expected_sha256=expected_sha,
+                    require_sha256=True,
                 )
 
             try:

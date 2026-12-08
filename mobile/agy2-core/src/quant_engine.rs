@@ -599,21 +599,22 @@ fn optimize_model_weights(
     w
 }
 
-/// Deterministic Block-Bootstrap Monte Carlo (1,000 paths, 5-day return blocks, xorshift64)
-struct McStats {
-    hit_prob_pct: f64,
-    var95_dd_pct: f64,
-    cvar99_dd_pct: f64,
-    recovery_prob_3y_pct: f64,
-    t2r_p50: usize,
-    t2r_p75: usize,
-    t2r_p90: usize,
-    p2r_p50: usize,
-    p2r_p75: usize,
-    p2r_p90: usize,
+/// Deterministic Hybrid Monte Carlo (2,000 paths: 70% CBB block_len=10 + 30% truncated Student-t nu=5)
+/// Aligned with Python `WinRateEngine.monte_carlo_winrate`: end-of-period friction-adjusted target hit.
+pub(crate) struct McStats {
+    pub(crate) hit_prob_pct: f64,
+    pub(crate) var95_dd_pct: f64,
+    pub(crate) cvar99_dd_pct: f64,
+    pub(crate) recovery_prob_3y_pct: f64,
+    pub(crate) t2r_p50: usize,
+    pub(crate) t2r_p75: usize,
+    pub(crate) t2r_p90: usize,
+    pub(crate) p2r_p50: usize,
+    pub(crate) p2r_p75: usize,
+    pub(crate) p2r_p90: usize,
 }
 
-fn run_block_bootstrap_mc(nav: &[f64], hold_days: usize, target_ret_pct: f64) -> McStats {
+pub(crate) fn run_block_bootstrap_mc(nav: &[f64], hold_days: usize, target_ret_pct: f64) -> McStats {
     let mut rets = Vec::with_capacity(nav.len());
     for i in 1..nav.len() {
         if nav[i - 1] > 0.0 {
@@ -638,11 +639,37 @@ fn run_block_bootstrap_mc(nav: &[f64], hold_days: usize, target_ret_pct: f64) ->
         };
     }
 
-    let n_paths = 1000usize;
-    let block_len = 5usize;
-    let sim_days = hold_days.max(250).min(750);
+    let n_paths = 2000usize;
+    let n_cbb = (n_paths * 7) / 10; // 70% Circular Block Bootstrap (1,400 paths)
+    let block_len = 10usize;
+    let hold_days_eff = hold_days.max(1);
+    let sim_days = hold_days_eff.max(250).min(750);
     let target_mult = 1.0 + target_ret_pct / 100.0;
     let n_rets = rets.len();
+
+    // Historical mean & sample std (ddof=1) for Student-t (nu=5) jump-diffusion sleeve
+    let mu = rets.iter().sum::<f64>() / (n_rets as f64);
+    let var = if n_rets > 1 {
+        rets.iter().map(|r| (r - mu).powi(2)).sum::<f64>() / ((n_rets - 1) as f64)
+    } else {
+        0.0
+    };
+    let sigma = var.sqrt().max(1e-8);
+    let t5_unit_scale = (5.0_f64 / 3.0_f64).sqrt();
+
+    // Real trading friction multiplier aligned with Python WinRateEngine (A-class 10%-discount purchase + tiered redemption)
+    let purchase_fee = 0.0015_f64;
+    let cal_days = ((hold_days_eff as f64) * 365.0 / 250.0).round().max(1.0) as usize;
+    let redeem_fee = if cal_days < 7 {
+        0.015
+    } else if cal_days < 30 {
+        0.005
+    } else if cal_days < 365 {
+        0.0025
+    } else {
+        0.0
+    };
+    let friction_mult = (1.0 - redeem_fee) / (1.0 + purchase_fee);
 
     // Seed deterministically from series length & tail nav so results are 100% reproducible
     let mut state: u64 = 0x9E37_79B9_7F4A_7C15_u64
@@ -651,11 +678,27 @@ fn run_block_bootstrap_mc(nav: &[f64], hold_days: usize, target_ret_pct: f64) ->
     if state == 0 {
         state = 0xA5A5_5A5A_1234_5678;
     }
-    let mut next_u64 = || -> u64 {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state
+    let next_u64 = |st: &mut u64| -> u64 {
+        *st ^= *st << 13;
+        *st ^= *st >> 7;
+        *st ^= *st << 17;
+        *st
+    };
+    let next_unit_f64 = |st: &mut u64| -> f64 {
+        let v = ((next_u64(st) >> 11) as f64) * (1.0 / ((1u64 << 53) as f64));
+        v.clamp(1e-12, 1.0 - 1e-12)
+    };
+    let mut spare_norm: Option<f64> = None;
+    let mut next_std_normal = |st: &mut u64| -> f64 {
+        if let Some(z) = spare_norm.take() {
+            return z;
+        }
+        let u1 = next_unit_f64(st);
+        let u2 = next_unit_f64(st);
+        let mag = (-2.0 * u1.ln()).sqrt();
+        let theta = 2.0 * std::f64::consts::PI * u2;
+        spare_norm = Some(mag * theta.sin());
+        mag * theta.cos()
     };
 
     let mut hit_cnt = 0usize;
@@ -664,7 +707,8 @@ fn run_block_bootstrap_mc(nav: &[f64], hold_days: usize, target_ret_pct: f64) ->
     let mut t2r_list = Vec::with_capacity(n_paths);
     let mut p2r_list = Vec::with_capacity(n_paths);
 
-    for _ in 0..n_paths {
+    for path_idx in 0..n_paths {
+        let is_cbb = path_idx < n_cbb;
         let mut cur = 1.0_f64;
         let mut peak = 1.0_f64;
         let mut peak_day = 0usize;
@@ -672,24 +716,55 @@ fn run_block_bootstrap_mc(nav: &[f64], hold_days: usize, target_ret_pct: f64) ->
         let mut worst_trough_day = 0usize;
         let mut worst_peak_day = 0usize;
         let mut worst_peak_val = 1.0_f64;
-        let mut hit = false;
+        let mut hold_end_val = 1.0_f64;
         let mut day = 0usize;
 
         let mut path_vals = Vec::with_capacity(sim_days + 1);
         path_vals.push(1.0);
 
-        while day < sim_days {
-            let start = (next_u64() as usize) % n_rets;
-            for b in 0..block_len {
-                if day >= sim_days {
-                    break;
+        if is_cbb {
+            while day < sim_days {
+                let start = (next_u64(&mut state) as usize) % n_rets;
+                for b in 0..block_len {
+                    if day >= sim_days {
+                        break;
+                    }
+                    let r = rets[(start + b) % n_rets];
+                    cur = (cur * (1.0 + r)).max(0.01);
+                    day += 1;
+                    path_vals.push(cur);
+                    if day == hold_days_eff {
+                        hold_end_val = cur;
+                    }
+                    if cur > peak {
+                        peak = cur;
+                        peak_day = day;
+                    }
+                    let dd = (1.0 - cur / peak) * 100.0;
+                    if dd > worst_dd {
+                        worst_dd = dd;
+                        worst_trough_day = day;
+                        worst_peak_day = peak_day;
+                        worst_peak_val = peak;
+                    }
                 }
-                let r = rets[(start + b) % n_rets];
+            }
+        } else {
+            while day < sim_days {
+                let z0 = next_std_normal(&mut state);
+                let mut chi2_5 = 0.0_f64;
+                for _ in 0..5 {
+                    let zi = next_std_normal(&mut state);
+                    chi2_5 += zi * zi;
+                }
+                let t_raw = z0 / (chi2_5 / 5.0).max(1e-12).sqrt();
+                let t_unit = t_raw / t5_unit_scale;
+                let r = (mu + sigma * t_unit).clamp(-0.15, 0.15);
                 cur = (cur * (1.0 + r)).max(0.01);
                 day += 1;
                 path_vals.push(cur);
-                if day <= hold_days && cur >= target_mult {
-                    hit = true;
+                if day == hold_days_eff {
+                    hold_end_val = cur;
                 }
                 if cur > peak {
                     peak = cur;
@@ -704,7 +779,12 @@ fn run_block_bootstrap_mc(nav: &[f64], hold_days: usize, target_ret_pct: f64) ->
                 }
             }
         }
-        if hit {
+
+        if hold_days_eff > sim_days {
+            hold_end_val = cur.powf((hold_days_eff as f64) / (sim_days as f64));
+        }
+        let net_hold_mult = hold_end_val * friction_mult;
+        if net_hold_mult >= target_mult {
             hit_cnt += 1;
         }
         max_dds.push(worst_dd);
@@ -780,7 +860,8 @@ pub fn evaluate_weights_goal_analysis(
         return None;
     }
     let hold_days = ((horizon_months as f64) * 21.0).round() as usize;
-    let (hit, end_hit, no_loss, med, p05, p95, win_cnt) = rolling_goal_stats(&nav, hold_days, target_ret_pct);
+    let (hit, end_hit, no_loss, med, p05, p95, win_cnt, avg_reach_m) =
+        rolling_goal_stats(&nav, hold_days, target_ret_pct);
     let mc = run_block_bootstrap_mc(&nav, hold_days, target_ret_pct);
     let req_cagr = round1(
         ((1.0 + target_ret_pct / 100.0).powf(12.0 / (horizon_months.max(1) as f64)) - 1.0) * 100.0,
@@ -806,7 +887,7 @@ pub fn evaluate_weights_goal_analysis(
         "median_return_pct": med,
         "p05_worst_return_pct": p05,
         "p95_best_return_pct": p95,
-        "avg_reach_months": (horizon_months as f64 * 0.72).round()
+        "avg_reach_months": avg_reach_m
     }))
 }
 
@@ -863,9 +944,13 @@ fn extract_aligned_benchmark(lh: &CompactLakehouse, valid_dates: &[usize], bench
     out
 }
 
-fn rolling_goal_stats(nav: &[f64], hold_days: usize, target_ret_pct: f64) -> (f64, f64, f64, f64, f64, f64, usize) {
+fn rolling_goal_stats(
+    nav: &[f64],
+    hold_days: usize,
+    target_ret_pct: f64,
+) -> (f64, f64, f64, f64, f64, f64, usize, Option<f64>) {
     if nav.len() < 20 {
-        return (50.0, 50.0, 65.0, 5.0, -5.0, 18.0, 0);
+        return (50.0, 50.0, 65.0, 5.0, -5.0, 18.0, 0, None);
     }
     // Same v2.5.0 short-window fallback rule so 24m+ never returns bogus 0.0%
     let eff_hold = if nav.len() <= hold_days + 5 {
@@ -881,6 +966,8 @@ fn rolling_goal_stats(nav: &[f64], hold_days: usize, target_ret_pct: f64) -> (f6
     let mut hit_any = 0usize;
     let mut hit_end = 0usize;
     let mut no_loss = 0usize;
+    let mut reach_days_sum = 0.0_f64;
+    let mut reach_days_cnt = 0usize;
 
     for i in 0..(nav.len() - eff_hold) {
         let start = nav[i];
@@ -889,14 +976,22 @@ fn rolling_goal_stats(nav: &[f64], hold_days: usize, target_ret_pct: f64) -> (f6
         }
         let end_r = (nav[i + eff_hold] / start - 1.0) * 100.0;
         let mut max_in_win = end_r;
+        let mut first_reach: Option<usize> = None;
         for j in (i + 1)..=(i + eff_hold) {
             let r = (nav[j] / start - 1.0) * 100.0;
             if r > max_in_win {
                 max_in_win = r;
             }
+            if first_reach.is_none() && r >= eff_target {
+                first_reach = Some(j - i);
+            }
         }
         if max_in_win >= eff_target {
             hit_any += 1;
+            if let Some(rd) = first_reach {
+                reach_days_sum += (rd as f64) * scale;
+                reach_days_cnt += 1;
+            }
         }
         if end_r >= eff_target {
             hit_end += 1;
@@ -908,12 +1003,17 @@ fn rolling_goal_stats(nav: &[f64], hold_days: usize, target_ret_pct: f64) -> (f6
     }
     let cnt = end_rets.len();
     if cnt == 0 {
-        return (50.0, 50.0, 65.0, 5.0, -5.0, 18.0, 0);
+        return (50.0, 50.0, 65.0, 5.0, -5.0, 18.0, 0, None);
     }
     end_rets.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let median = end_rets[cnt / 2];
     let p05 = end_rets[((cnt as f64) * 0.05) as usize];
     let p95 = end_rets[(((cnt as f64) * 0.95) as usize).min(cnt - 1)];
+    let avg_reach_months = if reach_days_cnt > 0 {
+        Some(round1((reach_days_sum / (reach_days_cnt as f64)) / 21.0))
+    } else {
+        None
+    };
 
     (
         round1((hit_any as f64) * 100.0 / (cnt as f64)),
@@ -923,6 +1023,7 @@ fn rolling_goal_stats(nav: &[f64], hold_days: usize, target_ret_pct: f64) -> (f6
         round1(p05),
         round1(p95),
         cnt,
+        avg_reach_months,
     )
 }
 
@@ -1098,7 +1199,7 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
 
     // Rolling goal & strict 70/30 OOS
     let hold_days = ((req.horizon_months as f64) * 21.0).round() as usize;
-    let (hit_rate, end_hit_rate, no_loss_rate, med_ret, p05_ret, p95_ret, win_cnt) =
+    let (hit_rate, end_hit_rate, no_loss_rate, med_ret, p05_ret, p95_ret, win_cnt, avg_reach_m) =
         rolling_goal_stats(&full_nav, hold_days, req.target_return_pct);
     let oos_split = ((full_nav.len() as f64) * 0.70) as usize;
     let oos_nav = if oos_split + 25 < full_nav.len() {
@@ -1106,7 +1207,7 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
     } else {
         &full_nav[..]
     };
-    let (oos_hit, _, _, _, _, _, _) = rolling_goal_stats(oos_nav, hold_days, req.target_return_pct);
+    let (oos_hit, _, _, _, _, _, _, _) = rolling_goal_stats(oos_nav, hold_days, req.target_return_pct);
     let mc_stats = run_block_bootstrap_mc(&full_nav, hold_days, req.target_return_pct);
 
     // Multi-regime Walk-Forward splits (2021-2026 including 2022 bear market)
@@ -1372,7 +1473,7 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
             "median_return_pct": med_ret,
             "p05_worst_return_pct": p05_ret,
             "p95_best_return_pct": p95_ret,
-            "avg_reach_months": (req.horizon_months as f64 * 0.72).round()
+            "avg_reach_months": avg_reach_m
         },
         "solver_audit": solver_audit,
         "walk_forward_audit": {

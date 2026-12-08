@@ -1,4 +1,4 @@
-use chrono::{Datelike, NaiveDate, Weekday};
+use chrono::{Datelike, Duration as ChronoDuration, NaiveDate, Timelike, Utc, Weekday};
 use serde_json::json;
 use std::collections::HashSet;
 use std::path::Path;
@@ -84,6 +84,37 @@ impl TradeCalendar {
             return !matches!(d.weekday(), Weekday::Sat | Weekday::Sun);
         }
         false
+    }
+
+    /// 返回截至 `now_ymd`（结合是否已过 15:00 收盘）的最近一个已收盘交易日 YYYY-MM-DD
+    pub fn latest_completed_trade_date(&self, now_ymd: &str, after_close: bool) -> String {
+        let clean = now_ymd.trim();
+        let iso = if clean.len() == 8 && clean.chars().all(|c| c.is_ascii_digit()) {
+            format!("{}-{}-{}", &clean[0..4], &clean[4..6], &clean[6..8])
+        } else {
+            clean.chars().take(10).collect::<String>()
+        };
+        if after_close && self.is_trade_day(&iso) {
+            return iso;
+        }
+        if let Ok(base) = NaiveDate::parse_from_str(&iso, "%Y-%m-%d") {
+            for back in 1..=30 {
+                let d = base - ChronoDuration::days(back);
+                let cand = d.format("%Y-%m-%d").to_string();
+                if self.is_trade_day(&cand) {
+                    return cand;
+                }
+            }
+        }
+        self.max_date.clone().unwrap_or(iso)
+    }
+
+    /// 按北京时间（UTC+8）计算当前最近已收盘交易日（15:00 及之后视作当日已收盘）
+    pub fn current_cn_completed_trade_date(&self) -> String {
+        let bj_now = Utc::now() + ChronoDuration::hours(8);
+        let bj_ymd = bj_now.format("%Y-%m-%d").to_string();
+        let after_close = bj_now.hour() >= 15;
+        self.latest_completed_trade_date(&bj_ymd, after_close)
     }
 
     /// 原子落盘 `<app_data_dir>/briefings/trade_calendar.json` 供 Android Kotlin 闹钟/Worker 读取

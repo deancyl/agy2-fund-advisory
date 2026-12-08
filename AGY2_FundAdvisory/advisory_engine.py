@@ -4217,9 +4217,29 @@ def compute_ten_dimension_votes(
     _is_macro_stale = False
     if _snap_date_str:
         try:
-            _lag_days = (_dt_fresh.now().date() - _dt_fresh.strptime(_snap_date_str, "%Y-%m-%d").date()).days
-            if _lag_days > 5:
-                _is_macro_stale = True
+            _today_date = _dt_fresh.now().date()
+            _snap_date = _dt_fresh.strptime(_snap_date_str, "%Y-%m-%d").date()
+            if _snap_date < _today_date:
+                _trade_lag = None
+                try:
+                    try:
+                        from trading_calendar import CalendarParser as _CalParser
+                    except ImportError:
+                        from AGY2_FundAdvisory.trading_calendar import CalendarParser as _CalParser
+                    _cal = _CalParser()
+                    if _cal.total_count() > 0:
+                        _td_cnt = _cal.count_trade_days(_snap_date, _today_date)
+                        _trade_lag = max(0, int(_td_cnt) - 1)
+                except Exception:
+                    _trade_lag = None
+                if _trade_lag is not None:
+                    if _trade_lag > 3:
+                        _is_macro_stale = True
+                else:
+                    # 交易日历不可用时的保守自然日兜底（兼容春节/国庆 8~10 天长假）
+                    _lag_days = (_today_date - _snap_date).days
+                    if _lag_days > 10:
+                        _is_macro_stale = True
         except Exception:
             pass
 

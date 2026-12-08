@@ -1,5 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  DEFAULT_L1_COOLDOWN_MS,
+  DEFAULT_L3_COOLDOWN_MS,
+  evaluateProactiveRefreshAction,
+  getBeijingClockParts,
+  type RefreshLevel,
+} from '../utils/refreshStateMachine';
+import {
   api,
   type BacktestCurvesResponse,
   type BenchmarkHorizonSummary,
@@ -132,6 +139,8 @@ interface WorkbenchContextValue {
   overview: OverviewResponse | null;
   overviewError: string;
   lakehouse: LakehouseStatus | null;
+  refreshLevel: RefreshLevel;
+  lakehouseOutdatedHint: string;
   refreshing: boolean;
   refreshTick: number;
   syncingDaily: boolean;
@@ -247,9 +256,15 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [overviewError, setOverviewError] = useState<string>('');
   const [lakehouse, setLakehouse] = useState<LakehouseStatus | null>(null);
+  const [refreshLevel, setRefreshLevel] = useState<RefreshLevel>('L1');
+  const [lakehouseOutdatedHint, setLakehouseOutdatedHint] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
   const [syncingDaily, setSyncingDaily] = useState(false);
+  const syncingDailyRef = useRef(false);
+  const lastL1AtRef = useRef<number>(Date.now());
+  const lastL2DateRef = useRef<string>('');
+  const lastL3AtRef = useRef<number>(0);
 
   // 量化求解器参数（顶层常驻保活；前端首屏默认低费指数核心 + C3 2年+15% 务实目标）
   const [riskLevel, setRiskLevelState] = useState('C3');
@@ -348,7 +363,10 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         }
       } catch (e) {
         const msg = e instanceof Error ? e.message : '后端连接失败，请确认 api_server 已启动';
-        if (mountedRef.current) setOverviewError(msg);
+        if (mountedRef.current) {
+          setOverviewError(msg);
+          setRefreshLevel('L4');
+        }
         pushToast(msg, 'error');
       } finally {
         if (mountedRef.current) setRefreshing(false);
@@ -648,33 +666,120 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     [activeLedgerId, loadCore, pushToast]
   );
 
-  const syncLakehouseDaily = useCallback(async () => {
+  const runLakehouseDailySync = useCallback(async (silent: boolean) => {
+    if (syncingDailyRef.current) return;
+    syncingDailyRef.current = true;
     setSyncingDaily(true);
+    setRefreshLevel('L3');
+    lastL3AtRef.current = Date.now();
     try {
       const res = await api.syncLakehouseDaily(30);
       if (!mountedRef.current) return;
       if (res.status === 'cooldown' || res.status === 'cooldown_skipped') {
-        pushToast(res.message || '冷却期内无需重复同步', 'default');
+        if (!silent) pushToast(res.message || '冷却期内无需重复同步', 'default');
       } else if (res.status === 'up_to_date') {
         const ch = res.sync_channel === 'remote_bundle_manifest' ? 'GitHub 云端包' : '本地湖仓';
-        pushToast(`${ch}已是最新交易日（${res.latest_date || lakehouse?.latest_date || ''}）`, 'success');
+        if (!silent) {
+          pushToast(`${ch}已是最新交易日（${res.latest_date || lakehouse?.latest_date || ''}）`, 'success');
+        }
+        const st = await api.getLakehouseStatus().catch(() => null);
+        if (mountedRef.current && st) setLakehouse(st);
       } else if (res.status === 'updated') {
         const ch =
           res.sync_channel === 'remote_bundle'
-            ? 'GitHub 云端包 data-latest'
+            ? '云端包 data-latest'
             : `本机直连东财（${res.requests_used || 6} 次批量请求）`;
-        pushToast(`同步完成：更新至 ${res.latest_date || ''} · 来源：${ch}`, 'success');
-        const st = await api.getLakehouseStatus();
-        if (mountedRef.current) setLakehouse(st);
-      } else {
+        const latestLabel = res.latest_date || '';
+        pushToast(`湖仓已更新至 ${latestLabel} · 来源：${ch}，已自动联动刷新估值`, 'success');
+        const st = await api.getLakehouseStatus().catch(() => null);
+        if (mountedRef.current && st) setLakehouse(st);
+        if (mountedRef.current) {
+          setLakehouseOutdatedHint(
+            latestLabel ? `湖仓已更新至 ${latestLabel}，建议在量化实验室重算最新方案` : '湖仓已更新，建议重算方案'
+          );
+          setRefreshTick((t) => t + 1);
+        }
+        await loadCore(activeLedgerId || undefined, true);
+      } else if (!silent) {
         pushToast(res.message || '同步状态已刷新', 'default');
       }
+      if (mountedRef.current) setRefreshLevel('L1');
     } catch (e) {
-      pushToast(e instanceof Error ? e.message : '盘后安全日更失败', 'error');
+      if (mountedRef.current) setRefreshLevel('L4');
+      if (!silent) {
+        pushToast(e instanceof Error ? e.message : '盘后安全日更失败', 'error');
+      }
     } finally {
+      syncingDailyRef.current = false;
       if (mountedRef.current) setSyncingDaily(false);
     }
-  }, [lakehouse, pushToast]);
+  }, [activeLedgerId, lakehouse, loadCore, pushToast]);
+
+  const syncLakehouseDaily = useCallback(async () => {
+    await runLakehouseDailySync(false);
+  }, [runLakehouseDailySync]);
+
+  // 4 级主动刷新与盘后自动湖仓静默同步调度（页面隐藏自动暂停，断网降级 L4）
+  useEffect(() => {
+    const runTick = () => {
+      if (!mountedRef.current) return;
+      const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+      const documentHidden = typeof document !== 'undefined' && document.hidden;
+      const decision = evaluateProactiveRefreshAction({
+        now: new Date(),
+        documentHidden,
+        isOnline,
+        lakehouse,
+        lastL1AtMs: lastL1AtRef.current,
+        lastL2Date: lastL2DateRef.current,
+        lastL3AtMs: lastL3AtRef.current,
+        hasUnofficialHoldings: Boolean(overview && !overview.is_official_nav),
+        l1CooldownMs: DEFAULT_L1_COOLDOWN_MS,
+        l3CooldownMs: DEFAULT_L3_COOLDOWN_MS,
+      });
+
+      if (decision.level === 'L4') {
+        setRefreshLevel('L4');
+        return;
+      }
+      if (decision.level === 'L3') {
+        void runLakehouseDailySync(true);
+      } else if (decision.level === 'L2') {
+        lastL2DateRef.current = getBeijingClockParts().ymd;
+        setRefreshLevel('L2');
+        void loadCore(activeLedgerId || undefined, true).then(() => {
+          if (mountedRef.current) {
+            setRefreshTick((t) => t + 1);
+            setRefreshLevel('L1');
+          }
+        });
+      } else if (decision.level === 'L1') {
+        lastL1AtRef.current = Date.now();
+        setRefreshLevel('L1');
+        void loadCore(activeLedgerId || undefined, true);
+      }
+    };
+
+    const bootTimer = window.setTimeout(runTick, 1800);
+    const intervalId = window.setInterval(runTick, 60 * 1000);
+    const onOnline = () => {
+      if (mountedRef.current) {
+        setRefreshLevel('L1');
+        runTick();
+      }
+    };
+    const onOffline = () => {
+      if (mountedRef.current) setRefreshLevel('L4');
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.clearTimeout(bootTimer);
+      window.clearInterval(intervalId);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [activeLedgerId, lakehouse, loadCore, overview, runLakehouseDailySync]);
 
   // A/B 快照管理（强绑定湖仓截止日与固定双口径指标）
   const saveCurrentSnapshot = useCallback(
@@ -1035,6 +1140,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     overview,
     overviewError,
     lakehouse,
+    refreshLevel,
+    lakehouseOutdatedHint,
     refreshing,
     refreshTick,
     syncingDaily,

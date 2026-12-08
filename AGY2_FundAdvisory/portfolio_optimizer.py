@@ -1221,9 +1221,51 @@ class WinRateOptimizer:
         except Exception:
             w_opt = x0
 
-        w_opt = np.clip(w_opt, min_w, max_w)
-        w_opt /= np.sum(w_opt)
+        w_opt = self._project_box_simplex(w_opt, min_w, max_w)
         return _normalize_weights_strict({c: float(w) for c, w in zip(codes, w_opt)})
+
+    @staticmethod
+    def _project_box_simplex(
+        w: np.ndarray,
+        min_w: float,
+        max_w: float,
+        tol: float = 1e-12,
+        max_iter: int = 80,
+    ) -> np.ndarray:
+        """欧几里得盒约束单纯形投影：严格保证 sum(w)==1 且 min_w <= w_i <= max_w。"""
+        arr = np.asarray(w, dtype=np.float64).copy()
+        n = arr.size
+        if n == 0:
+            return arr
+        if n == 1:
+            return np.array([1.0], dtype=np.float64)
+        lo_bound = max(0.0, float(min_w))
+        hi_bound = min(1.0, float(max_w))
+        if lo_bound > hi_bound or lo_bound * n > 1.0 + 1e-9 or hi_bound * n < 1.0 - 1e-9:
+            return np.full(n, 1.0 / n, dtype=np.float64)
+
+        arr = np.where(np.isfinite(arr), arr, 1.0 / n)
+        low = float(np.min(arr) - hi_bound) - 1.0
+        high = float(np.max(arr) - lo_bound) + 1.0
+        for _ in range(max_iter):
+            mid = 0.5 * (low + high)
+            proj = np.clip(arr - mid, lo_bound, hi_bound)
+            s = float(np.sum(proj))
+            if abs(s - 1.0) <= tol:
+                return proj
+            if s > 1.0:
+                low = mid
+            else:
+                high = mid
+        proj = np.clip(arr - 0.5 * (low + high), lo_bound, hi_bound)
+        s = float(np.sum(proj))
+        if s > 0 and abs(s - 1.0) > 1e-9:
+            diff = 1.0 - s
+            slack = (hi_bound - proj) if diff > 0 else (proj - lo_bound)
+            tot_slack = float(np.sum(slack))
+            if tot_slack > 1e-12:
+                proj = np.clip(proj + diff * (slack / tot_slack), lo_bound, hi_bound)
+        return proj
 
     def _compute_black_litterman_weights(
         self,
@@ -1306,8 +1348,7 @@ class WinRateOptimizer:
         except Exception:
             w_opt = x0
 
-        w_opt = np.clip(w_opt, min_w, max_w)
-        w_opt /= np.sum(w_opt)
+        w_opt = self._project_box_simplex(w_opt, min_w, max_w)
         return _normalize_weights_strict({c: float(w) for c, w in zip(codes, w_opt)})
 
     def _optimize_by_model_type(

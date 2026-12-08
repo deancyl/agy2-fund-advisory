@@ -133,6 +133,8 @@ export interface LakehouseStatus {
   status: string;
   synced_at?: string;
   latest_date?: string;
+  latest_completed_trade_date?: string;
+  needs_sync?: boolean;
   start_date?: string;
   trading_days?: number;
   elite_fund_count?: number;

@@ -1171,16 +1171,47 @@ def compute_three_way_return_attribution(
     am_df = pd.read_parquet(aligned_path).sort_values("date") if aligned_path.exists() else pd.DataFrame()
     nav_df = pd.read_parquet(nav_path).sort_index() if nav_path.exists() else pd.DataFrame()
 
+    try:
+        try:
+            from trading_calendar import CalendarParser as _PTCalParser
+        except ImportError:
+            from AGY2_FundAdvisory.trading_calendar import CalendarParser as _PTCalParser
+        _cal_parser = _PTCalParser()
+        if _cal_parser.total_count() <= 0:
+            _cal_parser = None
+    except Exception:
+        _cal_parser = None
+    _cal_today = datetime.now().date()
+
+    def _calendar_to_trade_lookback(cal_days: int) -> int:
+        d_clamped = max(1, min(int(cal_days), 750))
+        if _cal_parser is not None:
+            try:
+                start_d = _cal_today - timedelta(days=d_clamped)
+                td_cnt = int(_cal_parser.count_trade_days(start_d, _cal_today))
+                if td_cnt >= 2:
+                    return td_cnt - 1
+            except Exception:
+                pass
+        return max(1, int(round(d_clamped * 242.0 / 365.0)))
+
     def _window_return_pct(col: str, days: int) -> float:
         d_clamped = max(1, min(int(days), 750))
+        eff_col = col
         if col == "BOND_PROXY":
-            return round(3.2 * (d_clamped / 252.0), 4)
-        if am_df.empty or col not in am_df.columns:
+            if not am_df.empty and "H11009" in am_df.columns:
+                eff_col = "H11009"
+            elif not am_df.empty and "930609" in am_df.columns:
+                eff_col = "930609"
+            else:
+                # 仅在离线缺失债券指数列时兜底（按自然日 365 折算）
+                return round(3.2 * (d_clamped / 365.0), 4)
+        if am_df.empty or eff_col not in am_df.columns:
             return 0.0
-        s = pd.to_numeric(am_df[col], errors="coerce").dropna()
+        s = pd.to_numeric(am_df[eff_col], errors="coerce").dropna()
         if len(s) < 2:
             return 0.0
-        lookback = min(len(s) - 1, max(1, int(round(d_clamped * 0.68))))
+        lookback = min(len(s) - 1, _calendar_to_trade_lookback(d_clamped))
         v0 = float(s.iloc[-1 - lookback])
         v1 = float(s.iloc[-1])
         return round((v1 / v0 - 1.0) * 100.0, 4) if v0 > 0 else 0.0
@@ -1191,7 +1222,7 @@ def compute_three_way_return_attribution(
         s = pd.to_numeric(nav_df[code], errors="coerce").dropna()
         if len(s) < 2:
             return None
-        lookback = min(len(s) - 1, max(1, int(round(max(1, min(int(days), 750)) * 0.68))))
+        lookback = min(len(s) - 1, _calendar_to_trade_lookback(days))
         v0 = float(s.iloc[-1 - lookback])
         v1 = float(s.iloc[-1])
         return round((v1 / v0 - 1.0) * 100.0, 4) if v0 > 0 else None

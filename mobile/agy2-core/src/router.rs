@@ -69,7 +69,13 @@ impl Agy2Engine {
                 }
             }
         }
-        let fetched = live_net::fetch_batch_fund_quotes(codes);
+        let cutoff = self
+            .lakehouse
+            .lock()
+            .ok()
+            .map(|lh| TradeCalendar::from_dates(&lh.meta.trade_calendar).current_cn_completed_trade_date())
+            .unwrap_or_else(|| TradeCalendar::from_dates(&[]).current_cn_completed_trade_date());
+        let fetched = live_net::fetch_batch_fund_quotes_with_cutoff(codes, &cutoff);
         if !fetched.is_empty() {
             self.store.ingest_valuation_quotes(&fetched);
             if let Ok(mut guard) = self.quote_cache.lock() {
@@ -196,7 +202,7 @@ impl Agy2Engine {
         match (m.as_str(), path) {
             ("GET", "/api/v1/health") => Ok(json!({
                 "status": "ok",
-                "version": "2.8.5",
+                "version": "2.8.6",
                 "engine": "rust_full_quant_core",
                 "fund_count": lh.meta.n_funds,
                 "latest_date": lh.meta.end_date,
@@ -206,10 +212,17 @@ impl Agy2Engine {
             ("GET", "/api/v1/lakehouse/status") => {
                 let active_cnt = lh.meta.funds.iter().filter(|f| !f.is_index_eligible).count();
                 let idx_cnt = lh.meta.funds.iter().filter(|f| f.is_index_eligible).count();
+                let completed_td = TradeCalendar::from_dates(&lh.meta.trade_calendar)
+                    .current_cn_completed_trade_date();
+                let needs_sync = !lh.meta.end_date.is_empty()
+                    && !completed_td.is_empty()
+                    && lh.meta.end_date.as_str() < completed_td.as_str();
                 Ok(json!({
                     "status": "ready",
                     "synced_at": lh.meta.end_date,
                     "latest_date": lh.meta.end_date,
+                    "latest_completed_trade_date": completed_td,
+                    "needs_sync": needs_sync,
                     "start_date": lh.meta.start_date,
                     "trading_days": lh.meta.n_dates,
                     "elite_fund_count": lh.meta.n_funds,

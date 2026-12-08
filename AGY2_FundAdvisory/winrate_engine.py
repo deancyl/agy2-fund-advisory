@@ -1071,9 +1071,13 @@ def simulate_monte_carlo_block_bootstrap_stress(
     nav_series = df_bt["strategy_nav"].dropna() if "strategy_nav" in df_bt.columns else pd.Series(dtype=float)
     raw_rets = nav_series.pct_change().dropna().values
     returns = raw_rets[np.isfinite(raw_rets)]
+    sample_days = int(len(returns))
+    rng = np.random.RandomState(random_seed) if random_seed is not None else np.random.RandomState()
+    is_fallback = False
 
     if len(returns) < 20:
-        returns = np.random.normal(0.0001, 0.012, 1000)
+        is_fallback = True
+        returns = rng.normal(0.0001, 0.012, 1000)
 
     n_ret = len(returns)
     n_sim = max(100, int(n_simulations))
@@ -1082,7 +1086,6 @@ def simulate_monte_carlo_block_bootstrap_stress(
     n_blocks = int(np.ceil(h_days / b_size))
 
     # NumPy 向量化 Circular Block Bootstrap
-    rng = np.random.RandomState(random_seed) if random_seed is not None else np.random.RandomState()
     st_indices = rng.randint(0, n_ret, size=(n_sim, n_blocks))
     offsets = np.arange(b_size)
     all_idx = (st_indices[:, :, None] + offsets).reshape(n_sim, n_blocks * b_size) % n_ret
@@ -1149,6 +1152,8 @@ def simulate_monte_carlo_block_bootstrap_stress(
         "n_simulations": n_sim,
         "block_size": b_size,
         "horizon_days": h_days,
+        "is_fallback": is_fallback,
+        "sample_days": sample_days,
         "var_95_pct": round(var_95_pct, 2),
         "var_99_pct": round(var_99_pct, 2),
         "cvar_99_pct": round(cvar_99_pct, 2),

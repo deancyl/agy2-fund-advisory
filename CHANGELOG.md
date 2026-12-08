@@ -1,5 +1,22 @@
 # Changelog
 
+## [v2.8.6] - 2026-12-08
+
+### 底层量化数学口径硬化 × 跨端 2,000 路径混合蒙特卡洛对齐 × 4 级主动刷新与湖仓自动同步状态机
+- **Python 底层量化引擎边界修复与防静默吞错**：
+  - `portfolio_optimizer.py`：抽取欧几里得盒约束单纯形投影 `_project_box_simplex`，替换 ERC 与 Black-Litterman 的单次 `clip` 归一化，严格满足权重和 `1.0` 且全部落在 `[min_w, max_w]` 内；
+  - `advisory_engine.py`：十维宏观新鲜度判定改用 `CalendarParser().count_trade_days(...) - 1 > 3`，彻底消除春节/国庆等长假后首个交易日误判 `stale`；
+  - `paper_trading_verifier.py`：三归因纯债基准 `BOND_PROXY` 优先读取 `aligned_matrix_total_return.parquet` 中的真实 `H11009`（兜底 `930609`）区间收益，并以真实交易日历替代 `0.68` 近似折算；
+  - `winrate_engine.py` & `goal_driven_selector.py`：压力测试短样本兜底改用隔离局部 `rng` 并显式标出 `is_fallback` 与 `sample_days`；`evaluate_goal_achievement` 替换裸 `except: pass`，记录告警日志并透出 `eval_error`；
+  - `remote_bundle_sync.py`：为 `data-latest` 湖仓同步内置国内免代理镜像链（`gh-proxy.com` / `ghfast.top` / `gh-proxy.org`），强制远端 `manifest.json` 校验非空 `sha256` 摘要（缺省即拒收并无缝回退）。
+- **Android Rust `agy2-core` 官方净值主权与混合蒙特卡洛跨端对齐**：
+  - `trade_calendar.rs` & `live_net.rs` & `router.rs`：新增北京时间 15:00 收盘界限 `latest_completed_trade_date` 与可单测 `parse_fund_mnf_quote`，严格执行宪法第二条官方净值主权——仅当 `PDATE >= latest_completed_trade_date` 置 `is_official_nav = true`，盘后当日净值未出且无 `GSZ` 时绝不沿用昨日 `NAVCHGRT` 冒充今日；
+  - `quant_engine.rs`：`run_block_bootstrap_mc` 升级为 **2,000 路径（70% CBB `block_len=10` + 30% 截断 Student-t $\nu=5$ `[-0.15, +0.15]`）+ 真实申赎摩擦扣费 + 期末达标口径**（Release 实测仅 `30ms`），并将 `avg_reach_months` 两处硬编码 `0.72` 全部改为 `rolling_goal_stats` 实算。
+- **三端一致的 4 级主动刷新与自动湖仓同步状态机**：
+  - `api_server.py`、`router.rs` 与 `web/src/api/client.ts`：统一在 `/api/v1/lakehouse/status` 透出 `latest_completed_trade_date` 与 `needs_sync`；
+  - 新增 `web/src/utils/refreshStateMachine.ts` 并接入 `WorkbenchContext.tsx`：建立「L1 盘中 90s 防抖极速估值 → L2 盘后 20:00–22:00 官方净值单次回检 → L3 湖仓滞后 30 分钟冷却静默热更（`updated` 后自动联动 `loadCore` + `refreshTick` + 过期方案提示）→ L4 断网离线降级与联网自愈」四级非阻塞调度，页面隐藏自动暂停零后台耗电。
+- **回归门禁**：新增 `tests/test_v286_quant_mc_and_sync.py`（7 项）与 Rust `test_v286_mc_parity_official_nav_and_lakehouse_sync` 并合入 CI 质量门禁。
+
 ## [v2.8.5] - 2026-12-02
 
 ### 手机端专属（< 768px）展示、布局、触控目标与底部弹窗深度优化（桌面端零改动）
