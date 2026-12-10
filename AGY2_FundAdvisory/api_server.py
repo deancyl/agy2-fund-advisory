@@ -1308,7 +1308,7 @@ def api_v1_rebalance(
         name = str(it.get("fund_name", "") or it.get("name", "") or cm.get("fund_name") or code)
         meta = CORE_STRATEGY_POOL.get(code, {})
         d_lim = float(cm.get("daily_limit") or meta.get("daily_limit", 1e8))
-        is_qdii = bool(pm.is_qdii_fund(code, name)) if hasattr(pm, "is_qdii_fund") else ("纳斯达克" in name or "标普" in name)
+        is_qdii = bool(pm.is_qdii_fund(code, name)) if hasattr(pm, "is_qdii_fund") else ("QDII" in name.upper() or "纳斯达克" in name or "标普500" in name)
         settlement = execution_tracker.estimate_settlement_timeline("BUY", is_qdii=is_qdii)
         if amt > d_lim and d_lim < 1e7:
             cal = execution_tracker.split_quota_dca_calendar(code, name, amt, daily_limit=d_lim)

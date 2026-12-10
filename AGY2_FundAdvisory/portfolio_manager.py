@@ -575,13 +575,33 @@ from valuation_engine import (
 
 class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
     @staticmethod
+    def is_domestic_branded_a_share(fund_name: str = "") -> bool:
+        """识别由标普/道琼斯/MSCI冠名但实际跟踪中国A股的纯国内指数基金（如 008163 标普中国A股红利低波50），严禁误判为海外QDII"""
+        n = str(fund_name or "").strip()
+        if not n:
+            return False
+        nu = n.upper()
+        if "QDII" in nu or "美国" in n or "美股" in n or "标普500" in n or "纳斯达克" in n or "纳指" in n:
+            return False
+        if any(k in n for k in ("标普中国", "标普A股", "中国A股", "道琼斯中国", "MSCI中国A")):
+            return True
+        if "标普红利" in n or ("标普" in n and ("红利低波" in n or "A股" in nu)):
+            return True
+        return False
+
+    @staticmethod
     def is_qdii_fund(fund_code: str, fund_name: str = "") -> bool:
-        """识别是否为跨时区 QDII 基金"""
+        """识别是否为跨时区 QDII 基金（先排除标普/道琼斯冠名的纯中国A股基金）"""
         c = str(fund_code or "").strip().zfill(6)
         n = str(fund_name or "").strip()
         if c in ("050025", "001071", "013402", "006075", "006479", "017436", "017437"):
             return True
-        if any(k in n for k in ["QDII", "标普", "纳斯达克", "美股", "纳指", "恒生", "海外", "全球"]):
+        if PortfolioManager.is_domestic_branded_a_share(n):
+            return False
+        nu = n.upper()
+        if "QDII" in nu or any(
+            k in n for k in ["标普500", "标普生物", "标普信息", "标普医疗", "标普油气", "标普消费", "纳斯达克", "美股", "纳指", "恒生", "海外", "全球"]
+        ):
             return True
         return False
 
@@ -605,7 +625,9 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
         """根据基金类型动态附加盘中估值可信度标识"""
         c = str(fund_code or "").strip().zfill(6)
         n = str(fund_name or "").strip()
-        if c in ("050025", "001071") or any(k in n for k in ["标普", "纳斯达克", "美股", "纳指"]):
+        if PortfolioManager.is_domestic_branded_a_share(n):
+            return "指数高准度"
+        if c in ("050025", "001071") or any(k in n for k in ["标普500", "标普生物", "标普信息", "纳斯达克", "美股", "纳指"]):
             return "美股休市·看隔夜期指"
         elif c in ("013402",) or any(k in n for k in ["恒生", "港股"]):
             return "港股盘中高准度"
@@ -2232,7 +2254,7 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
                 if rem_amt > 0:
                     eff_lim = daily_lim if daily_lim > 0 else 1000.0
                     est_days = max(2, int(np.ceil(rem_amt / eff_lim)))
-                    sec_name = "QDII" if any(k in role_desc or k in name for k in ["标普", "纳斯达克", "QDII", "海外"]) else "该赛道"
+                    sec_name = "QDII" if (PortfolioManager.is_qdii_fund(code, name) or any(k in role_desc for k in ["QDII", "海外", "美股"])) else "该赛道"
                     dca_msg = f"剩余¥{int(rem_amt)}受全市场{sec_name}限额约束，建议分{est_days}个交易日定投买入，或暂存货币/黄金底仓"
                     dca_plans.append(dca_msg)
             else:
@@ -2846,7 +2868,7 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
             if any(k in name for k in ["红利", "低波", "高股息", "价值"]):
                 h.transition_tag = "同风格替代保留 (红利价值仓)"
                 continue
-            elif any(k in name for k in ["标普", "纳斯达克", "海外", "QDII", "全球"]):
+            elif PortfolioManager.is_qdii_fund(h.fund_code, name):
                 h.transition_tag = "同风格替代保留 (海外对冲仓)"
                 continue
             elif any(k in name for k in ["纯债", "稳益", "回报", "债券", "中债"]):

@@ -672,11 +672,25 @@ pub fn evaluate_holdings_and_radar(
                 let meta = &lh.meta.funds[idx];
                 (n, c, meta.bucket_10.as_str(), meta.asset_class.as_str(), ratio)
             } else {
+                let is_domestic_sp = !h.fund_name.to_uppercase().contains("QDII")
+                    && !h.fund_name.contains("美国")
+                    && !h.fund_name.contains("美股")
+                    && !h.fund_name.contains("标普500")
+                    && (h.fund_name.contains("标普中国")
+                        || h.fund_name.contains("标普A股")
+                        || h.fund_name.contains("中国A股")
+                        || h.fund_name.contains("标普红利")
+                        || (h.fund_name.contains("标普") && h.fund_name.contains("红利低波")));
                 let infer_cls = if h.fund_name.contains("债") || h.fund_name.contains("货币") {
                     "bond"
                 } else if h.fund_name.contains("黄金") {
                     "gold"
-                } else if h.fund_name.contains("纳斯达克") || h.fund_name.contains("标普") || h.fund_name.contains("恒生") || h.fund_name.contains("QDII") {
+                } else if !is_domestic_sp
+                    && (h.fund_name.contains("纳斯达克")
+                        || h.fund_name.contains("标普500")
+                        || h.fund_name.contains("恒生")
+                        || h.fund_name.to_uppercase().contains("QDII"))
+                {
                     "global"
                 } else {
                     "equity"

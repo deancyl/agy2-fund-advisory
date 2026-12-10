@@ -301,11 +301,13 @@ fn preferred_buckets_for(tier: &str, model: &str) -> Vec<&'static str> {
         ("C2", "dividend_defense") => vec!["bond", "short_bond", "dividend_low_vol", "gold_commodity", "broad_index", "bond_plus"],
         ("C2", _) => vec!["bond", "short_bond", "bond_plus", "dividend_low_vol", "gold_commodity", "broad_index"],
         ("C3", "dividend_defense") => vec!["dividend_low_vol", "bond", "broad_index", "gold_commodity", "us_global", "short_bond"],
-        ("C3", "risk_parity") => vec!["bond", "gold_commodity", "dividend_low_vol", "broad_index", "us_global", "short_bond"],
-        ("C3", _) => vec!["broad_index", "dividend_low_vol", "bond", "gold_commodity", "us_global", "hk_offshore", "quant_mid_small"],
-        ("C4", "barbell_growth") => vec!["broad_index", "sector_tech", "us_global", "dividend_low_vol", "gold_commodity", "bond", "quant_mid_small"],
-        ("C4", _) => vec!["broad_index", "dividend_low_vol", "us_global", "quant_mid_small", "gold_commodity", "sector_tech", "bond"],
-        ("C5", _) => vec!["broad_index", "sector_tech", "us_global", "quant_mid_small", "hk_offshore", "dividend_low_vol", "gold_commodity"],
+        ("C3", "risk_parity") => vec!["bond", "gold_commodity", "dividend_low_vol", "broad_index", "quant_mid_small", "us_global"],
+        ("C3", _) => vec!["broad_index", "dividend_low_vol", "bond", "sector_tech", "gold_commodity", "quant_mid_small", "us_global"],
+        ("C4", "dividend_defense") => vec!["dividend_low_vol", "broad_index", "bond", "gold_commodity", "us_global", "quant_mid_small"],
+        ("C4", "barbell_growth") => vec!["sector_tech", "broad_index", "quant_mid_small", "us_global", "dividend_low_vol", "gold_commodity", "bond"],
+        ("C4", _) => vec!["broad_index", "sector_tech", "quant_mid_small", "dividend_low_vol", "us_global", "gold_commodity", "bond"],
+        ("C5", "dividend_defense") => vec!["dividend_low_vol", "broad_index", "us_global", "quant_mid_small", "gold_commodity", "bond"],
+        ("C5", _) => vec!["sector_tech", "quant_mid_small", "broad_index", "us_global", "dividend_low_vol", "gold_commodity", "hk_offshore"],
         _ => vec!["broad_index", "dividend_low_vol", "bond", "gold_commodity", "us_global", "quant_mid_small"],
     }
 }
@@ -503,8 +505,28 @@ fn optimize_model_weights(
 
     let bond_target = target_bond_share(tier, model);
     let is_bond: Vec<bool> = chosen.iter().map(|s| s.style_cluster == "rates_bond").collect();
+    let is_growth: Vec<bool> = chosen
+        .iter()
+        .map(|s| {
+            s.style_cluster == "growth_sector"
+                || s.bucket == "quant_mid_small"
+                || s.bucket == "sector_tech"
+                || s.bucket == "tech_growth"
+        })
+        .collect();
+    let growth_floor: f64 = if model == "dividend_defense" {
+        0.0
+    } else {
+        match tier {
+            "C3" => 0.10,
+            "C4" => 0.18,
+            "C5" => 0.25,
+            _ => 0.0,
+        }
+    };
     let has_bond = is_bond.iter().any(|&b| b);
     let has_risk = is_bond.iter().any(|&b| !b);
+    let has_growth = is_growth.iter().any(|&g| g);
 
     let mut w: Vec<f64> = chosen
         .iter()
@@ -561,6 +583,37 @@ fn optimize_model_weights(
         let s: f64 = vec_w.iter().sum::<f64>().max(1e-9);
         for val in vec_w.iter_mut() {
             *val /= s;
+        }
+        // Enforce C3~C5 growth/tech satellite floor (exempts dividend_defense)
+        if has_growth && growth_floor > 0.0 {
+            let g_sum: f64 = vec_w.iter().enumerate().filter(|(i, _)| is_growth[*i]).map(|(_, v)| *v).sum();
+            let g_cnt = is_growth.iter().filter(|&&g| g).count();
+            let eff_floor = growth_floor.min((g_cnt as f64) * 0.34);
+            if g_sum < eff_floor {
+                let need = eff_floor - g_sum;
+                let other_sum: f64 = vec_w
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !is_growth[*i])
+                    .map(|(_, v)| (*v - 0.05).max(0.0))
+                    .sum();
+                if other_sum > 1e-6 {
+                    let take = need.min(other_sum);
+                    for (i, val) in vec_w.iter_mut().enumerate() {
+                        if is_growth[i] {
+                            let share = if g_sum > 1e-6 { *val / g_sum } else { 1.0 / (g_cnt.max(1) as f64) };
+                            *val = (*val + take * share).min(0.36);
+                        } else {
+                            let slack = (*val - 0.05).max(0.0);
+                            *val -= take * (slack / other_sum);
+                        }
+                    }
+                    let s2: f64 = vec_w.iter().sum::<f64>().max(1e-9);
+                    for val in vec_w.iter_mut() {
+                        *val /= s2;
+                    }
+                }
+            }
         }
     };
 

@@ -59,7 +59,25 @@ def _is_qdii_asset(code: str, meta_map: Dict[str, Dict[str, Any]]) -> bool:
     ac = str(info.get("asset_class") or "").lower()
     b10 = str(info.get("bucket_10") or "").lower()
     fn = str(info.get("fund_name") or "").upper()
-    return (ac == "qdii") or (b10 == "overseas_qdii") or ("QDII" in fn) or ("纳斯达克" in fn) or ("标普" in fn)
+    # 先排除标普/道琼斯冠名的纯国内 A 股指数基金（如 008163 标普中国A股红利低波50）
+    if (
+        "QDII" not in fn
+        and "美国" not in fn
+        and "美股" not in fn
+        and "标普500" not in fn
+        and (
+            any(k in fn for k in ("标普中国", "标普A股", "中国A股", "道琼斯中国", "MSCI中国A", "标普红利"))
+            or ("标普" in fn and "红利低波" in fn)
+        )
+    ):
+        return False
+    return (
+        (ac == "qdii")
+        or (b10 == "overseas_qdii")
+        or ("QDII" in fn)
+        or ("纳斯达克" in fn)
+        or ("标普500" in fn)
+    )
 
 
 def _solve_oos_tier_weights(
@@ -108,6 +126,10 @@ def _solve_oos_tier_weights(
         ac = str(meta_map[c].get("asset_class") or "equity").lower()
         b10 = str(meta_map[c].get("bucket_10") or "")
         fname = str(meta_map[c].get("fund_name") or "")
+        is_dividend_or_bank = (
+            b10 == "dividend_value"
+            or any(k in fname for k in ("红利", "低波", "高股息", "银行"))
+        )
         if b10 in ("short_bond", "pure_bond") or (ac == "bond" and b10 != "fixed_income_plus" and vol <= 0.045):
             bond_score = -12.0 * vol - 2.0 * max_dd - 1.0 * fee + 0.4 * min(sharpe, 3.0) + hyst_bonus
             sleeves["pure_bond"].append((c, bond_score, max(vol, 0.005)))
@@ -115,12 +137,21 @@ def _solve_oos_tier_weights(
             sleeves["gold"].append((c, -1.5 * fee + 0.3 * min(sharpe, 2.0) + hyst_bonus, max(vol, 0.08)))
         elif ac == "qdii" or b10 == "overseas_qdii":
             sleeves["qdii"].append((c, stability_score, max(vol, 0.10)))
-        elif b10 == "dividend_value" or any(k in fname for k in ("红利", "低波", "高股息")):
+        elif is_dividend_or_bank:
             sleeves["dividend"].append((c, stability_score, max(vol, 0.10)))
         elif b10 == "broad_index":
             sleeves["broad"].append((c, stability_score, max(vol, 0.12)))
-        elif b10 in ("active_balanced_equity", "quant_mid_small", "active_sector_growth", "hk_offshore"):
-            sleeves["growth"].append((c, stability_score, max(vol, 0.14)))
+        elif b10 in ("sector_theme_index", "active_sector_growth", "quant_mid_small", "active_balanced_equity"):
+            # 成长/科技卫星桶采用风险调整成长弹性评分，避免低波金融挤出真正成长资产
+            growth_score = (
+                0.40 * min(sharpe, 2.5)
+                + 0.35 * min(ann_ret * 2.5, 1.5)
+                + 0.25 * min(calmar, 3.0)
+                - 0.35 * fee
+                - 0.30 * max_dd
+                + hyst_bonus
+            )
+            sleeves["growth"].append((c, growth_score, max(vol, 0.14)))
 
     for sl in sleeves:
         sleeves[sl].sort(key=lambda x: x[1], reverse=True)
@@ -129,9 +160,11 @@ def _solve_oos_tier_weights(
     if tier in ("C1", "C2"):
         eq_plan = [("dividend", 1, eq_w * 0.65), ("broad", 1, eq_w * 0.35)]
     elif tier == "C3":
-        eq_plan = [("dividend", 1, eq_w * 0.45), ("broad", 1, eq_w * 0.35), ("growth", 1, eq_w * 0.20)]
+        eq_plan = [("dividend", 1, eq_w * 0.40), ("broad", 1, eq_w * 0.30), ("growth", 1, eq_w * 0.30)]
+    elif tier == "C4":
+        eq_plan = [("dividend", 1, eq_w * 0.25), ("broad", 1, eq_w * 0.30), ("growth", 2, eq_w * 0.45)]
     else:
-        eq_plan = [("dividend", 1, eq_w * 0.30), ("broad", 1, eq_w * 0.35), ("growth", 1, eq_w * 0.35)]
+        eq_plan = [("dividend", 1, eq_w * 0.20), ("broad", 1, eq_w * 0.25), ("growth", 2, eq_w * 0.55)]
 
     picked_weights: Dict[str, float] = {}
     alloc_plan = [

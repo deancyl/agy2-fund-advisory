@@ -899,4 +899,54 @@ mod tests {
         assert!(st["latest_completed_trade_date"].as_str().is_some());
         assert!(st["needs_sync"].is_boolean());
     }
+
+    #[test]
+    fn test_v287_domestic_sp_and_growth_satellite_floor() {
+        let raw = build_synthetic_compact_bundle();
+        let td = tempfile::tempdir().unwrap();
+        let engine = Agy2Engine::from_tar_gz_bytes(&raw, td.path().to_path_buf())
+            .unwrap()
+            .with_network(false);
+
+        // 1. Add an out-of-lakehouse domestic S&P A-share dividend fund (008163) and verify it is NOT classified as global QDII
+        let lid = engine
+            .dispatch("POST", "/api/v1/ledgers", Some(r#"{"name":"v287分类验证","initial_cash":0}"#))
+            .unwrap()["ledger_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let imp = serde_json::json!({
+            "ledger_id": lid,
+            "holdings": [
+                {"fund_code": "008163", "fund_name": "南方标普中国A股大盘红利低波50ETF联接A", "shares": 1000.0, "cost_price": 1.1, "current_nav": 1.12, "holding_days": 60}
+            ],
+            "available_cash": 0.0,
+            "replace_existing": true
+        });
+        engine.dispatch("POST", "/api/v1/ledger/import", Some(&imp.to_string())).unwrap();
+        let holdings = engine.dispatch("GET", &format!("/api/v1/holdings?ledger_id={lid}"), None).unwrap();
+        let items = holdings["items"].as_array().unwrap();
+        let h008163 = items.iter().find(|x| x["fund_code"] == "008163").unwrap();
+        assert_ne!(h008163["asset_class"].as_str().unwrap_or(""), "global", "008163 must NOT be classified as global QDII");
+
+        // 2. C4 all_weather solve must allocate growth/tech satellite weight >= 18% when tech/growth funds exist
+        let c4 = engine
+            .dispatch(
+                "POST",
+                "/api/v1/quant/solve",
+                Some(r#"{"risk_level":"C4","model":"all_weather","fund_count":5,"amount":50000}"#),
+            )
+            .unwrap();
+        let bp = c4["result"]["blueprint"]["items"].as_array().unwrap();
+        let growth_pct: f64 = bp
+            .iter()
+            .filter(|it| {
+                let b = it["bucket"].as_str().unwrap_or("");
+                let sc = it["style_cluster"].as_str().unwrap_or("");
+                b == "sector_tech" || b == "tech_growth" || b == "quant_mid_small" || sc == "growth_sector"
+            })
+            .map(|it| it["weight_pct"].as_f64().unwrap_or(0.0))
+            .sum();
+        assert!(growth_pct >= 17.5, "Expected C4 all_weather growth satellite >= 18%, got {growth_pct}%");
+    }
 }

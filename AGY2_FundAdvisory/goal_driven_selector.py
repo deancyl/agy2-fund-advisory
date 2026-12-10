@@ -252,24 +252,37 @@ def _enforce_exact_fund_bounds(
     }.get(tier_u, {"qdii": 0.15, "gold": 0.15, "hk_equity": 0.15, "commodity": 0.08, "bond": 0.30, "equity": 0.28})
     # C 档固收/债券总占比最低底线（只要组合里入选了债基）
     bond_total_floor_by_tier = {"C1": 0.48, "C2": 0.35, "C3": 0.20, "C4": 0.10, "C5": 0.05}
+    # C3~C5 成长/科技哑铃卫星仓下限（dividend_defense 红利防御模型自动豁免）
+    growth_total_floor_by_tier = {"C1": 0.0, "C2": 0.0, "C3": 0.10, "C4": 0.18, "C5": 0.25}
     eq_single_cap = 0.42 if n <= 3 else (0.34 if n <= 4 else class_caps_by_tier["equity"])
 
     ac_counts: Dict[str, int] = {}
     cluster_counts: Dict[str, int] = {}
     code_clusters: Dict[str, str] = {}
+    growth_codes: List[str] = []
     for c in required_codes:
         m = (meta_map or {}).get(c) or {}
         ac = str(m.get("asset_class", "equity")).lower()
+        b10 = str(m.get("bucket_10", "")).lower()
         cl = classify_style_cluster(c, m)
         code_clusters[c] = cl
         ac_counts[ac] = ac_counts.get(ac, 0) + 1
         cluster_counts[cl] = cluster_counts.get(cl, 0) + 1
+        if b10 in ("active_sector_growth", "sector_theme_index", "quant_mid_small") and cl != "dividend_bank":
+            growth_codes.append(c)
 
     bond_cnt = ac_counts.get("bond", 0)
     per_bond_floor = min_floor
     if bond_cnt > 0 and n >= 4:
         target_bond_floor = bond_total_floor_by_tier.get(tier_u, 0.20)
         per_bond_floor = max(min_floor, min(class_caps_by_tier["bond"] - 0.02, round(target_bond_floor / bond_cnt, 4)))
+
+    growth_cnt = len(growth_codes)
+    per_growth_floor = min_floor
+    if growth_cnt > 0 and m_u != "dividend_defense":
+        target_growth_floor = growth_total_floor_by_tier.get(tier_u, 0.0)
+        if target_growth_floor > 0:
+            per_growth_floor = max(min_floor, min(eq_single_cap - 0.02, round(target_growth_floor / growth_cnt, 4)))
 
     floors: Dict[str, float] = {}
     caps: Dict[str, float] = {}
@@ -302,7 +315,7 @@ def _enforce_exact_fund_bounds(
             else:
                 cl_total_cap = 0.34 if tier_u != "C1" else 0.25
             c_cap = min(eq_single_cap, cl_total_cap / cl_cnt) if cl_cnt >= 2 else min(eq_single_cap, cl_total_cap)
-            c_flr = min_floor
+            c_flr = min(per_growth_floor, max(min_floor, c_cap - 0.01)) if c in growth_codes else min_floor
         floors[c] = c_flr
         caps[c] = max(c_flr + 0.01, c_cap)
 
@@ -1259,6 +1272,17 @@ def _evaluate_true_walk_forward_oos(
             if model_id == "all_weather" and tier in ("C2", "C3", "C4"):
                 _pick_first(lambda x: x[3] == "commodity_gold")
                 _pick_first(lambda x: x[3] == "overseas_qdii")
+            if tier in ("C3", "C4", "C5") and model_id != "dividend_defense":
+                _pick_first(
+                    lambda x: x[3] in ("active_sector_growth", "sector_theme_index", "quant_mid_small")
+                    and x[4] != "dividend_bank"
+                )
+                if tier in ("C4", "C5") and n_funds >= 5:
+                    _pick_first(
+                        lambda x: x[3] in ("active_sector_growth", "sector_theme_index", "quant_mid_small")
+                        and x[4] != "dividend_bank"
+                        and cluster_cnt.get(x[4], 0) < 2
+                    )
             for item in cand_scores:
                 if len(picked) >= n_funds:
                     break

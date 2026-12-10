@@ -872,6 +872,9 @@ FEEDER_AND_STANDARD_INDEX_MAPPING: Dict[str, str] = {
     "006113": "H30269",     # 汇添富中证红利低波动指数C -> 中证红利低波 (H30269)
     "007466": "H30269",     # 华泰柏瑞中证红利低波联接A -> 中证红利低波 (H30269)
     "007467": "H30269",     # 华泰柏瑞中证红利低波联接C -> 中证红利低波 (H30269)
+    "008163": "H30269",     # 南方标普中国A股大盘红利低波50ETF联接A -> 国内A股红利低波 (绝非美股标普500)
+    "008164": "H30269",     # 南方标普中国A股大盘红利低波50ETF联接C -> 国内A股红利低波
+    "501029": "H30269",     # 华宝标普中国A股红利机会LOF A -> 国内A股红利低波
     "100032": "sh000922",   # 富国中证红利指数增强A -> 中证红利 (sh000922)
     "100033": "sh000922",   # 富国中证红利指数增强C
     "008682": "sh000922",   # 富国中证红利指数增强C -> 中证红利 (sh000922)
@@ -1055,7 +1058,23 @@ def evaluate_four_tier_realtime_valuation(fund_code: str, base_quote: Optional[F
             pass
 
     # ==================== 第三级：海外 QDII 基金 (外盘*0.95 + USD/CNH 汇率；人民币计价场内 ETF 严禁重复叠加汇率) ====================
-    if code in QDII_INDEX_MAPPING or any(k in str(q.name) for k in ["标普", "纳斯达克", "纳指", "QDII", "qdii"]):
+    _qname = str(q.name or "")
+    _qname_u = _qname.upper()
+    _is_domestic_sp = (
+        "QDII" not in _qname_u
+        and "美国" not in _qname
+        and "美股" not in _qname
+        and "标普500" not in _qname
+        and (
+            any(k in _qname for k in ("标普中国", "标普A股", "中国A股", "道琼斯中国", "MSCI中国A", "标普红利"))
+            or ("标普" in _qname and ("红利低波" in _qname or "A股" in _qname_u))
+        )
+    )
+    if (not _is_domestic_sp) and (
+        code in QDII_INDEX_MAPPING
+        or "QDII" in _qname_u
+        or any(k in _qname for k in ["标普500", "标普生物", "标普信息", "标普医疗", "标普油气", "标普消费", "纳斯达克", "纳指"])
+    ):
         outer_sym = QDII_INDEX_MAPPING.get(code, "gb_inx")
         try:
             outer_q = fetch_realtime_index_quote(outer_sym, use_cache=True)
