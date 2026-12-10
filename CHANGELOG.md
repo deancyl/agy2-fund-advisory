@@ -1,5 +1,19 @@
 # Changelog
 
+## [v2.8.7] - 2026-12-10
+
+### 国内标普冠名 A 股 QDII 误判根治 × 哑铃策略成长/科技卫星仓位防拥挤修复
+- **根治国内标普/道琼斯冠名 A 股基金误判为美股 QDII（Python + Rust 双端对齐）**：
+  - `portfolio_manager.py`：新增 `PortfolioManager.is_domestic_branded_a_share(fund_name)` 静态方法，将「标普中国A股」「道琼斯中国A股」「A股红利」等境内资产从 QDII 判定中严格排除，同步修复 `is_qdii_fund`、`get_fund_valuation_reliability_tag` 与美股映射分支；
+  - `valuation_engine.py`：将 `008163`/`008164`/`501029`（南方标普中国A股大盘红利低波50）显式锚定至 `H30269`（中证红利低波指数），并在 Tier-3 QDII 穿透入口加装国内标普防线；实测 `008163` 不再错误叠加 `gb_inx` 标普500 与离岸人民币汇率，而 `050025`/`017436` 等真美股 QDII 保持原外盘穿透不变；
+  - `paper_trading_verifier.py`、`api_server.py` 与 Android Rust `mobile/agy2-core/src/ledger_store.rs` 同步排除规则，彻底消除三端持仓标签与估值偏差。
+- **修复 C3/C4/C5 组合过度拥挤红利大盘、零成长/科技卫星仓位结构失衡**：
+  - `paper_trading_verifier.py`：将 `006809`（泰康香港银行指数A）等红利/银行类资产严格归入 `dividend` 红利袖子，将 `sector_theme_index`（如科创/人工智能/半导体/成长科技类基金）纳入 `growth` 卫星袖子并采用独立 `growth_score` 筛选；升级哑铃权益切分（C1/C2 0%，C3 约 13.2%，C4 约 26.1% 双基分散，C5 约 38.5% 双基分散），并在严格 PIT 约束下重算 `public_paper_trading_nav.json`（完整保留 `production_live` 实盘冻结记录）；
+  - `goal_driven_selector.py` 与 Rust `mobile/agy2-core/src/quant_engine.rs`：为目标导向选基器与优化权重下限同步引入成长卫星底仓硬约束（C1/C2 0%，C3 ≥ 10%，C4 ≥ 18%，C5 ≥ 25%，`dividend_defense` 纯红利防御模式自动豁免）。
+- **配置修复与回归门禁**：
+  - 修复 `mobile/src-tauri/tauri.conf.json` 版本行多余逗号导致的 JSON 语法缺陷；
+  - 新增 `tests/test_v287_overseas_fix_and_growth_sleeve.py`（合入 CI 质量门禁）与 Rust `test_v287_domestic_sp_and_growth_satellite_floor` 单元测试。
+
 ## [v2.8.6] - 2026-12-08
 
 ### 底层量化数学口径硬化 × 跨端 2,000 路径混合蒙特卡洛对齐 × 4 级主动刷新与湖仓自动同步状态机
