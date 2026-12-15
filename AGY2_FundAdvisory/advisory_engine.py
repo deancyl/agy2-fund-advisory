@@ -440,9 +440,9 @@ class OnlineHeuristicFactorEvolver:
                         s_series = pd.Series(sub["close"].values, index=dt_idx).dropna()
                         s_series = s_series[~s_series.index.duplicated(keep="last")]
 
-            # 严格基于 A 股 target_dates 交易日重采样与前向填充 (ffill + bfill)
+            # 严格基于 A 股 target_dates 交易日重采样与前向填充 (仅允许 <=5 交易日首日错位对齐)
             if s_series is not None and len(s_series) > 0:
-                aligned = s_series.reindex(target_dates).ffill().bfill()
+                aligned = s_series.reindex(target_dates).ffill().bfill(limit=5)
                 arr = aligned.values.astype(float)
                 if np.isnan(arr).any():
                     arr = np.nan_to_num(arr, nan=1.0)

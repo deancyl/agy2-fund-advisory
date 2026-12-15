@@ -229,13 +229,56 @@ def _build_nav_series(pz: Dict[str, Any]) -> Tuple[List[str], List[float], List[
     return dates, unit_navs, ac_navs, day_rets, dividends
 
 
+def _build_reinvested_adj_navs(
+    unit_navs: List[float],
+    ac_navs: List[float],
+    day_rets: List[float],
+) -> List[float]:
+    """基于 equityReturn 累乘构造红利再投资复权净值（彻底消除分红除权/份额折算失真）。"""
+    n = len(unit_navs)
+    if n == 0:
+        return []
+    base = float(ac_navs[0]) if (ac_navs and ac_navs[0] > 0) else (float(unit_navs[0]) if unit_navs[0] > 0 else 1.0)
+    adj: List[float] = [round(base, 6)]
+    for i in range(1, n):
+        r_pct = float(day_rets[i]) if i < len(day_rets) else 0.0
+        # 若 equityReturn 异常缺省（例如 0 且同期单位净值发生显著非分红跳变），回退 ac_nav 比例
+        if abs(r_pct) < 1e-9 and i < len(ac_navs) and ac_navs[i - 1] > 0 and ac_navs[i] > 0:
+            ratio = ac_navs[i] / ac_navs[i - 1]
+            if abs(ratio - 1.0) > 1e-6:
+                adj.append(round(max(adj[-1] * ratio, 1e-6), 6))
+                continue
+        factor = max(1.0 + r_pct / 100.0, 0.01)
+        adj.append(round(max(adj[-1] * factor, 1e-6), 6))
+    return adj
+
+
+def _resolve_purchase_fee_rate(
+    fund_name: str = "",
+    discount_rate_str: str = "",
+    fund_type: str = "",
+) -> float:
+    """解析公募基金真实前端申购费率（C类/货币/零费率返回 0.0，A类默认 1 折 0.12%）。"""
+    nm = str(fund_name or "").strip().upper()
+    ft = str(fund_type or "")
+    if "货币" in ft or "货币" in nm or nm.endswith("C") or "C类" in nm or " C" in nm:
+        return 0.0
+    raw = str(discount_rate_str or "").strip()
+    m = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*%", raw)
+    if m:
+        val = float(m.group(1)) / 100.0
+        if 0.0 <= val <= 0.02:
+            return val
+    return 0.0012
+
+
 def _load_hs300_map() -> Dict[str, float]:
     try:
         from strategy_bridge import StrategyBridge
         df = StrategyBridge.load_matrix()
         if df is not None and not df.empty and "H00300" in df.columns:
             col_d = df["date"].astype(str).str.slice(0, 10) if "date" in df.columns else df.index.astype(str).str.slice(0, 10)
-            vals = df["H00300"].astype(float).ffill().bfill()
+            vals = df["H00300"].astype(float).ffill().bfill(limit=5)
             return dict(zip(col_d.tolist(), vals.tolist()))
     except Exception:
         pass
@@ -374,12 +417,18 @@ def _compute_analytics_and_perf(
     return perf_rows, analytics
 
 
-def compute_dca_simulation(dates: List[str], unit_navs: List[float], monthly_amount: float = 1000.0) -> List[Dict[str, Any]]:
-    """基于真实历史单位净值，按每月首个交易日定投测算近 1/2/3/5 年定投收益。"""
-    if len(dates) < 30 or monthly_amount <= 0:
+def compute_dca_simulation(
+    dates: List[str],
+    adj_navs: List[float],
+    monthly_amount: float = 1000.0,
+    purchase_fee_rate: float = 0.0012,
+) -> List[Dict[str, Any]]:
+    """基于真实红利再投资复权净值，按每月首个交易日定投测算近 1/2/3/5 年扣费后定投收益（外扣法）。"""
+    if len(dates) < 30 or len(adj_navs) != len(dates) or monthly_amount <= 0:
         return []
     amt = float(monthly_amount)
-    last_nav = float(unit_navs[-1])
+    fee_r = max(0.0, min(0.02, float(purchase_fee_rate)))
+    last_nav = float(adj_navs[-1])
     if last_nav <= 0:
         return []
 
@@ -388,15 +437,18 @@ def compute_dca_simulation(dates: List[str], unit_navs: List[float], monthly_amo
         if len(dates) < need_days:
             continue
         sub_d = dates[-min(len(dates), years * 252):]
-        sub_n = unit_navs[-min(len(unit_navs), years * 252):]
+        sub_n = adj_navs[-min(len(adj_navs), years * 252):]
         seen_ym = set()
         total_shares = 0.0
+        total_fees = 0.0
         periods = 0
         for d, nv in zip(sub_d, sub_n):
             ym = d[:7]
             if ym not in seen_ym and nv > 0:
                 seen_ym.add(ym)
-                total_shares += amt / nv
+                net_amt = amt / (1.0 + fee_r)
+                total_fees += amt - net_amt
+                total_shares += net_amt / nv
                 periods += 1
         if periods < 3:
             continue
@@ -416,6 +468,9 @@ def compute_dca_simulation(dates: List[str], unit_navs: List[float], monthly_amo
             "profit": profit,
             "return_pct": ret_pct,
             "annualized_pct": ann_pct,
+            "fee_rate_pct": round(fee_r * 100.0, 3),
+            "total_fees": round(total_fees, 2),
+            "nav_basis": "reinvested_adj_nav",
         })
     return rows
 
@@ -504,13 +559,14 @@ def get_fund_full_detail(fund_code: str, dca_monthly: float = 1000.0) -> Dict[st
                     pass
 
         dates, unit_navs, ac_navs, day_rets, dividends = _build_nav_series(pz)
+        adj_navs = _build_reinvested_adj_navs(unit_navs, ac_navs, day_rets)
         if not dates:
             is_fallback = True
 
         hs300_map = _load_hs300_map()
-        perf_rows, analytics = _compute_analytics_and_perf(dates, ac_navs, hs300_map)
+        perf_rows, analytics = _compute_analytics_and_perf(dates, adj_navs or ac_navs, hs300_map)
 
-        # 抽样曲线用于业绩走势 & 单位净值图（保留全量最近 360 点，同时保留完整原始数组用于定投测算）
+        # 抽样曲线用于业绩走势 & 单位净值图（保留全量最近 360 点，同时保留完整原始复权数组用于定投测算）
         n_pts = len(dates)
         step = max(1, n_pts // 320)
         idx_l = list(range(0, n_pts, step))
@@ -520,9 +576,10 @@ def get_fund_full_detail(fund_code: str, dca_monthly: float = 1000.0) -> Dict[st
         chart_dates = [dates[i] for i in idx_l]
         chart_unit_nav = [unit_navs[i] for i in idx_l]
         chart_ac_nav = [ac_navs[i] for i in idx_l]
-        # 累计收益率曲线 (%)
-        base_ac = ac_navs[idx_l[0]] if idx_l and ac_navs[idx_l[0]] > 0 else 1.0
-        chart_cum_ret = [round((ac_navs[i] / base_ac - 1.0) * 100.0, 2) for i in idx_l]
+        # 红利再投资复权累计收益率曲线 (%)
+        ret_basis = adj_navs if len(adj_navs) == n_pts else ac_navs
+        base_ac = ret_basis[idx_l[0]] if idx_l and ret_basis[idx_l[0]] > 0 else 1.0
+        chart_cum_ret = [round((ret_basis[i] / base_ac - 1.0) * 100.0, 2) for i in idx_l]
 
         # 最近 30 条历史净值表
         recent_nav_rows = []
@@ -601,6 +658,12 @@ def get_fund_full_detail(fund_code: str, dca_monthly: float = 1000.0) -> Dict[st
             },
             "_raw_dates": dates,
             "_raw_unit_navs": unit_navs,
+            "_raw_adj_navs": adj_navs,
+            "_raw_purchase_fee_rate": _resolve_purchase_fee_rate(
+                short_name,
+                str(base_info.get("RATE") or pz.get("fund_Rate") or ""),
+                str(base_info.get("FTYPE") or pool_m.get("asset_class") or ""),
+            ),
             "historical_performance": perf_rows,
             "historical_nav": recent_nav_rows,
             "analytics": analytics,
@@ -650,11 +713,12 @@ def get_fund_full_detail(fund_code: str, dca_monthly: float = 1000.0) -> Dict[st
         with _DETAIL_CACHE_LOCK:
             _DETAIL_CACHE[code] = (now, cached_base)
 
-    # 动态按用户自定义每月定投金额实时计算定投测算表（零网络开销）
+    # 动态按用户自定义每月定投金额实时计算扣费后复权定投测算表（零网络开销）
     dca_rows = compute_dca_simulation(
         cached_base.get("_raw_dates") or [],
-        cached_base.get("_raw_unit_navs") or [],
+        cached_base.get("_raw_adj_navs") or cached_base.get("_raw_unit_navs") or [],
         monthly_amount=max(100.0, float(dca_monthly or 1000.0)),
+        purchase_fee_rate=float(cached_base.get("_raw_purchase_fee_rate", 0.0012)),
     )
     out = {k: v for k, v in cached_base.items() if not k.startswith("_raw_")}
     out["dca_simulation"] = dca_rows

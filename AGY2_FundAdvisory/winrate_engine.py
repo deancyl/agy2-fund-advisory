@@ -115,7 +115,7 @@ def load_aligned_macro_feature_frame() -> Optional[pd.DataFrame]:
         if "date" not in df.columns or "H00300" not in df.columns or len(df) < 60:
             return None
         dt_idx = pd.to_datetime(df["date"]).dt.normalize()
-        s = pd.Series(df["H00300"].astype(float).ffill().bfill().to_numpy(dtype=np.float64), index=dt_idx)
+        s = pd.Series(df["H00300"].astype(float).ffill().bfill(limit=5).to_numpy(dtype=np.float64), index=dt_idx)
         s = s[~s.index.duplicated(keep="last")].sort_index()
         arr = s.to_numpy(dtype=np.float64)
         n = len(arr)
@@ -128,7 +128,7 @@ def load_aligned_macro_feature_frame() -> Optional[pd.DataFrame]:
 
         ret = np.zeros(n, dtype=np.float64)
         ret[1:] = arr[1:] / np.maximum(arr[:-1], 1e-8) - 1.0
-        ewma_vol = pd.Series(ret).ewm(span=20, min_periods=1).std().bfill().fillna(0.01).to_numpy(dtype=np.float64) * np.sqrt(250.0)
+        ewma_vol = pd.Series(ret).ewm(span=20, min_periods=1).std().fillna(0.01).to_numpy(dtype=np.float64) * np.sqrt(250.0)
 
         roll_min = s.rolling(250, min_periods=1).min().to_numpy(dtype=np.float64)
         roll_max = s.rolling(250, min_periods=1).max().to_numpy(dtype=np.float64)
@@ -181,7 +181,7 @@ def compute_historical_feature_matrix(
             m_start, m_end = macro_df.index[0], macro_df.index[-1]
             in_range = (head_idx >= m_start - pd.Timedelta(days=10)) & (head_idx <= m_end + pd.Timedelta(days=10))
             if float(np.mean(in_range)) >= 0.50:
-                aligned = macro_df.reindex(head_idx, method="ffill").bfill().ffill()
+                aligned = macro_df.reindex(head_idx, method="ffill").bfill(limit=5).ffill()
                 if len(aligned) == M and not aligned.isna().any().any():
                     return aligned.to_numpy(dtype=np.float64)
 
@@ -200,7 +200,7 @@ def compute_historical_feature_matrix(
     ret = np.zeros(n, dtype=np.float64)
     ret[1:] = nav[1:] / np.maximum(nav[:-1], 1e-8) - 1.0
     s_ret = pd.Series(ret)
-    ewma_vol = (s_ret.ewm(span=20, min_periods=1).std().bfill().fillna(0.01).values * np.sqrt(250.0))[:M]
+    ewma_vol = (s_ret.ewm(span=20, min_periods=1).std().fillna(0.01).values * np.sqrt(250.0))[:M]
 
     # 4. ERP 分位代理 (0~100)
     roll_min = s_nav.rolling(250, min_periods=1).min().values[:M]

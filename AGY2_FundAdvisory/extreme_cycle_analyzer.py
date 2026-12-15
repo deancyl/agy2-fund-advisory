@@ -604,9 +604,9 @@ def analyze_extreme_recovery_and_cycles(
 
     dates = [str(d)[:10] for d in df_bt["date"].tolist()]
     col_nav = "strategy_nav_otc" if "strategy_nav_otc" in df_bt.columns else "strategy_nav"
-    nav = df_bt[col_nav].astype(float).ffill().bfill().to_numpy(dtype=np.float64)
+    nav = df_bt[col_nav].astype(float).ffill().bfill(limit=5).to_numpy(dtype=np.float64)
     h300 = (
-        df_bt["h300_nav"].astype(float).ffill().bfill().to_numpy(dtype=np.float64)
+        df_bt["h300_nav"].astype(float).ffill().bfill(limit=5).to_numpy(dtype=np.float64)
         if "h300_nav" in df_bt.columns
         else nav.copy()
     )
@@ -617,9 +617,9 @@ def analyze_extreme_recovery_and_cycles(
     if df_proxy_early is not None and not df_proxy_early.empty:
         p_dates_early = [str(d)[:10] for d in df_proxy_early["date"].tolist()]
         p_col = "strategy_nav_otc" if "strategy_nav_otc" in df_proxy_early.columns else "strategy_nav"
-        p_nav_early = df_proxy_early[p_col].astype(float).ffill().bfill().to_numpy(dtype=np.float64)
+        p_nav_early = df_proxy_early[p_col].astype(float).ffill().bfill(limit=5).to_numpy(dtype=np.float64)
         p_h300_early = (
-            df_proxy_early["h300_nav"].astype(float).ffill().bfill().to_numpy(dtype=np.float64)
+            df_proxy_early["h300_nav"].astype(float).ffill().bfill(limit=5).to_numpy(dtype=np.float64)
             if "h300_nav" in df_proxy_early.columns
             else p_nav_early.copy()
         )

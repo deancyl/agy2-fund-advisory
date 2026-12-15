@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { api, type FundDetailResponse } from '../api/client';
 import { EChartBox } from '../components/EChartBox';
+import { computeHonestYAxis } from '../utils/honestAxis';
 
 interface FundDetailPageProps {
   fundCode: string;
@@ -46,6 +47,7 @@ export function FundDetailPage({ fundCode, onBack }: FundDetailPageProps) {
   const [chartKind, setChartKind] = useState<ChartKind>('return');
   const [rangeKey, setRangeKey] = useState<RangeKey>('1y');
   const [dcaMonthly, setDcaMonthly] = useState(1000);
+  const [honestScale, setHonestScale] = useState(true);
 
   useEffect(() => {
     let alive = true;
@@ -87,6 +89,14 @@ export function FundDetailPage({ fundCode, onBack }: FundDetailPageProps) {
     return { dates: sDates, unit: sUnit, ac: sAc, ret: sRet };
   }, [data, rangeKey]);
 
+  const detailAxisMeta = useMemo(() => {
+    if (!slicedChart) return null;
+    if (chartKind === 'return') {
+      return computeHonestYAxis([slicedChart.ret], { unit: 'pct', honest: honestScale });
+    }
+    return computeHonestYAxis([slicedChart.unit, slicedChart.ac], { unit: 'nav', honest: honestScale });
+  }, [slicedChart, chartKind, honestScale]);
+
   const mainChartOption = useMemo<echarts.EChartsCoreOption>(() => {
     if (!slicedChart) return {};
     if (chartKind === 'return') {
@@ -104,6 +114,8 @@ export function FundDetailPage({ fundCode, onBack }: FundDetailPageProps) {
         yAxis: {
           type: 'value',
           scale: true,
+          min: detailAxisMeta ? detailAxisMeta.min : undefined,
+          max: detailAxisMeta ? detailAxisMeta.max : undefined,
           axisLabel: { color: '#64748B', fontSize: 11, formatter: '{value}%' },
           splitLine: { lineStyle: { color: '#F1F5F9' } },
         },
@@ -132,6 +144,8 @@ export function FundDetailPage({ fundCode, onBack }: FundDetailPageProps) {
       yAxis: {
         type: 'value',
         scale: true,
+        min: detailAxisMeta ? detailAxisMeta.min : undefined,
+        max: detailAxisMeta ? detailAxisMeta.max : undefined,
         axisLabel: { color: '#64748B', fontSize: 11 },
         splitLine: { lineStyle: { color: '#F1F5F9' } },
       },
@@ -140,7 +154,7 @@ export function FundDetailPage({ fundCode, onBack }: FundDetailPageProps) {
         { name: '累计净值', type: 'line', data: slicedChart.ac, showSymbol: false, lineStyle: { color: '#D97706', width: 1.8, type: 'dashed' } },
       ],
     };
-  }, [slicedChart, chartKind]);
+  }, [slicedChart, chartKind, detailAxisMeta]);
 
   const radarOption = useMemo<echarts.EChartsCoreOption>(() => {
     const cats = data?.analytics?.categories || [];
@@ -331,6 +345,19 @@ export function FundDetailPage({ fundCode, onBack }: FundDetailPageProps) {
                 ))}
               </div>
             </div>
+            {detailAxisMeta && (detailAxisMeta.isSpanClamped || !honestScale) && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setHonestScale((v) => !v)}
+                  className="px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition-colors cursor-pointer"
+                >
+                  {honestScale
+                    ? `诚实比例 · 真实振幅 ${detailAxisMeta.actualPctSwing}% · 放大细节`
+                    : `已放大细节（真实振幅 ${detailAxisMeta.actualPctSwing}%）· 恢复诚实比例`}
+                </button>
+              </div>
+            )}
             <EChartBox option={mainChartOption} height={320} />
           </section>
 
@@ -373,7 +400,12 @@ export function FundDetailPage({ fundCode, onBack }: FundDetailPageProps) {
             {/* 定投收益测算表 */}
             <section className="card-elevated rounded-2xl p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-base font-bold text-slate-900">历史定投收益测算</h2>
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">历史定投收益测算</h2>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    口径：红利再投资复权净值 · 已按外扣法真实扣除前端申购费
+                  </p>
+                </div>
                 <div className="flex items-center gap-1.5 text-xs">
                   <span className="text-slate-500">每月定投</span>
                   {[500, 1000, 2000, 5000].map((v) => (

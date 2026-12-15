@@ -1,9 +1,10 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import type * as echarts from 'echarts';
 import type { BacktestCurvesResponse } from '../../api/client';
 import { EChartBox } from '../EChartBox';
 import { MetricTooltip } from '../MetricTooltip';
 import { HumanisticQuote } from '../HumanisticQuote';
+import { computeHonestYAxis } from '../../utils/honestAxis';
 
 interface BacktestChartsProps {
   data: BacktestCurvesResponse | null;
@@ -12,6 +13,22 @@ interface BacktestChartsProps {
 }
 
 export function BacktestCharts({ data, loading, staleHint }: BacktestChartsProps) {
+  const [honestScale, setHonestScale] = useState(true);
+
+  const navAxisMeta = useMemo(() => {
+    if (!data || !data.dates.length) return null;
+    return computeHonestYAxis(
+      [
+        data.nav.primary,
+        data.nav.secondary,
+        data.nav.hs300,
+        data.nav.dividend,
+        data.nav.bond,
+      ],
+      { unit: 'nav', honest: honestScale }
+    );
+  }, [data, honestScale]);
+
   const navOption = useMemo<echarts.EChartsCoreOption>(() => {
     if (!data || !data.dates.length) return {};
     const fmtCagr = (v: number | null) => (v !== null && v !== undefined ? `${v >= 0 ? '+' : ''}${v.toFixed(2)}%` : '');
@@ -109,12 +126,14 @@ export function BacktestCharts({ data, loading, staleHint }: BacktestChartsProps
       yAxis: {
         type: 'value',
         scale: true,
+        min: navAxisMeta ? navAxisMeta.min : undefined,
+        max: navAxisMeta ? navAxisMeta.max : undefined,
         axisLabel: { color: '#64748B', fontSize: 11 },
         splitLine: { lineStyle: { color: '#F1F5F9' } },
       },
       series,
     };
-  }, [data]);
+  }, [data, navAxisMeta]);
 
   const ddOption = useMemo<echarts.EChartsCoreOption>(() => {
     if (!data || !data.dates.length) return {};
@@ -287,7 +306,21 @@ export function BacktestCharts({ data, loading, staleHint }: BacktestChartsProps
               {data.primary_name}
             </span>
           </div>
-          <span className="text-[11px] font-mono text-slate-400">{data.date_range}</span>
+          <div className="flex flex-wrap items-center gap-2">
+            {navAxisMeta && (navAxisMeta.isSpanClamped || !honestScale) && (
+              <button
+                type="button"
+                onClick={() => setHonestScale((v) => !v)}
+                className="px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition-colors cursor-pointer"
+                title="纯债/低波曲线开启诚实比例避免 Y 轴放大 10 倍造成视觉误判，点击可切换放大查看细节"
+              >
+                {honestScale
+                  ? `诚实比例 · 真实振幅 ${navAxisMeta.actualPctSwing}% · 放大细节`
+                  : `已放大细节（真实振幅 ${navAxisMeta.actualPctSwing}%）· 恢复诚实比例`}
+              </button>
+            )}
+            <span className="text-[11px] font-mono text-slate-400">{data.date_range}</span>
+          </div>
         </div>
         <EChartBox option={navOption} height={350} />
       </div>

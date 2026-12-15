@@ -998,7 +998,7 @@ def build_real_nav_portfolio_backtest(
     def _align_bm(col_name: str) -> np.ndarray:
         if col_name not in df_mat_idx.columns:
             return np.ones(n_days, dtype=np.float64)
-        s_bm = df_mat_idx[col_name].astype(float).reindex(dates_idx).ffill().bfill()
+        s_bm = df_mat_idx[col_name].astype(float).reindex(dates_idx).ffill().bfill(limit=5)
         v = s_bm.to_numpy(dtype=np.float64)
         return v / max(float(v[0]), 1e-8)
 
@@ -1035,7 +1035,7 @@ def build_real_nav_portfolio_backtest(
             col = _BUCKET_PROXY_INDEX_COL.get(b10, "H00300")
             if col not in df_mat.columns:
                 col = "H00300"
-            s_arr = df_mat[col].astype(float).ffill().bfill().to_numpy(dtype=np.float64)
+            s_arr = df_mat[col].astype(float).ffill().bfill(limit=5).to_numpy(dtype=np.float64)
             r_arr = np.zeros(n_m, dtype=np.float64)
             r_arr[1:] = s_arr[1:] / np.maximum(s_arr[:-1], 1e-8) - 1.0
             p_ret_e += float(w) * r_arr
@@ -1313,7 +1313,7 @@ def _evaluate_true_walk_forward_oos(
             )
 
             # 在完全未见过的未来区间 future_slice 上盲测实盘净值
-            f_sub = future_slice[picked_codes].ffill().bfill()
+            f_sub = future_slice[picked_codes].ffill().bfill(limit=5)
             if len(f_sub) < 20 or f_sub.isna().any().any():
                 continue
             w_vec = np.array([float(w_final.get(c, 0.0)) for c in picked_codes], dtype=np.float64)
@@ -1910,7 +1910,7 @@ def solve_goal_driven_portfolio(
         cand_rows = []
         for item in _QUANT_OPTIMIZER_POOL:
             col = item["index_col"] if item["index_col"] in df_mat.columns else "H00300"
-            s = df_mat[col].astype(float).ffill().bfill().to_numpy(dtype=np.float64)
+            s = df_mat[col].astype(float).ffill().bfill(limit=5).to_numpy(dtype=np.float64)
             r = np.zeros(n_d, dtype=np.float64)
             r[1:] = s[1:] / np.maximum(s[:-1], 1e-8) - 1.0
             eps = rng.normal(0.0, 0.00012, size=n_d)
@@ -2247,7 +2247,7 @@ def evaluate_goal_achievement(
         )
         if df_bt is not None and not df_bt.empty:
             col = "strategy_nav_otc" if "strategy_nav_otc" in df_bt.columns else "strategy_nav"
-            nav_series = df_bt[col].astype(float).ffill().bfill()
+            nav_series = df_bt[col].astype(float).ffill().bfill(limit=5)
             navs = nav_series.values
             win_days = max(21, int(round(h_mon * 21)))
             if len(navs) > win_days + 5:
@@ -2635,7 +2635,7 @@ def simulate_portfolio_scenario_backtest(
     def _align_bench(col_name: str) -> np.ndarray:
         if col_name not in df_mat_idx.columns:
             return np.ones(n_fwd, dtype=np.float64)
-        s_b = df_mat_idx[col_name].astype(float).reindex(dates_idx).ffill().bfill()
+        s_b = df_mat_idx[col_name].astype(float).reindex(dates_idx).ffill().bfill(limit=5)
         v = s_b.to_numpy(dtype=np.float64)
         return v / max(float(v[0]), 1e-8)
 

@@ -949,4 +949,46 @@ mod tests {
             .sum();
         assert!(growth_pct >= 17.5, "Expected C4 all_weather growth satellite >= 18%, got {growth_pct}%");
     }
+
+    #[test]
+    fn test_v288_rust_fee_deduction_and_dca_honesty() {
+        let raw = build_synthetic_compact_bundle();
+        let td = tempfile::tempdir().unwrap();
+        let engine = Agy2Engine::from_tar_gz_bytes(&raw, td.path().to_path_buf())
+            .unwrap()
+            .with_network(false);
+
+        // 1. Portfolio backtest primary NAV must deduct 0.12% initial purchase fee (starts at 0.9988, not 1.0000)
+        let solved = engine
+            .dispatch("GET", "/api/v1/charts/backtest_curves?risk_level=C3&period=1y", None)
+            .unwrap();
+        let nav_pri = solved["nav"]["primary"].as_array().unwrap();
+        assert!(!nav_pri.is_empty());
+        let first_nav = nav_pri[0].as_f64().unwrap();
+        assert!(
+            (first_nav - 0.9988).abs() < 1e-4,
+            "Expected OTC initial NAV 0.9988 after 0.12% purchase fee, got {first_nav}"
+        );
+
+        // 2. Single-fund DCA simulation deducts 0.12% fee on A-class fund (110020) and 0.00% on C-class (002963)
+        let detail_a = engine
+            .dispatch("GET", "/api/v1/funds/110020/detail?dca_monthly=1000", None)
+            .unwrap();
+        let dca_a = detail_a["dca_simulation"].as_array().unwrap();
+        assert!(!dca_a.is_empty());
+        let first_row = &dca_a[0];
+        assert_eq!(first_row["nav_basis"].as_str().unwrap_or(""), "reinvested_adj_nav");
+        let fee_pct = first_row["fee_rate_pct"].as_f64().unwrap_or(-1.0);
+        assert!((fee_pct - 0.12).abs() < 1e-4, "Expected A-class DCA fee 0.12%, got {fee_pct}");
+        assert!(first_row["periods"].as_u64().unwrap_or(0) >= 12);
+        assert!(first_row["total_fees"].as_f64().unwrap_or(0.0) > 0.0);
+
+        let detail_c = engine
+            .dispatch("GET", "/api/v1/funds/002963/detail?dca_monthly=1000", None)
+            .unwrap();
+        let dca_c = detail_c["dca_simulation"].as_array().unwrap();
+        assert!(!dca_c.is_empty());
+        assert!((dca_c[0]["fee_rate_pct"].as_f64().unwrap_or(-1.0) - 0.0).abs() < 1e-6);
+        assert!((dca_c[0]["total_fees"].as_f64().unwrap_or(-1.0) - 0.0).abs() < 1e-6);
+    }
 }

@@ -1,5 +1,23 @@
 # Changelog
 
+## [v2.8.8] - 2026-12-15
+
+### 大白话一句话总结：不玩文字游戏、不靠拉高纵轴“画饼”、每笔模拟收益都老老实实扣完手续费、算清分红再投资
+- **1. 每笔回测和定投模拟都老老实实扣完手续费（绝不虚报收益）**：
+  - 以前电脑端主回测已经扣过费，但单只基金详情页的「历史定投测算」、以及手机端（Android）的组合历史走势和定投模拟还没扣申购费与调仓摩擦。现在三端全部统一补齐：买 A 类基金老老实实按 1 折（0.12%）扣申购费、买 C 类/货基按 0% 算，组合走势扣掉建仓申购费和再平衡摩擦，让你看到的数字更接近真实到手收益。
+- **2. 算定投收益不再被“分红除权”骗了（100% 红利再投资复权）**：
+  - 有些红利基金、债基经常大比例分红，分完红单位净值会掉一截，但其实钱已经分到你手里了。以前单基定投测算用的是未复权单位净值，容易把好基金算成“看起来亏了”。现在统一改用「红利再投资复权净值」计算单基业绩和定投收益，分红复利一分不漏。
+- **3. 债券曲线不再“把纵轴放大 10 倍装神曲线”（新增诚实比例）**：
+  - 纯债、稳健组合一年原本只波动 3%～5%，以前图表纵轴自动拉伸，看着跟股票暴涨 50% 一样陡，容易让人产生错觉。现在全站 4 处净值与收益图默认开启「诚实比例」（保底 20% 视野），低波稳健就是真实的平缓斜率；想看细节波动时，点一下右上角「放大细节」就能随时切回放大视图。
+- **4. 彻底堵死历史数据“用未来填过去”的边角漏洞，并写进自动质检门禁**：
+  - 清理了代码里 25 处无上限向前倒填（`.bfill()`）的历史对齐写法，全部收紧为仅允许最多 5 个交易日的跨市场节假日错位对齐；并把「禁止未来函数 `shift(-1)`」「禁止无界 `.bfill()`」直接写进自动化 CI 质量门禁，以后谁也别想偷偷塞进去。
+
+#### 工程改动索引
+- Python：`fund_detail_service.py`（`_build_reinvested_adj_navs` + 外扣法申购费）、`winrate_engine.py`、`data_loader.py`、`advisory_engine.py`、`goal_driven_selector.py`、`extreme_cycle_analyzer.py`、`api_server.py`
+- Rust (`mobile/agy2-core`)：`quant_engine.rs`（`simulate_portfolio_nav` + `rebase_otc` + `sim_dca` 扣费对齐）、`lib.rs`（`test_v288_rust_fee_deduction_and_dca_honesty`）
+- Web：`web/src/utils/honestAxis.ts` + 接入 `BacktestCharts.tsx`、`ScenarioBacktestPanel.tsx`、`FundDetailPage.tsx`、`FundInspectorDrawer.tsx`
+- CI 门禁：`tests/test_v288_quant_honesty_and_integrity.py` 已接入 `.github/workflows/ci-quality-gate.yml`
+
 ## [v2.8.7] - 2026-12-10
 
 ### 国内标普冠名 A 股 QDII 误判根治 × 哑铃策略成长/科技卫星仓位防拥挤修复

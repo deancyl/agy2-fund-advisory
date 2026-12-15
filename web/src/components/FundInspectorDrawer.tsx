@@ -4,6 +4,7 @@ import { X, Maximize2, Lock, Ban } from 'lucide-react';
 import { api, type FundDetailResponse } from '../api/client';
 import { useWorkbench } from '../context/WorkbenchContext';
 import { EChartBox } from './EChartBox';
+import { computeHonestYAxis } from '../utils/honestAxis';
 
 export function FundInspectorDrawer() {
   const {
@@ -68,6 +69,7 @@ export function FundInspectorDrawer() {
     const sRet = sAc.map((v) => Number((((v / base) - 1) * 100).toFixed(2)));
     const last = sRet[sRet.length - 1] ?? 0;
     const color = last >= 0 ? '#DC2626' : '#059669';
+    const axisMeta = computeHonestYAxis([sRet], { unit: 'pct', honest: true });
     return {
       tooltip: {
         trigger: 'axis',
@@ -86,6 +88,8 @@ export function FundInspectorDrawer() {
       yAxis: {
         type: 'value',
         scale: true,
+        min: axisMeta ? axisMeta.min : undefined,
+        max: axisMeta ? axisMeta.max : undefined,
         axisLabel: { color: '#64748B', fontSize: 10, formatter: '{value}%' },
         splitLine: { lineStyle: { color: '#F1F5F9' } },
       },

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type * as echarts from 'echarts';
 import { api, type ScenarioBacktestResponse, type ScenarioKpi, type UniverseMode } from '../../api/client';
 import { EChartBox } from '../EChartBox';
+import { computeHonestYAxis } from '../../utils/honestAxis';
 
 interface ScenarioBacktestPanelProps {
   tier: string;
@@ -34,6 +35,7 @@ export function ScenarioBacktestPanel({
   staleHint,
 }: ScenarioBacktestPanelProps) {
   const [startDate, setStartDate] = useState('2024-09-18');
+  const [honestScale, setHonestScale] = useState(true);
   const [dynamicRebal, setDynamicRebal] = useState(true);
   const [data, setData] = useState<ScenarioBacktestResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -72,6 +74,14 @@ export function ScenarioBacktestPanel({
       alive = false;
     };
   }, [startDate, tier, dynamicRebal, modelId, fundCount, targetReturnPct, horizonMonths, universeMode, exKey, inKey]);
+
+  const scenarioAxisMeta = useMemo(() => {
+    if (!data || !data.dates.length) return null;
+    return computeHonestYAxis(
+      [data.strategy_nav, data.hs300_nav, data.balanced_nav],
+      { unit: 'nav', honest: honestScale }
+    );
+  }, [data, honestScale]);
 
   const chartOption = useMemo<echarts.EChartsCoreOption>(() => {
     if (!data || !data.dates.length) return {};
@@ -116,12 +126,14 @@ export function ScenarioBacktestPanel({
       yAxis: {
         type: 'value',
         scale: true,
+        min: scenarioAxisMeta ? scenarioAxisMeta.min : undefined,
+        max: scenarioAxisMeta ? scenarioAxisMeta.max : undefined,
         axisLabel: { color: '#64748B', fontSize: 11 },
         splitLine: { lineStyle: { color: '#F1F5F9' } },
       },
       series,
     };
-  }, [data]);
+  }, [data, scenarioAxisMeta]);
 
   const kpiCards: Array<{ title: string; item?: ScenarioKpi | null }> = [
     { title: '持有 3 个月', item: data?.kpis?.m3 },
@@ -240,7 +252,22 @@ export function ScenarioBacktestPanel({
       {loading ? (
         <div className="py-12 text-center text-xs text-slate-400">正在按所选起点重演历史情景回测...</div>
       ) : (
-        <EChartBox option={chartOption} height={330} />
+        <div className="space-y-1.5">
+          {scenarioAxisMeta && (scenarioAxisMeta.isSpanClamped || !honestScale) && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setHonestScale((v) => !v)}
+                className="px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition-colors cursor-pointer"
+              >
+                {honestScale
+                  ? `诚实比例 · 真实振幅 ${scenarioAxisMeta.actualPctSwing}% · 放大细节`
+                  : `已放大细节（真实振幅 ${scenarioAxisMeta.actualPctSwing}%）· 恢复诚实比例`}
+              </button>
+            </div>
+          )}
+          <EChartBox option={chartOption} height={330} />
+        </div>
       )}
     </div>
   );

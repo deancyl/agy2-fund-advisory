@@ -1296,7 +1296,7 @@ class DataLoader:
             df_cs['date'] = pd.to_datetime(df_cs['日期'])
             df_cs = df_cs[['date', '收盘']].rename(columns={'收盘': sym})
             df_master = df_master.merge(df_cs, on='date', how='left')
-            df_master[sym] = pd.to_numeric(df_master[sym], errors='coerce').ffill().bfill()
+            df_master[sym] = pd.to_numeric(df_master[sym], errors='coerce').ffill().bfill(limit=5)
 
         # 2. 科创50拼接、SGE黄金现货、海外标普（本地中间文件优先，缺失时无缝改走公开 AkShare）
         conn = duckdb.connect()
@@ -1331,7 +1331,7 @@ class DataLoader:
         df_cyb['date'] = pd.to_datetime(df_cyb['date'])
         df_tech = df_master[['date']].merge(df_star, on='date', how='left').merge(df_cyb, on='date', how='left')
         df_tech['star50'] = pd.to_numeric(df_tech['star50'], errors='coerce')
-        df_tech['cyb'] = pd.to_numeric(df_tech['cyb'], errors='coerce').ffill().bfill()
+        df_tech['cyb'] = pd.to_numeric(df_tech['cyb'], errors='coerce').ffill().bfill(limit=5)
         star_first_valid_idx = df_tech['star50'].first_valid_index()
         if star_first_valid_idx is not None:
             cyb_rets = df_tech['cyb'].pct_change().fillna(0.0)
@@ -1340,7 +1340,7 @@ class DataLoader:
                 r_cyb = float(cyb_rets.iloc[i + 1])
                 denom = (1.0 + r_cyb) if abs(1.0 + r_cyb) > 1e-6 else 1.0
                 stitched_star.iloc[i] = float(stitched_star.iloc[i + 1]) / denom
-            df_master['STAR50_STITCH'] = stitched_star.ffill().bfill()
+            df_master['STAR50_STITCH'] = stitched_star.ffill().bfill(limit=5)
         else:
             df_master['STAR50_STITCH'] = df_master['H00905'].copy()
 
@@ -1366,7 +1366,7 @@ class DataLoader:
         if not df_au.empty:
             df_au['date'] = pd.to_datetime(df_au['date'])
             df_master = df_master.merge(df_au, on='date', how='left')
-            df_master['AU9999'] = pd.to_numeric(df_master['AU9999'], errors='coerce').ffill().bfill()
+            df_master['AU9999'] = pd.to_numeric(df_master['AU9999'], errors='coerce').ffill().bfill(limit=5)
         else:
             df_master['AU9999'] = 1000.0
 
@@ -1383,8 +1383,8 @@ class DataLoader:
             ).fetchdf()
             df_fx['date'] = pd.to_datetime(df_fx['date'])
             df_overseas = df_master[['date']].merge(df_spx, on='date', how='left').merge(df_fx, on='date', how='left')
-            df_overseas['spx'] = pd.to_numeric(df_overseas['spx'], errors='coerce').ffill().bfill()
-            df_overseas['usd_cny'] = pd.to_numeric(df_overseas['usd_cny'], errors='coerce').ffill().bfill()
+            df_overseas['spx'] = pd.to_numeric(df_overseas['spx'], errors='coerce').ffill().bfill(limit=5)
+            df_overseas['usd_cny'] = pd.to_numeric(df_overseas['usd_cny'], errors='coerce').ffill().bfill(limit=5)
             fx_base = float(df_overseas['usd_cny'].iloc[0]) if float(df_overseas['usd_cny'].iloc[0]) > 0 else 1.0
             df_master['SPX_CNY'] = df_overseas['spx'] * (df_overseas['usd_cny'] / fx_base)
         else:
@@ -1399,7 +1399,7 @@ class DataLoader:
                 pass
             if not df_spx_etf.empty:
                 df_master = df_master.merge(df_spx_etf, on='date', how='left')
-                df_master['SPX_CNY'] = df_master['SPX_CNY'].ffill().bfill()
+                df_master['SPX_CNY'] = df_master['SPX_CNY'].ffill().bfill(limit=5)
             else:
                 df_master['SPX_CNY'] = df_master['H00300'].copy()
 

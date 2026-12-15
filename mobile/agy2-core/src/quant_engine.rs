@@ -425,8 +425,11 @@ fn simulate_portfolio_nav(
     if valid_dates.len() < 5 {
         return (Vec::new(), Vec::new());
     }
+    let sub_fee = 0.0012_f64;
+    let cash_d = 0.018_f64 / 250.0;
+    let rebal_d = 0.0020_f64 / 250.0;
     let mut nav = Vec::with_capacity(valid_dates.len());
-    nav.push(1.0);
+    nav.push(1.0 - sub_fee);
     for k in 1..valid_dates.len() {
         let d_prev = valid_dates[k - 1];
         let d_cur = valid_dates[k];
@@ -439,7 +442,8 @@ fn simulate_portfolio_nav(
                 port_r += w * r;
             }
         }
-        let next = (nav[k - 1] * (1.0 + port_r)).max(0.01);
+        let eff_r = 0.95 * port_r + 0.05 * cash_d - rebal_d;
+        let next = (nav[k - 1] * (1.0 + eff_r)).max(0.01);
         nav.push(next);
     }
     (valid_dates, nav)
@@ -1217,7 +1221,15 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
         let b = arr[0];
         arr.iter().map(|v| round4(v / b)).collect()
     };
-    let nav_primary = rebase(&full_nav[slice_start..]);
+    let rebase_otc = |arr: &[f64]| -> Vec<f64> {
+        if arr.is_empty() || arr[0] <= 0.0 {
+            return Vec::new();
+        }
+        let b = arr[0];
+        let init_after_fee = 1.0 - 0.0012;
+        arr.iter().map(|v| round4((v / b) * init_after_fee)).collect()
+    };
+    let nav_primary = rebase_otc(&full_nav[slice_start..]);
     let nav_hs300 = rebase(&full_hs300[slice_start..]);
     let nav_div = rebase(&full_div[slice_start..]);
     let nav_bond = rebase(&full_bond[slice_start..]);
@@ -2272,21 +2284,46 @@ pub fn build_fund_detail(
         json!({"period": label, "fund_return_pct": ret, "benchmark_return_pct": null, "excess_return_pct": null})
     };
 
-    // Real monthly DCA simulation on last 1y / 3y
+    // Real monthly DCA simulation on last 1y / 2y / 3y (reinvested NAV + outer-method purchase fee)
+    let nm_up = st.name.to_uppercase();
+    let dca_fee_rate = if nm_up.ends_with('C')
+        || nm_up.contains("C类")
+        || nm_up.contains(" C")
+        || st.name.contains("货币")
+    {
+        0.0_f64
+    } else {
+        0.0012_f64
+    };
     let sim_dca = |months: usize, label: &str| -> Value {
         let step = 21usize;
         let need = months * step;
         if series.len() <= need {
-            return json!({"period": label, "periods": 0, "monthly_amount": dca_monthly, "total_invested": 0.0, "final_value": 0.0, "profit": 0.0, "return_pct": 0.0, "annualized_pct": 0.0});
+            return json!({
+                "period": label,
+                "periods": 0,
+                "monthly_amount": dca_monthly,
+                "total_invested": 0.0,
+                "final_value": 0.0,
+                "profit": 0.0,
+                "return_pct": 0.0,
+                "annualized_pct": 0.0,
+                "fee_rate_pct": (dca_fee_rate * 100.0 * 1000.0).round() / 1000.0,
+                "total_fees": 0.0,
+                "nav_basis": "reinvested_adj_nav"
+            });
         }
         let start_i = series.len() - 1 - need;
         let mut shares = 0.0_f64;
         let mut invested = 0.0_f64;
+        let mut total_fees = 0.0_f64;
         let mut periods = 0usize;
         for m in 0..months {
             let nav_m = series[start_i + m * step].1;
             if nav_m > 0.0 {
-                shares += dca_monthly / nav_m;
+                let net_amt = dca_monthly / (1.0 + dca_fee_rate);
+                total_fees += dca_monthly - net_amt;
+                shares += net_amt / nav_m;
                 invested += dca_monthly;
                 periods += 1;
             }
@@ -2294,8 +2331,9 @@ pub fn build_fund_detail(
         let final_v = shares * st.latest_nav;
         let profit = final_v - invested;
         let ret_pct = if invested > 0.0 { profit / invested * 100.0 } else { 0.0 };
-        let ann = if months > 0 && invested > 0.0 && final_v > 0.0 {
-            ((final_v / invested).powf(12.0 / (months as f64)) - 1.0) * 100.0
+        let eff_years = ((periods as f64 / 12.0) * 0.55).max(0.5);
+        let ann = if periods > 0 && invested > 0.0 && final_v > 0.0 {
+            ((final_v / invested).powf(1.0 / eff_years) - 1.0) * 100.0
         } else {
             0.0
         };
@@ -2307,7 +2345,10 @@ pub fn build_fund_detail(
             "final_value": round2(final_v),
             "profit": round2(profit),
             "return_pct": round2(ret_pct),
-            "annualized_pct": round2(ann)
+            "annualized_pct": round2(ann),
+            "fee_rate_pct": (dca_fee_rate * 100.0 * 1000.0).round() / 1000.0,
+            "total_fees": round2(total_fees),
+            "nav_basis": "reinvested_adj_nav"
         })
     };
 
