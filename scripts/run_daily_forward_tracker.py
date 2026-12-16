@@ -1,0 +1,737 @@
+# -*- coding: utf-8 -*-
+"""
+AGY2 Daily Forward OOS Tracker & Immutable SHA256 Hash-Chain CLI
+================================================================
+独立无状态前瞻验真与哈希链归档 CLI（支持 GitHub Actions 云端、Windows 本机任务计划与 NAS Docker 复用）：
+
+1. `--mode public`:
+   读取已验证的 `data/` 湖仓与 `public_paper_trading_nav.json`（Track B `production_live`, `index_only`），
+   按当前冻结策略版本追加写入 1 条带密码学 SHA256 哈希链的当日 C1~C5 公有前向审计记录
+   （含冻结明日权重、沪深300 / 股债30-70 / 等权三基准收益、换手与费率、strategy_version、git_sha），
+   生成轻量化 `forward_scorecard.json` 并强制核验整条哈希链完整性。
+   支持 `--dry-run`（零落盘污染，仅内存模拟演练与链校验）。
+
+2. `--mode check-idempotent`:
+   供 GitHub Actions 多时间窗 cron 幂等防重复触发：校验云端 `data-latest/manifest.json` 与
+   `oos-ledger` 最新记录日期是否均已覆盖 `latest_completed_trade_date` 且通过 hygiene_gate。
+
+3. `--mode local-verify`:
+   供 Windows 静默任务计划（`launch_forward_tracker_silent.vbs`）与 NAS Linux/Docker cron 调用：
+   先探测云端 `data-latest` 是否已包含最新已收盘交易日；若云端超时/滞后则自动在本地执行
+   东方财富增量日更与本地哈希链留底，并将执行结果原子写入 `data/cache/local_forward_tracker_last_run.json`。
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import datetime as dt
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import shutil
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+import pandas as pd
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+AGY_DIR = ROOT_DIR / "AGY2_FundAdvisory"
+for _p in (str(ROOT_DIR), str(AGY_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import forward_audit_logger as fal
+import paper_trading_verifier as ptv
+import remote_bundle_sync as rbs
+from trading_calendar import CalendarParser
+
+
+DEFAULT_TIERS = ("C1", "C2", "C3", "C4", "C5")
+
+
+def _resolve_git_sha() -> str:
+    env_sha = str(os.environ.get("GITHUB_SHA") or "").strip()
+    if env_sha:
+        return env_sha[:7]
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(ROOT_DIR),
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+        sha = out.decode("utf-8", errors="ignore").strip()
+        if sha:
+            return sha
+    except Exception:
+        pass
+    return "unknown"
+
+
+def _resolve_strategy_version() -> str:
+    return str(getattr(ptv, "PROD_STRATEGY_VERSION", "2.9.0") or "2.9.0")
+
+
+def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def load_jsonl_records(path: Path) -> List[Dict[str, Any]]:
+    if not path.is_file():
+        return []
+    out: List[Dict[str, Any]] = []
+    with open(path, "r", encoding="utf-8") as f:
+        for idx, line in enumerate(f, start=1):
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                obj = json.loads(s)
+            except Exception as exc:
+                raise ValueError(f"Malformed JSONL at {path}:{idx}: {exc}") from exc
+            if not isinstance(obj, dict):
+                raise ValueError(f"Non-object JSONL entry at {path}:{idx}")
+            out.append(obj)
+    return out
+
+
+def verify_oos_ledger_chain(records: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """核验前向 OOS 账本 SHA256 哈希链、严格单调日期与零重复交易日。"""
+    chain = fal.verify_hash_chain(records)
+    if not chain.get("valid"):
+        return chain
+
+    seen_dates = set()
+    prev_date = ""
+    for idx, rec in enumerate(records):
+        td = str(rec.get("trade_date") or rec.get("date") or "").strip()
+        if not td:
+            return {
+                "valid": False,
+                "total_records": len(records),
+                "hashed_count": chain.get("hashed_count", 0),
+                "head_sha256": chain.get("head_sha256"),
+                "broken_index": idx,
+                "reason": f"missing trade_date at index {idx}",
+            }
+        if td in seen_dates:
+            return {
+                "valid": False,
+                "total_records": len(records),
+                "hashed_count": chain.get("hashed_count", 0),
+                "head_sha256": chain.get("head_sha256"),
+                "broken_index": idx,
+                "reason": f"duplicate trade_date {td} at index {idx}",
+            }
+        if prev_date and td < prev_date:
+            return {
+                "valid": False,
+                "total_records": len(records),
+                "hashed_count": chain.get("hashed_count", 0),
+                "head_sha256": chain.get("head_sha256"),
+                "broken_index": idx,
+                "reason": f"non-monotonic trade_date {td} < {prev_date} at index {idx}",
+            }
+        if "entry_sha256" not in rec:
+            return {
+                "valid": False,
+                "total_records": len(records),
+                "hashed_count": chain.get("hashed_count", 0),
+                "head_sha256": chain.get("head_sha256"),
+                "broken_index": idx,
+                "reason": f"missing entry_sha256 at index {idx}",
+            }
+        seen_dates.add(td)
+        prev_date = td
+
+    return chain
+
+
+def _extract_latest_trade_date_from_lakehouse(data_dir: Path) -> str:
+    nav_p = data_dir / "processed" / "market_elite_nav_matrix.parquet"
+    if nav_p.is_file():
+        df = pd.read_parquet(nav_p)
+        if not df.empty:
+            return str(pd.to_datetime(df.index).max())[:10]
+    am_p = data_dir / "processed" / "aligned_matrix_total_return.parquet"
+    if am_p.is_file():
+        df = pd.read_parquet(am_p)
+        if "date" in df.columns and not df.empty:
+            return str(pd.to_datetime(df["date"]).max())[:10]
+    raise FileNotFoundError(f"Cannot infer latest trade_date from {data_dir}")
+
+
+def _compute_three_benchmarks(
+    data_dir: Path,
+    trade_date: str,
+    prev_record: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """
+    从真实 aligned_matrix_total_return.parquet 计算三大客观基准：
+      1. HS300 (H00300 全收益)
+      2. BENCHMARK_30_70 (30% 沪深300全收益 + 70% 中证全债/国债全收益)
+      3. EQUAL_WEIGHT (全收益对齐矩阵可用资产等权组合)
+    """
+    am_p = data_dir / "processed" / "aligned_matrix_total_return.parquet"
+    hs300_raw_p = data_dir / "processed" / "indices" / "000300.SH.parquet"
+
+    hs300_point: Optional[float] = None
+    if hs300_raw_p.is_file():
+        try:
+            idx_df = pd.read_parquet(hs300_raw_p)
+            d_col = "date" if "date" in idx_df.columns else ("trade_date" if "trade_date" in idx_df.columns else None)
+            if d_col and "close" in idx_df.columns:
+                idx_df = idx_df.copy()
+                idx_df["_d"] = pd.to_datetime(idx_df[d_col], errors="coerce").dt.strftime("%Y-%m-%d")
+                idx_df = idx_df[idx_df["_d"] <= trade_date].sort_values("_d")
+                s_c = pd.to_numeric(idx_df["close"], errors="coerce").dropna()
+                if not s_c.empty and float(s_c.iloc[-1]) > 0:
+                    hs300_point = round(float(s_c.iloc[-1]), 2)
+        except Exception:
+            hs300_point = None
+
+    hs300_ret = 0.0
+    b3070_ret = 0.0
+    eqw_ret = 0.0
+    am_used_date = trade_date
+
+    if am_p.is_file():
+        am_df = pd.read_parquet(am_p)
+        if "date" in am_df.columns:
+            am_df = am_df.copy()
+            am_df["_d"] = pd.to_datetime(am_df["date"], errors="coerce").dt.strftime("%Y-%m-%d")
+            am_df = am_df[am_df["_d"] <= trade_date].sort_values("_d").reset_index(drop=True)
+            if not am_df.empty:
+                am_used_date = str(am_df["_d"].iloc[-1])
+                if hs300_point is None and "H00300" in am_df.columns:
+                    v = pd.to_numeric(am_df["H00300"], errors="coerce").dropna()
+                    if not v.empty and float(v.iloc[-1]) > 0:
+                        hs300_point = round(float(v.iloc[-1]), 2)
+
+                prev_dt = str(prev_record.get("trade_date") or "") if isinstance(prev_record, dict) else ""
+                if prev_dt and len(am_df) >= 2:
+                    cur_row = am_df.iloc[-1]
+                    prev_rows = am_df[am_df["_d"] <= prev_dt]
+                    prev_row = prev_rows.iloc[-1] if not prev_rows.empty else am_df.iloc[-2]
+
+                    def _col_ret(col_name: str) -> Optional[float]:
+                        if col_name not in am_df.columns:
+                            return None
+                        c_v = pd.to_numeric(cur_row.get(col_name), errors="coerce")
+                        p_v = pd.to_numeric(prev_row.get(col_name), errors="coerce")
+                        if pd.notna(c_v) and pd.notna(p_v) and float(p_v) > 0 and float(c_v) > 0:
+                            return float(c_v) / float(p_v) - 1.0
+                        return None
+
+                    r_hs = _col_ret("H00300")
+                    if r_hs is not None:
+                        hs300_ret = r_hs
+                    r_bond = _col_ret("930609")
+                    if r_bond is None:
+                        r_bond = _col_ret("H11009")
+                    if r_hs is not None and r_bond is not None:
+                        b3070_ret = 0.30 * r_hs + 0.70 * r_bond
+                    elif r_hs is not None:
+                        b3070_ret = 0.30 * r_hs
+
+                    eq_cols = [c for c in ("H00300", "H00922", "STAR50_STITCH", "930609", "AU9999", "SPX_CNY") if c in am_df.columns]
+                    eq_rets = [r for r in (_col_ret(c) for c in eq_cols) if r is not None]
+                    if eq_rets:
+                        eqw_ret = float(np.mean(eq_rets))
+
+    prev_b = (prev_record or {}).get("benchmarks") if isinstance(prev_record, dict) else {}
+    prev_b = prev_b if isinstance(prev_b, dict) else {}
+
+    if not prev_record:
+        hs300_nav = 1.0
+        b3070_nav = 1.0
+        eqw_nav = 1.0
+        hs300_ret = 0.0
+        b3070_ret = 0.0
+        eqw_ret = 0.0
+    else:
+        hs300_nav = float(prev_b.get("hs300_nav", 1.0)) * (1.0 + hs300_ret)
+        b3070_nav = float(prev_b.get("bench_30_70_nav", 1.0)) * (1.0 + b3070_ret)
+        eqw_nav = float(prev_b.get("equal_weight_nav", 1.0)) * (1.0 + eqw_ret)
+
+    return {
+        "aligned_asof_date": am_used_date,
+        "hs300_point": hs300_point,
+        "hs300_daily_ret_pct": round(hs300_ret * 100.0, 4),
+        "bench_30_70_daily_ret_pct": round(b3070_ret * 100.0, 4),
+        "equal_weight_daily_ret_pct": round(eqw_ret * 100.0, 4),
+        "hs300_nav": round(hs300_nav, 6),
+        "bench_30_70_nav": round(b3070_nav, 6),
+        "equal_weight_nav": round(eqw_nav, 6),
+    }
+
+
+def _compute_mdd_pct(navs: List[float]) -> float:
+    if len(navs) < 2:
+        return 0.0
+    arr = np.asarray(navs, dtype=float)
+    peak = np.maximum.accumulate(arr)
+    dd = np.where(peak > 0, (arr / peak) - 1.0, 0.0)
+    return round(float(np.min(dd)) * 100.0, 2)
+
+
+def build_forward_scorecard(
+    records: List[Dict[str, Any]],
+    chain_check: Dict[str, Any],
+) -> Dict[str, Any]:
+    """构建面向前端 / Android 紧凑包 / Release 资产的轻量化前向成绩单 forward_scorecard.json。"""
+    if not records:
+        return {
+            "schema_version": "1.0",
+            "status": "empty",
+            "live_forward_days": 0,
+            "inception_date": "",
+            "latest_trade_date": "",
+            "strategy_version": _resolve_strategy_version(),
+            "git_sha": _resolve_git_sha(),
+            "universe_mode": "index_only",
+            "chain_verified": bool(chain_check.get("valid")),
+            "head_sha256": chain_check.get("head_sha256"),
+            "benchmarks": {},
+            "tiers": {},
+        }
+
+    first = records[0]
+    last = records[-1]
+
+    hs_navs = [float((r.get("benchmarks") or {}).get("hs300_nav", 1.0)) for r in records]
+    b3070_navs = [float((r.get("benchmarks") or {}).get("bench_30_70_nav", 1.0)) for r in records]
+    eqw_navs = [float((r.get("benchmarks") or {}).get("equal_weight_nav", 1.0)) for r in records]
+
+    hs_ret_pct = round((hs_navs[-1] / max(hs_navs[0], 1e-9) - 1.0) * 100.0, 2)
+    b3070_ret_pct = round((b3070_navs[-1] / max(b3070_navs[0], 1e-9) - 1.0) * 100.0, 2)
+    eqw_ret_pct = round((eqw_navs[-1] / max(eqw_navs[0], 1e-9) - 1.0) * 100.0, 2)
+
+    tiers_summary: Dict[str, Any] = {}
+    for tier in DEFAULT_TIERS:
+        t_navs: List[float] = []
+        last_t: Dict[str, Any] = {}
+        for r in records:
+            t_map = r.get("tiers") or {}
+            if isinstance(t_map, dict) and tier in t_map:
+                t_navs.append(float(t_map[tier].get("nav", 1.0)))
+                last_t = t_map[tier]
+        if not t_navs:
+            continue
+        t_ret_pct = round((t_navs[-1] / max(t_navs[0], 1e-9) - 1.0) * 100.0, 2)
+        tiers_summary[tier] = {
+            "latest_nav": round(t_navs[-1], 6),
+            "total_return_pct": t_ret_pct,
+            "excess_vs_hs300_pct": round(t_ret_pct - hs_ret_pct, 2),
+            "excess_vs_30_70_pct": round(t_ret_pct - b3070_ret_pct, 2),
+            "excess_vs_equal_weight_pct": round(t_ret_pct - eqw_ret_pct, 2),
+            "max_drawdown_pct": _compute_mdd_pct(t_navs),
+            "rebalance_count": int(last_t.get("rebalance_count", 0)),
+            "cumulative_fee_pct": round(float(last_t.get("cumulative_fee_pct", 0.0)), 4),
+            "frozen_next_day_weights": last_t.get("frozen_next_day_weights") or {},
+            "sample_days": len(t_navs),
+        }
+
+    return {
+        "schema_version": "1.0",
+        "status": "active",
+        "updated_at_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "inception_date": str(first.get("trade_date") or ""),
+        "latest_trade_date": str(last.get("trade_date") or ""),
+        "live_forward_days": len(records),
+        "strategy_version": str(last.get("strategy_version") or _resolve_strategy_version()),
+        "git_sha": str(last.get("git_sha") or _resolve_git_sha()),
+        "universe_mode": str(last.get("universe_mode") or "index_only"),
+        "track_policy": str(last.get("track_policy") or getattr(ptv, "PROD_TRACK_POLICY", "v29_index_only_hysteresis")),
+        "chain_verified": bool(chain_check.get("valid")),
+        "head_sha256": chain_check.get("head_sha256"),
+        "benchmarks": {
+            "hs300": {"return_pct": hs_ret_pct, "max_drawdown_pct": _compute_mdd_pct(hs_navs), "latest_nav": round(hs_navs[-1], 6)},
+            "bench_30_70": {"return_pct": b3070_ret_pct, "max_drawdown_pct": _compute_mdd_pct(b3070_navs), "latest_nav": round(b3070_navs[-1], 6)},
+            "equal_weight": {"return_pct": eqw_ret_pct, "max_drawdown_pct": _compute_mdd_pct(eqw_navs), "latest_nav": round(eqw_navs[-1], 6)},
+        },
+        "tiers": tiers_summary,
+    }
+
+
+def _prepare_working_data_dir_for_dry_run(src_data_dir: Path, tmp_root: Path) -> Path:
+    dst = tmp_root / "data"
+    (dst / "processed").mkdir(parents=True, exist_ok=True)
+    for rel in (
+        "processed/market_elite_nav_matrix.parquet",
+        "processed/market_elite_meta.parquet",
+        "processed/aligned_matrix_total_return.parquet",
+        "processed/public_paper_trading_nav.json",
+        "processed/indices/000300.SH.parquet",
+        "cache/cn_trade_dates.json",
+    ):
+        s = src_data_dir / rel
+        if s.is_file():
+            t = dst / rel
+            t.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(s, t)
+    return dst
+
+
+def run_public_mode(
+    data_dir: Path,
+    ledger_path: Path,
+    scorecard_path: Path,
+    asof_date: Optional[str] = None,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    existing = load_jsonl_records(ledger_path)
+    pre_chain = verify_oos_ledger_chain(existing)
+    if not pre_chain.get("valid"):
+        raise RuntimeError(f"Existing OOS ledger hash chain is CORRUPTED: {pre_chain}")
+
+    tmp_ctx = tempfile.TemporaryDirectory(prefix="agy2_fwd_dry_") if dry_run else None
+    try:
+        work_data_dir = (
+            _prepare_working_data_dir_for_dry_run(data_dir, Path(tmp_ctx.name))
+            if tmp_ctx is not None
+            else data_dir
+        )
+
+        # Ensure Track A & Track B production_live (index_only + hysteresis) are fresh
+        ptv.update_public_paper_trading_ledger(data_dir=work_data_dir)
+        prod_status = ptv.record_production_recommendation(
+            data_dir=work_data_dir,
+            asof_date=asof_date,
+        )
+        ledger_obj = ptv.load_public_paper_trading_ledger(data_dir=work_data_dir)
+        trade_date = str(asof_date or prod_status.get("asof_date") or _extract_latest_trade_date_from_lakehouse(work_data_dir))[:10]
+
+        existing_dates = {str(r.get("trade_date") or r.get("date") or "") for r in existing}
+        if trade_date in existing_dates:
+            scorecard = build_forward_scorecard(existing, pre_chain)
+            if not dry_run:
+                _atomic_write_json(scorecard_path, scorecard)
+            return {
+                "mode": "public",
+                "status": "already_recorded",
+                "dry_run": dry_run,
+                "trade_date": trade_date,
+                "appended": False,
+                "records_count": len(existing),
+                "chain_check": pre_chain,
+                "scorecard": scorecard,
+            }
+
+        prod_raw = ledger_obj.get("production_live") or {}
+        prod_tiers = prod_raw.get("tiers") or {}
+        fallback_tiers = ledger_obj.get("tiers") or {}
+
+        tiers_payload: Dict[str, Any] = {}
+        for tier in DEFAULT_TIERS:
+            t_obj = prod_tiers.get(tier) or fallback_tiers.get(tier)
+            if not isinstance(t_obj, dict) or not t_obj.get("history"):
+                continue
+            hist_all = [h for h in t_obj["history"] if str(h.get("date") or "")[:10] <= trade_date]
+            if not hist_all:
+                hist_all = list(t_obj["history"])
+            last_h = hist_all[-1]
+            cur_ledger_nav = float(last_h.get("nav", 1.0) or 1.0)
+            prev_rec = existing[-1] if existing else None
+            prev_dt = str(prev_rec.get("trade_date") or "")[:10] if isinstance(prev_rec, dict) else ""
+            prev_t = ((prev_rec or {}).get("tiers") or {}).get(tier) if isinstance(prev_rec, dict) else None
+            if prev_t:
+                prev_nav = float(prev_t.get("nav", 1.0))
+                # 跨日完整复利区间（即使中间跳过1+个交易日也不丢收益，与三大基准严格同口径）
+                prev_ledger_nav = float(prev_t.get("ledger_nav") or 0.0)
+                if prev_ledger_nav > 0.0 and cur_ledger_nav > 0.0:
+                    span_mult = cur_ledger_nav / prev_ledger_nav
+                else:
+                    span_rows = [h for h in hist_all if str(h.get("date") or "")[:10] > prev_dt]
+                    span_mult = 1.0
+                    for sr in (span_rows or [last_h]):
+                        span_mult *= 1.0 + float(sr.get("daily_ret_pct", 0.0)) / 100.0
+                day_ret_pct = (span_mult - 1.0) * 100.0
+                cur_nav = round(prev_nav * span_mult, 6)
+            else:
+                day_ret_pct = 0.0
+                cur_nav = 1.0
+
+            pend_rec = t_obj.get("pending_recommendation")
+            frozen_w = (
+                dict(pend_rec.get("weights"))
+                if isinstance(pend_rec, dict) and isinstance(pend_rec.get("weights"), dict) and pend_rec.get("weights")
+                else dict(t_obj.get("target_weights") or t_obj.get("current_weights") or {})
+            )
+            rebal_log = t_obj.get("rebalance_log") or []
+            today_reb_entry = next((e for e in reversed(rebal_log) if str(e.get("date")) == trade_date), None)
+
+            tiers_payload[tier] = {
+                "nav": cur_nav,
+                "ledger_nav": round(cur_ledger_nav, 6),
+                "daily_ret_pct": round(day_ret_pct, 4),
+                "rebalanced": bool(last_h.get("rebalanced", False)),
+                "turnover_pct": round(float((today_reb_entry or {}).get("turnover_pct", 0.0)), 2),
+                "fee_pct": round(float(last_h.get("fee_pct", 0.0)), 4),
+                "cumulative_fee_pct": round(float(t_obj.get("cumulative_fee_pct", 0.0)), 4),
+                "rebalance_count": int(t_obj.get("rebalance_count", 0)),
+                "current_weights": dict(t_obj.get("current_weights") or {}),
+                "frozen_next_day_weights": frozen_w,
+            }
+
+        if not tiers_payload:
+            raise RuntimeError("No valid C1~C5 tiers available to record forward OOS entry.")
+
+        prev_record = existing[-1] if existing else None
+        prev_sha = str(prev_record.get("entry_sha256")) if isinstance(prev_record, dict) and prev_record.get("entry_sha256") else "GENESIS"
+        benchmarks = _compute_three_benchmarks(work_data_dir, trade_date, prev_record)
+
+        entry: Dict[str, Any] = {
+            "schema_version": "1.0",
+            "trade_date": trade_date,
+            "date": trade_date,
+            "recorded_at_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "strategy_version": _resolve_strategy_version(),
+            "git_sha": _resolve_git_sha(),
+            "universe_mode": str(prod_raw.get("universe_mode") or "index_only"),
+            "track_policy": str(prod_raw.get("track_policy") or getattr(ptv, "PROD_TRACK_POLICY", "v29_index_only_hysteresis")),
+            "benchmarks": benchmarks,
+            "tiers": tiers_payload,
+            "prev_sha256": prev_sha,
+        }
+        entry["entry_sha256"] = fal.compute_entry_sha256(entry)
+
+        new_records = list(existing) + [entry]
+        post_chain = verify_oos_ledger_chain(new_records)
+        if not post_chain.get("valid"):
+            raise RuntimeError(f"Post-append OOS hash chain verification failed: {post_chain}")
+
+        scorecard = build_forward_scorecard(new_records, post_chain)
+
+        if not dry_run:
+            ledger_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(ledger_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n")
+                f.flush()
+            # Re-read from disk to guarantee byte-for-byte persistence integrity
+            disk_records = load_jsonl_records(ledger_path)
+            disk_chain = verify_oos_ledger_chain(disk_records)
+            if not disk_chain.get("valid"):
+                raise RuntimeError(f"On-disk OOS hash chain verification failed after write: {disk_chain}")
+            _atomic_write_json(scorecard_path, scorecard)
+            post_chain = disk_chain
+
+        return {
+            "mode": "public",
+            "status": "dry_run_ok" if dry_run else "appended",
+            "dry_run": dry_run,
+            "trade_date": trade_date,
+            "appended": True,
+            "records_count": len(new_records),
+            "entry_sha256": entry["entry_sha256"],
+            "prev_sha256": entry["prev_sha256"],
+            "chain_check": post_chain,
+            "scorecard": scorecard,
+        }
+    finally:
+        if tmp_ctx is not None:
+            tmp_ctx.cleanup()
+
+
+def _fetch_remote_manifest_safe(timeout: float = 6.0) -> Optional[Dict[str, Any]]:
+    bases = rbs.get_bundle_release_bases()
+    for base in bases:
+        url = f"{base.rstrip('/')}/{rbs.DEFAULT_MANIFEST_FILENAME}"
+        try:
+            raw = rbs._default_http_fetch(url, timeout=timeout)
+            m = json.loads(raw.decode("utf-8"))
+            if isinstance(m, dict):
+                return m
+        except Exception:
+            continue
+    return None
+
+
+def run_check_idempotent_mode(ledger_path: Optional[Path] = None) -> Dict[str, Any]:
+    latest_completed = str(rbs._resolve_latest_completed_trade_date() or "").strip()[:10]
+    remote_manifest = _fetch_remote_manifest_safe(timeout=8.0)
+    remote_date = str((remote_manifest or {}).get("latest_trade_date") or "")[:10]
+    hygiene_ok = str(((remote_manifest or {}).get("hygiene_gate") or {}).get("status") or "") == "passed"
+
+    ledger_date = ""
+    ledger_ok = True
+    if ledger_path is not None and ledger_path.is_file():
+        recs = load_jsonl_records(ledger_path)
+        chain = verify_oos_ledger_chain(recs)
+        ledger_ok = bool(chain.get("valid"))
+        if recs:
+            ledger_date = str(recs[-1].get("trade_date") or "")[:10]
+    elif ledger_path is not None:
+        ledger_ok = False
+
+    already_up_to_date = bool(
+        latest_completed
+        and remote_date >= latest_completed
+        and hygiene_ok
+        and (ledger_path is None or (ledger_ok and ledger_date >= latest_completed))
+    )
+
+    gh_out = os.environ.get("GITHUB_OUTPUT")
+    if gh_out:
+        try:
+            with open(gh_out, "a", encoding="utf-8") as f:
+                f.write(f"already_up_to_date={'true' if already_up_to_date else 'false'}\n")
+                f.write(f"latest_completed_trade_date={latest_completed}\n")
+                f.write(f"remote_trade_date={remote_date}\n")
+                f.write(f"ledger_trade_date={ledger_date}\n")
+        except Exception:
+            pass
+
+    return {
+        "mode": "check-idempotent",
+        "already_up_to_date": already_up_to_date,
+        "latest_completed_trade_date": latest_completed,
+        "remote_trade_date": remote_date,
+        "remote_hygiene_ok": hygiene_ok,
+        "ledger_trade_date": ledger_date,
+        "ledger_chain_ok": ledger_ok,
+    }
+
+
+def run_local_verify_mode(
+    data_dir: Path,
+    ledger_path: Path,
+    scorecard_path: Path,
+    include_private_audit: bool = False,
+) -> Dict[str, Any]:
+    """本机 / NAS 无人值守双保底核验：云端已达标则同步公共包，云端漂移滞后则本机直连东财增量补齐并本地哈希链留底。"""
+    started_at = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    latest_completed = str(rbs._resolve_latest_completed_trade_date() or "").strip()[:10]
+    remote_manifest = _fetch_remote_manifest_safe(timeout=6.0)
+    remote_date = str((remote_manifest or {}).get("latest_trade_date") or "")[:10]
+    remote_fresh = bool(latest_completed and remote_date >= latest_completed)
+
+    sync_source = "none"
+    sync_detail: Dict[str, Any] = {}
+
+    def _local_fallback_sync() -> Dict[str, Any]:
+        import market_lakehouse as ml
+        lk_res = ml.incremental_daily_sync(cooldown_minutes=0, data_dir=data_dir)
+        return {"status": lk_res.get("status", "ok"), "lakehouse": lk_res}
+
+    sync_res = rbs.sync_public_bundle_with_fallback(
+        data_dir=data_dir,
+        local_fallback_fn=_local_fallback_sync,
+        timeout_sec=8.0,
+    )
+    # 若远端包已解压但自身仍落后最新已收盘交易日（remote_stale=True），额外触发一次本机直连东财补齐最后缺口
+    synced_latest = str(sync_res.get("latest_date") or "")[:10]
+    if (
+        sync_res.get("sync_channel") == "remote_bundle"
+        and sync_res.get("remote_stale")
+        and latest_completed
+        and synced_latest < latest_completed
+    ):
+        bridge_res = _local_fallback_sync()
+        sync_res["local_stale_bridge"] = bridge_res
+        sync_res["sync_channel"] = "remote_bundle+direct_eastmoney_bridge"
+    sync_source = str(sync_res.get("source") or sync_res.get("sync_channel") or "unknown")
+    sync_detail = sync_res
+
+    pub_res = run_public_mode(
+        data_dir=data_dir,
+        ledger_path=ledger_path,
+        scorecard_path=scorecard_path,
+        dry_run=False,
+    )
+
+    private_appended = False
+    if include_private_audit:
+        try:
+            sc = pub_res.get("scorecard") or {}
+            c3 = (sc.get("tiers") or {}).get("C3") or {}
+            w = c3.get("frozen_next_day_weights") or {}
+            hs_pt = ((load_jsonl_records(ledger_path)[-1] or {}).get("benchmarks") or {}).get("hs300_point") or 0.0
+            if w and float(hs_pt) > 0:
+                private_appended = fal.append_daily_decision_snapshot({
+                    "date": pub_res.get("trade_date"),
+                    "regime": "LOCAL_VERIFY_SYNC",
+                    "verdict_action": "SCHEDULED_LOCAL_BACKUP",
+                    "target_weights": w,
+                    "hs300_point": float(hs_pt),
+                })
+        except Exception:
+            private_appended = False
+
+    summary = {
+        "mode": "local-verify",
+        "started_at": started_at,
+        "finished_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "latest_completed_trade_date": latest_completed,
+        "remote_trade_date": remote_date,
+        "remote_fresh": remote_fresh,
+        "sync_source": sync_source,
+        "sync_status": sync_detail.get("status"),
+        "ledger_status": pub_res.get("status"),
+        "ledger_trade_date": pub_res.get("trade_date"),
+        "records_count": pub_res.get("records_count"),
+        "chain_verified": bool((pub_res.get("chain_check") or {}).get("valid")),
+        "head_sha256": (pub_res.get("chain_check") or {}).get("head_sha256"),
+        "private_audit_appended": private_appended,
+    }
+    status_file = data_dir / "cache" / "local_forward_tracker_last_run.json"
+    _atomic_write_json(status_file, summary)
+    return summary
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="AGY2 Daily Forward OOS Tracker & Immutable Hash-Chain CLI")
+    parser.add_argument(
+        "--mode",
+        choices=("public", "local-verify", "check-idempotent"),
+        default="public",
+        help="Execution mode: public (append hash-chained OOS entry), local-verify (unattended backup), check-idempotent (CI skip check)",
+    )
+    parser.add_argument("--data-dir", type=str, default=str(ROOT_DIR / "data"))
+    parser.add_argument("--ledger-path", type=str, default="")
+    parser.add_argument("--scorecard-path", type=str, default="")
+    parser.add_argument("--asof-date", type=str, default="")
+    parser.add_argument("--dry-run", action="store_true", help="Simulate in memory without mutating disk files")
+    parser.add_argument("--include-private-audit", action="store_true", help="Also mirror C3 snapshot into local private audit log")
+    args = parser.parse_args(argv)
+
+    data_dir = Path(args.data_dir).resolve()
+    ledger_path = Path(args.ledger_path).resolve() if args.ledger_path else (data_dir / "processed" / "forward_oos_ledger.jsonl")
+    scorecard_path = Path(args.scorecard_path).resolve() if args.scorecard_path else (data_dir / "processed" / "forward_scorecard.json")
+
+    if args.mode == "check-idempotent":
+        res = run_check_idempotent_mode(ledger_path=Path(args.ledger_path).resolve() if args.ledger_path else None)
+        print(f"ALREADY_UP_TO_DATE={'true' if res['already_up_to_date'] else 'false'}")
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.mode == "local-verify":
+        res = run_local_verify_mode(
+            data_dir=data_dir,
+            ledger_path=ledger_path,
+            scorecard_path=scorecard_path,
+            include_private_audit=bool(args.include_private_audit),
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("chain_verified") else 1
+
+    res = run_public_mode(
+        data_dir=data_dir,
+        ledger_path=ledger_path,
+        scorecard_path=scorecard_path,
+        asof_date=args.asof_date.strip() or None,
+        dry_run=bool(args.dry_run),
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

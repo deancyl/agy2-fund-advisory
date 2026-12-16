@@ -31,6 +31,7 @@ import numpy as np
 import pandas as pd
 
 import runtime_paths
+from data_hygiene_gate import ASSET_MAX_DAILY_JUMP, atomic_write_parquet
 
 WORKSPACE_ROOT = runtime_paths.get_workspace_root()
 PROCESSED_DIR = runtime_paths.get_data_dir() / "processed"
@@ -456,16 +457,14 @@ def build_local_five_table_screened_candidates(
         .str.strip()
     )
 
-    # 跨周期稳健综合初筛分（3Y + 2Y + 1Y 均衡 + 机构评级 + 经理任期 + 低费率，杜绝单年追高）
-    for col in ("return_1y", "return_2y", "return_3y", "return_6m"):
-        if col not in compliant.columns:
-            compliant[col] = 0.0
-        compliant[col] = pd.to_numeric(compliant[col], errors="coerce")
-    compliant["five_star_cnt"] = pd.to_numeric(compliant["five_star_cnt"], errors="coerce").fillna(0.0)
-    compliant["max_star"] = pd.to_numeric(compliant["max_star"], errors="coerce").fillna(0.0)
+    # 仅保留客观事前特征（0 事后收益排序、0 星级选美排序，彻底根除入库前视偏差）
     compliant["mgr_career_days"] = pd.to_numeric(compliant["mgr_career_days"], errors="coerce").fillna(365.0)
     compliant["mgr_total_aum_yi"] = pd.to_numeric(compliant["mgr_total_aum_yi"], errors="coerce").fillna(2.0)
     compliant["est_total_operating_fee"] = pd.to_numeric(compliant["est_total_operating_fee"], errors="coerce").fillna(0.8)
+    compliant["daily_limit_amount"] = pd.to_numeric(compliant["daily_limit_amount"], errors="coerce").fillna(1e10)
+    if "company" not in compliant.columns:
+        compliant["company"] = ""
+    compliant["company"] = compliant["company"].fillna("").astype(str)
 
     scale_factor = float(target_total) / max(sum(cfg["quota"] for cfg in BUCKET_10_CONFIG.values()), 1)
     selected_parts: List[pd.DataFrame] = []
@@ -482,61 +481,44 @@ def build_local_five_table_screened_candidates(
             seen_bases.add(row["_base_name"])
     selected_parts.append(anchors_df)
 
-    # 按 10 大风格桶强制配额均衡抽取
+    # 行业主题与海外 QDII 客观主流赛道分层配额（确保零选美偏差且不丢核心代表性）
+    subtrack_specs: Dict[str, List[Tuple[str, Tuple[str, ...], int]]] = {
+        "overseas_qdii": [
+            ("sp500", ("标普500", "S&P500", "标普"), 4),
+            ("nasdaq", ("纳斯达克", "纳指", "NDX"), 4),
+            ("global", ("全球", "发达市场", "MSCI世界", "海外"), 4),
+            ("eu_jp", ("德国", "日经", "日本", "欧洲", "法国", "印度", "亚太"), 4),
+        ],
+        "sector_theme_index": [
+            ("pharma", ("医药", "医疗", "生物", "创新药", "中药"), 4),
+            ("consumer", ("消费", "白酒", "食品饮料", "家电"), 4),
+            ("semi_tech", ("半导体", "芯片", "集成电路", "电子", "人工智能", "AI", "通信", "计算机"), 5),
+            ("star_gem", ("科创", "创业板", "双创", "新能源", "光伏", "电池"), 4),
+            ("bank_fin", ("银行", "证券", "金融", "保险", "券商"), 4),
+            ("defense", ("军工", "国防", "高端制造", "机器人", "装备"), 4),
+        ],
+    }
+
+    # 按 13 大风格桶客观事前抽取（严格 0 收益排序、0 星级排序）
     for b_key, cfg in BUCKET_10_CONFIG.items():
         grp = compliant[compliant["bucket_10"] == b_key].copy()
         if grp.empty:
             continue
         quota = max(12, int(round(cfg["quota"] * scale_factor)))
-
-        # 主动型基金额外施加硬门槛：经理任职 >= 2 年 & 4/5 星评级优先 & 经理在管规模 >= 5 亿（入库后再按真实单基规模二次核验）
-        if cfg["is_active"]:
-            strict_grp = grp[(grp["mgr_career_days"] >= 730) & (grp["max_star"] >= 4.0) & (grp["mgr_total_aum_yi"] >= 5.0)]
-            if len(strict_grp) >= quota:
-                grp = strict_grp.copy()
-            else:
-                # 若极少数桶略不足，用任职 >= 1.5 年补充
-                soft_grp = grp[(grp["mgr_career_days"] >= 540) & (grp["mgr_total_aum_yi"] >= 2.0)]
-                if len(soft_grp) >= min(quota, 15):
-                    grp = soft_grp.copy()
-
-        def _pct_rank(s: pd.Series) -> pd.Series:
-            return s.rank(pct=True, na_option="bottom").fillna(0.5)
-
-        r3 = _pct_rank(grp["return_3y"])
-        r2 = _pct_rank(grp["return_2y"])
-        r1 = _pct_rank(grp["return_1y"])
-        # 跨周期一致性奖励：避免单年暴涨暴跌的“过山车基”
-        consistency = 1.0 - (r3 - r1).abs()
-        star_s = np.clip((grp["max_star"] / 5.0) * 0.6 + np.minimum(grp["five_star_cnt"], 4.0) / 4.0 * 0.4, 0.0, 1.0)
-        tenure_s = np.clip(grp["mgr_career_days"] / 2500.0, 0.0, 1.0)
-        fee_s = 1.0 - _pct_rank(grp["est_total_operating_fee"])
-
-        if cfg["is_active"]:
-            grp["screen_score"] = (
-                0.28 * r3 + 0.18 * r2 + 0.12 * r1 + 0.12 * consistency + 0.15 * star_s + 0.10 * tenure_s + 0.05 * fee_s
-            ) * 100.0
-        else:
-            # 指数/纯债/黄金/QDII 更重视低费率、长期稳健、大厂规模与评级
-            aum_s = _pct_rank(grp["mgr_total_aum_yi"])
-            grp["screen_score"] = (
-                0.25 * r3 + 0.15 * r2 + 0.10 * r1 + 0.15 * consistency + 0.15 * fee_s + 0.10 * star_s + 0.10 * aum_s
-            ) * 100.0
-
-        grp = grp.sort_values("screen_score", ascending=False)
-        picked_rows = []
         already_in_bucket = int((anchors_df["bucket_10"] == b_key).sum())
         need = max(0, quota - already_in_bucket)
-        for _, row in grp.iterrows():
-            if len(picked_rows) >= need:
-                break
-            c = row["fund_code"]
-            bn = row["_base_name"]
-            if c in seen_codes or bn in seen_bases:
-                continue
-            seen_codes.add(c)
-            seen_bases.add(bn)
-            picked_rows.append(row)
+        if need <= 0:
+            continue
+
+        picked_rows = _score_and_select_bucket_ex_ante(
+            grp=grp,
+            b_key=b_key,
+            is_active=bool(cfg["is_active"]),
+            need=need,
+            seen_codes=seen_codes,
+            seen_bases=seen_bases,
+            subtracks=subtrack_specs.get(b_key),
+        )
         if picked_rows:
             selected_parts.append(pd.DataFrame(picked_rows))
 
@@ -554,15 +536,139 @@ def build_local_five_table_screened_candidates(
             elite_df.get("est_total_operating_fee", 0.6),
         )
     ]
+    elite_df["pool_selection_policy"] = "ex_ante_objective_v29"
     elite_df = elite_df.drop(columns=["_base_name"], errors="ignore")
 
     funnel_stats = {
         "total_market_funds": int(total_market),
         "compliant_screened_funds": int(compliant_count),
         "elite_candidate_count": int(len(elite_df)),
+        "pool_selection_policy": "ex_ante_objective_v29",
         "bucket_counts": {str(k): int(v) for k, v in elite_df["bucket_10"].value_counts().items()},
     }
     return elite_df, funnel_stats
+
+
+def _score_and_select_bucket_ex_ante(
+    grp: pd.DataFrame,
+    b_key: str,
+    is_active: bool,
+    need: int,
+    seen_codes: set,
+    seen_bases: set,
+    subtracks: Optional[List[Tuple[str, Tuple[str, ...], int]]] = None,
+) -> List[pd.Series]:
+    """
+    严格事前客观入池打分与分层抽样（物理禁绝历史业绩排名与机构星级选美）：
+      - 指数/被动/固收/黄金/海外桶：低运作费率 + 高申购限额流动性 + 更早成立/长历任期与规模 + 赛道均衡配额；
+      - 主动型桶：客观成熟度门槛 + 老牌管理人去重覆盖 + 费率与规模中枢分层均匀抽样（保留回撤期老牌旗舰）。
+    """
+    work = grp.copy()
+
+    def _pct_rank(s: pd.Series) -> pd.Series:
+        return s.rank(pct=True, na_option="bottom").fillna(0.5)
+
+    fee_s = 1.0 - _pct_rank(work["est_total_operating_fee"])
+    liq_s = np.clip(np.log10(np.maximum(work["daily_limit_amount"].astype(float), 1000.0)) / 10.0, 0.0, 1.0)
+    tenure_s = np.clip(work["mgr_career_days"].astype(float) / 2500.0, 0.0, 1.0)
+    aum_s = _pct_rank(work["mgr_total_aum_yi"])
+    # 基金代码越早（数值越小）通常成立越早，作为客观历史完整度弱先验
+    code_num = pd.to_numeric(work["fund_code"], errors="coerce").fillna(999999.0)
+    vintage_s = 1.0 - _pct_rank(code_num)
+
+    picked_rows: List[pd.Series] = []
+    if is_active:
+        mature = work[(work["mgr_career_days"] >= 540.0) & (work["mgr_total_aum_yi"] >= 2.0)]
+        if len(mature) >= min(need, 12):
+            work = mature.copy()
+            fee_s = 1.0 - _pct_rank(work["est_total_operating_fee"])
+            liq_s = np.clip(np.log10(np.maximum(work["daily_limit_amount"].astype(float), 1000.0)) / 10.0, 0.0, 1.0)
+            tenure_s = np.clip(work["mgr_career_days"].astype(float) / 2500.0, 0.0, 1.0)
+            aum_s = _pct_rank(work["mgr_total_aum_yi"])
+            code_num = pd.to_numeric(work["fund_code"], errors="coerce").fillna(999999.0)
+            vintage_s = 1.0 - _pct_rank(code_num)
+
+        work["screen_score"] = (0.30 * fee_s + 0.25 * tenure_s + 0.25 * aum_s + 0.10 * liq_s + 0.10 * vintage_s) * 100.0
+        # 按规模 4 分位分层均匀轮转抽样 + 限制单基金公司过度集中，确保老牌旗舰无论近 3 年涨跌均客观留存
+        work["_aum_q"] = pd.qcut(work["mgr_total_aum_yi"].rank(method="first"), q=min(4, max(1, len(work))), labels=False)
+        buckets_q = [
+            work[work["_aum_q"] == q].sort_values(["est_total_operating_fee", "mgr_career_days"], ascending=[True, False])
+            for q in sorted(work["_aum_q"].dropna().unique())
+        ]
+        company_cnt: Dict[str, int] = {}
+        iters = [df_q.iterrows() for df_q in buckets_q]
+        exhausted = 0
+        while len(picked_rows) < need and exhausted < len(iters):
+            exhausted = 0
+            for it in iters:
+                if len(picked_rows) >= need:
+                    break
+                got = False
+                for _, row in it:
+                    c = str(row["fund_code"])
+                    bn = str(row["_base_name"])
+                    comp = str(row.get("company") or "")
+                    if c in seen_codes or bn in seen_bases:
+                        continue
+                    if comp and company_cnt.get(comp, 0) >= 3 and len(work) > need * 2:
+                        continue
+                    seen_codes.add(c)
+                    seen_bases.add(bn)
+                    if comp:
+                        company_cnt[comp] = company_cnt.get(comp, 0) + 1
+                    picked_rows.append(row)
+                    got = True
+                    break
+                if not got:
+                    exhausted += 1
+        # 若公司上限略严导致未填满，再按客观综合分补齐
+        if len(picked_rows) < need:
+            for _, row in work.sort_values("screen_score", ascending=False).iterrows():
+                if len(picked_rows) >= need:
+                    break
+                c = str(row["fund_code"])
+                bn = str(row["_base_name"])
+                if c in seen_codes or bn in seen_bases:
+                    continue
+                seen_codes.add(c)
+                seen_bases.add(bn)
+                picked_rows.append(row)
+        return picked_rows
+
+    # 指数/纯债/短债/黄金/QDII：严格按低运作费率 + 高申购流动性 + 成立历史完整度 + 规模排序
+    work["screen_score"] = (0.40 * fee_s + 0.25 * liq_s + 0.20 * vintage_s + 0.15 * aum_s) * 100.0
+    work = work.sort_values(["screen_score", "est_total_operating_fee"], ascending=[False, True])
+
+    if subtracks:
+        for _, kws, t_quota in subtracks:
+            if len(picked_rows) >= need:
+                break
+            pat = "|".join(re.escape(k) for k in kws)
+            sub_df = work[work["fund_name"].astype(str).str.contains(pat, case=False, na=False)]
+            sub_taken = 0
+            for _, row in sub_df.iterrows():
+                if len(picked_rows) >= need or sub_taken >= t_quota:
+                    break
+                c = str(row["fund_code"])
+                bn = str(row["_base_name"])
+                if c in seen_codes or bn in seen_bases:
+                    continue
+                seen_codes.add(c)
+                seen_bases.add(bn)
+                picked_rows.append(row)
+                sub_taken += 1
+
+    for _, row in work.iterrows():
+        if len(picked_rows) >= need:
+            break
+        c = str(row["fund_code"])
+        bn = str(row["_base_name"])
+        if c in seen_codes or bn in seen_bases:
+            continue
+        seen_codes.add(c)
+        seen_bases.add(bn)
+        picked_rows.append(row)
+    return picked_rows
 
 
 def _fetch_pingzhongdata_adjusted_nav(code: str, timeout: int = 10) -> Dict[str, Any]:
@@ -739,7 +845,7 @@ def sync_elite_nav_lakehouse(
                 done_count += 1
                 if res is not None:
                     try:
-                        res["df"].to_parquet(CACHE_ELITE_DIR / f"{code}.parquet", index=False)
+                        atomic_write_parquet(res["df"], CACHE_ELITE_DIR / f"{code}.parquet", index=False)
                         scale_cache[code] = {
                             "real_scale_yi": res["real_scale_yi"],
                             "inception_date": res["inception_date"],
@@ -868,10 +974,11 @@ def _assemble_lakehouse_parquet(
     status_out = _write_processed_path("market_elite_sync_status.json")
 
     nav_mat.index.name = "date"
-    nav_mat.to_parquet(nav_out)
+    atomic_write_parquet(nav_mat, nav_out)
 
     meta_df = pd.DataFrame(meta_rows).drop_duplicates(subset=["fund_code"]).reset_index(drop=True)
-    meta_df.to_parquet(meta_out, index=False)
+    meta_df["pool_selection_policy"] = "ex_ante_objective_v29"
+    atomic_write_parquet(meta_df, meta_out, index=False)
 
     status = {
         "status": "ready",
@@ -887,6 +994,7 @@ def _assemble_lakehouse_parquet(
             **funnel_stats,
             "elite_lakehouse_funds": int(len(meta_df)),
         },
+        "pool_selection_policy": "ex_ante_objective_v29",
         "fetched_new": int(fetched_new),
         "failed_count": int(failed_count),
         "aborted_by_circuit_breaker": bool(aborted_by_circuit_breaker),
@@ -904,17 +1012,33 @@ def _assemble_lakehouse_parquet(
     return status
 
 
-def incremental_daily_sync(cooldown_minutes: int = 30) -> Dict[str, Any]:
+def incremental_daily_sync(cooldown_minutes: int = 30, data_dir: Optional[Path] = None) -> Dict[str, Any]:
     """
     防封禁盘后增量日更（360 只仅需 7~8 次 FundMNFInfo 批量 HTTP 请求，< 2 秒）：
     基于官方披露的 PDATE 与 NAVCHGRT 累乘复权追加最新交易日，绝不触发封禁、绝不引入分红伪回撤。
+    支持传入自定义 data_dir（供沙盒测试与无人值守定时脚本显式指定路径）。
     """
-    nav_in = _read_elite_nav_path()
-    meta_in = _read_elite_meta_path()
+    if data_dir is not None:
+        proc_dir = Path(data_dir).resolve() / "processed"
+        nav_in = proc_dir / "market_elite_nav_matrix.parquet"
+        meta_in = proc_dir / "market_elite_meta.parquet"
+        nav_out = nav_in
+        status_out = proc_dir / "market_elite_sync_status.json"
+    else:
+        nav_in = _read_elite_nav_path()
+        meta_in = _read_elite_meta_path()
+        nav_out = _write_processed_path("market_elite_nav_matrix.parquet")
+        status_out = _write_processed_path("market_elite_sync_status.json")
     if not nav_in.exists() or not meta_in.exists():
         return {"status": "not_initialized", "message": "精英净值湖仓尚未初始化，请先运行首次建库脚本。"}
 
-    status_old = get_lakehouse_status()
+    if data_dir is not None and status_out.exists():
+        try:
+            status_old = json.loads(status_out.read_text(encoding="utf-8"))
+        except Exception:
+            status_old = {}
+    else:
+        status_old = get_lakehouse_status()
     last_sync_s = status_old.get("daily_sync_at")
     if last_sync_s and cooldown_minutes > 0:
         try:
@@ -929,15 +1053,37 @@ def incremental_daily_sync(cooldown_minutes: int = 30) -> Dict[str, Any]:
             pass
 
     t0 = time.monotonic()
-    nav_mat = pd.read_parquet(nav_in)
+    nav_mat = pd.read_parquet(nav_in).sort_index()
+    nav_mat.index = pd.to_datetime(nav_mat.index).normalize()
     meta_df = pd.read_parquet(meta_in)
     codes = [str(c) for c in nav_mat.columns]
 
+    # 构建分资产跳变阈值映射（纯债/短债 3%、黄金 12%、权益/QDII 22%）
+    code_jump_limit_pct: Dict[str, float] = {}
+    if "fund_code" in meta_df.columns:
+        for _, r in meta_df.iterrows():
+            fc_m = str(r.get("fund_code", "")).strip().zfill(6)
+            b10_m = str(r.get("bucket_10", "")).strip().lower()
+            ac_m = str(r.get("asset_class", "equity")).strip().lower()
+            if b10_m in ("pure_bond", "short_bond"):
+                lim = ASSET_MAX_DAILY_JUMP["pure_bond"] * 100.0
+            elif ac_m == "bond":
+                lim = ASSET_MAX_DAILY_JUMP["bond"] * 100.0
+            elif ac_m == "gold" or b10_m == "commodity_gold":
+                lim = ASSET_MAX_DAILY_JUMP["gold"] * 100.0
+            else:
+                lim = ASSET_MAX_DAILY_JUMP["equity"] * 100.0
+            code_jump_limit_pct[fc_m] = lim
+
     updates_by_date: Dict[pd.Timestamp, Dict[str, float]] = {}
+    latest_pdate_by_code: Dict[str, pd.Timestamp] = {}
     batch_size = 50
     requests_sent = 0
+    total_batches = 0
+    failed_batches = 0
 
     for i in range(0, len(codes), batch_size):
+        total_batches += 1
         batch = codes[i : i + batch_size]
         url = (
             "https://fundmobapi.eastmoney.com/FundMNewApi/FundMNFInfo"
@@ -960,31 +1106,104 @@ def incremental_daily_sync(cooldown_minutes: int = 30) -> Dict[str, Any]:
                     chg_pct = float(chg_raw)
                 except Exception:
                     continue
-                if -22.0 <= chg_pct <= 28.0:
+                lim_pct = code_jump_limit_pct.get(fc, 22.0)
+                if -lim_pct <= chg_pct <= lim_pct:
                     updates_by_date.setdefault(dt, {})[fc] = chg_pct
+                    latest_pdate_by_code[fc] = dt
         except Exception:
+            failed_batches += 1
             continue
         time.sleep(0.15)
 
+    # 若所有批次全部失败，绝不允许伪装成 status="ok" 静默过关！
+    if total_batches > 0 and failed_batches == total_batches:
+        return {
+            "status": "error",
+            "error": f"All {total_batches} EastMoney FundMNFInfo batches failed",
+            "requests_sent": requests_sent,
+            "failed_batches": failed_batches,
+            "total_batches": total_batches,
+            "appended_days": 0,
+            "updated_cells": 0,
+            "elapsed_ms": int(round((time.monotonic() - t0) * 1000)),
+            "lakehouse": status_old,
+        }
+
     appended_days = 0
     updated_cells = 0
+    backfilled_holes = 0
     last_existing = pd.Timestamp(nav_mat.index[-1]).normalize()
-    for dt in sorted(updates_by_date.keys()):
-        if dt <= last_existing:
-            continue
-        prev_row = nav_mat.iloc[-1].copy()
-        new_row = prev_row.copy()
-        for fc, chg_pct in updates_by_date[dt].items():
-            prev_val = prev_row.get(fc)
-            if pd.notna(prev_val) and float(prev_val) > 0:
-                new_row[fc] = float(prev_val) * (1.0 + chg_pct / 100.0)
-                updated_cells += 1
-        nav_mat.loc[dt] = new_row
-        appended_days += 1
+    recent_window_start = pd.Timestamp(nav_mat.index[-min(5, len(nav_mat))]).normalize()
 
-    if appended_days > 0:
+    for dt in sorted(updates_by_date.keys()):
+        if dt > last_existing:
+            prev_row = nav_mat.iloc[-1].copy()
+            # 新日期对尚未公布当日官方净值的晚出/QDII基金保持 NaN（而非静默 ffill），便于次日空洞回填！
+            new_row = pd.Series(np.nan, index=nav_mat.columns, dtype=float)
+            for fc, chg_pct in updates_by_date[dt].items():
+                prev_val = prev_row.get(fc)
+                if pd.isna(prev_val):
+                    s_valid = nav_mat[fc].dropna()
+                    prev_val = float(s_valid.iloc[-1]) if not s_valid.empty else np.nan
+                if pd.notna(prev_val) and float(prev_val) > 0:
+                    new_row[fc] = float(prev_val) * (1.0 + chg_pct / 100.0)
+                    updated_cells += 1
+            nav_mat.loc[dt] = new_row
+            appended_days += 1
+        elif dt >= recent_window_start:
+            # 允许在最近 5 个交易日内补填晚出净值 / QDII 空洞（根治单调过滤永久丢天漏洞）
+            if dt not in nav_mat.index:
+                continue
+            pos = int(nav_mat.index.get_loc(dt))
+            if pos <= 0:
+                continue
+            for fc, chg_pct in updates_by_date[dt].items():
+                cur_cell = nav_mat.at[dt, fc]
+                prev_col = nav_mat[fc].iloc[:pos].dropna()
+                if prev_col.empty:
+                    continue
+                prev_val = float(prev_col.iloc[-1])
+                if prev_val <= 0:
+                    continue
+                # 若当日单元格为空洞 (NaN) 或此前仅被动平盘前向填充，予以真实官方涨跌幅回补
+                if pd.isna(cur_cell) or abs(float(cur_cell) - prev_val) < 1e-12:
+                    nav_mat.at[dt, fc] = prev_val * (1.0 + chg_pct / 100.0)
+                    updated_cells += 1
+                    backfilled_holes += 1
+
+    # 对滞后 >= 2 个交易日的晚出/QDII基金触发轻量 pingzhongdata 补洞（每次最多回补 12 只控耗时）
+    pingzhong_backfilled = 0
+    if len(nav_mat) >= 3:
+        lag_cutoff = pd.Timestamp(nav_mat.index[-3]).normalize()
+        lagging_codes = [
+            fc for fc in codes
+            if nav_mat[fc].last_valid_index() is not None
+            and pd.Timestamp(nav_mat[fc].last_valid_index()).normalize() <= lag_cutoff
+        ]
+        for fc in lagging_codes[:12]:
+            try:
+                pz = _fetch_pingzhongdata_adjusted_nav(fc, timeout=6)
+                df_pz = pz.get("df")
+                if df_pz is None or df_pz.empty:
+                    continue
+                df_pz["date"] = pd.to_datetime(df_pz["date"]).dt.normalize()
+                df_pz = df_pz.drop_duplicates(subset=["date"], keep="last").set_index("date").sort_index()
+                last_ok = pd.Timestamp(nav_mat[fc].last_valid_index()).normalize()
+                if last_ok in df_pz.index and float(df_pz.at[last_ok, "adj_nav"]) > 0:
+                    scale_ratio = float(nav_mat.at[last_ok, fc]) / float(df_pz.at[last_ok, "adj_nav"])
+                    for dt_idx in nav_mat.index[nav_mat.index > last_ok]:
+                        if dt_idx in df_pz.index and pd.isna(nav_mat.at[dt_idx, fc]):
+                            nav_mat.at[dt_idx, fc] = float(df_pz.at[dt_idx, "adj_nav"]) * scale_ratio
+                            updated_cells += 1
+                            backfilled_holes += 1
+                    pingzhong_backfilled += 1
+            except Exception:
+                continue
+
+    if appended_days > 0 or backfilled_holes > 0:
         nav_mat = nav_mat.sort_index()
-        nav_mat.to_parquet(_write_processed_path("market_elite_nav_matrix.parquet"))
+        nav_mat.index.name = "date"
+        atomic_write_parquet(nav_mat, nav_out)
         with _LAKEHOUSE_MEM_LOCK:
             _LAKEHOUSE_MEM_CACHE["mtime"] = 0.0
 
@@ -993,15 +1212,22 @@ def incremental_daily_sync(cooldown_minutes: int = 30) -> Dict[str, Any]:
     status_old["daily_sync_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     status_old["last_daily_requests"] = requests_sent
     status_old["last_daily_appended_days"] = appended_days
-    _write_processed_path("market_elite_sync_status.json").write_text(
+    status_old["last_daily_backfilled_holes"] = backfilled_holes
+    status_old["last_daily_failed_batches"] = failed_batches
+    status_out.parent.mkdir(parents=True, exist_ok=True)
+    status_out.write_text(
         json.dumps(status_old, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
     return {
-        "status": "ok",
+        "status": "ok" if failed_batches == 0 else "partial",
         "requests_sent": requests_sent,
+        "total_batches": total_batches,
+        "failed_batches": failed_batches,
         "appended_days": appended_days,
         "updated_cells": updated_cells,
+        "backfilled_holes": backfilled_holes,
+        "pingzhong_backfilled": pingzhong_backfilled,
         "elapsed_ms": int(round((time.monotonic() - t0) * 1000)),
         "lakehouse": status_old,
     }
@@ -1087,7 +1313,7 @@ def import_wind_nav_file(input_path: Path) -> Dict[str, Any]:
         merged = wide
 
     merged = merged.sort_index()
-    merged.to_parquet(_write_processed_path("market_elite_nav_matrix.parquet"))
+    atomic_write_parquet(merged, _write_processed_path("market_elite_nav_matrix.parquet"))
     with _LAKEHOUSE_MEM_LOCK:
         _LAKEHOUSE_MEM_CACHE["mtime"] = 0.0
     return {"status": "imported", "imported_funds": int(wide.shape[1]), "total_lakehouse_funds": int(merged.shape[1]), "rows": int(len(merged))}
@@ -1185,8 +1411,8 @@ def reclassify_and_clean_existing_lakehouse(prune_mini_sponsor: bool = False) ->
     clean_nav = nav_df[keep_codes].sort_index()
     clean_nav.index.name = "date"
 
-    clean_nav.to_parquet(_write_processed_path("market_elite_nav_matrix.parquet"))
-    clean_meta.to_parquet(_write_processed_path("market_elite_meta.parquet"), index=False)
+    atomic_write_parquet(clean_nav, _write_processed_path("market_elite_nav_matrix.parquet"))
+    atomic_write_parquet(clean_meta, _write_processed_path("market_elite_meta.parquet"), index=False)
 
     status_old = get_lakehouse_status()
     status_old["status"] = "ready"
@@ -1328,8 +1554,8 @@ def topup_targeted_lakehouse_funds(
     if new_meta_rows:
         meta_df = pd.concat([meta_df, pd.DataFrame(new_meta_rows)], ignore_index=True).drop_duplicates(subset=["fund_code"], keep="last")
         nav_df.index.name = "date"
-        nav_df.to_parquet(_write_processed_path("market_elite_nav_matrix.parquet"))
-        meta_df.to_parquet(_write_processed_path("market_elite_meta.parquet"), index=False)
+        atomic_write_parquet(nav_df, _write_processed_path("market_elite_nav_matrix.parquet"))
+        atomic_write_parquet(meta_df, _write_processed_path("market_elite_meta.parquet"), index=False)
 
     clean_res = reclassify_and_clean_existing_lakehouse()
     return {"status": "ok", "added": added_codes, "failed": failed_codes, "clean": clean_res}

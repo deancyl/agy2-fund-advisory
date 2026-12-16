@@ -511,14 +511,15 @@ class WinRateOptimizer:
                 ann_ret = max(-0.5, ann_ret - 0.05)
                 cond_wr = max(0.01, cond_wr - 0.08)
 
-            # 估值底部高性价比安全垫奖励
+            # 估值底部高性价比安全垫奖励（对齐 BUCKET_10_CONFIG 规范桶名）
             erp_now = float((self.market_snapshot or {}).get("erp_percentile", 50.0))
             if erp_now >= 75.0:
-                if bucket in ["balanced_debt", "fof"] or "红利" in fund_name or "价值" in fund_name:
+                if bucket in ("fixed_income_plus", "pure_bond", "short_bond", "dividend_value") or "红利" in fund_name or "价值" in fund_name:
                     cond_wr = min(0.99, cond_wr + 0.05)
 
             metrics.append({
                 "fund_code": code,
+                "fund_name": fund_name,
                 "bucket": bucket,
                 "sharpe": sharpe,
                 "max_dd": max_dd_val,
@@ -703,22 +704,23 @@ class WinRateOptimizer:
         if progress_callback:
             progress_callback(3, 5, "计算 Monte Carlo 置信区间与样本外验证...")
 
-        # 对最优解计算完整的组合胜率（含 MC 与条件胜率）
-        composite = WinRateEngine.portfolio_composite_winrate(
-            sub_nav,
+        # 严格分离训练集(前70%)与样本外验证集(后30%)，严禁将全样本 sub_nav 冒充综合/验证绩效！
+        composite_train = WinRateEngine.portfolio_composite_winrate(
+            train_nav,
             best_result["optimal_weights"],
-            self.holding_days,
+            min(self.holding_days, max(20, len(train_nav) - 10)),
             self.target_return,
             market_snapshot=self.market_snapshot,
         )
-        r_wr = composite.get("rolling_winrate", {})
+        r_wr = composite_train.get("rolling_winrate", {})
         cond_wr = float(r_wr.get("conditional_win_rate", r_wr.get("win_rate", 0.0)))
         uncond_wr = float(r_wr.get("unconditional_win_rate", r_wr.get("win_rate", 0.0)))
 
-        # 样本外 (OOS) 验证集胜率：当持有期 >= 验证段长度时按可行最大滚动窗 (65% val_nav) 年化对齐同一目标，避免仅剩 5 天样本误报 0.0%
-        val_wr = cond_wr
+        # 纯净样本外 (OOS) 验证集胜率：仅在未见过的 val_nav 上评估；短样本无法盲测时显式标 oos_is_fallback=True
+        val_wr: float = 0.0
         oos_window_adapted = False
-        if len(val_nav) > 20:
+        oos_is_fallback = True
+        if use_strict_split and len(val_nav) > 20:
             max_robust_hd = max(40, int(len(val_nav) * 0.65))
             if self.holding_days > max_robust_hd:
                 val_hdays = min(max_robust_hd, len(val_nav) - 10)
@@ -733,8 +735,13 @@ class WinRateOptimizer:
                     self.target_return,
                     market_snapshot=self.market_snapshot,
                 )
-                val_wr = float(val_comp.get("rolling_winrate", {}).get("conditional_win_rate", cond_wr))
+                val_wr = float(val_comp.get("rolling_winrate", {}).get("conditional_win_rate", 0.0))
+                oos_is_fallback = False
+        if oos_is_fallback:
+            val_wr = cond_wr
         best_result["portfolio_metrics"]["oos_window_adapted"] = oos_window_adapted
+        best_result["portfolio_metrics"]["oos_is_fallback"] = oos_is_fallback
+        best_result["portfolio_metrics"]["in_sample_win_rate"] = float(min(1.0, max(0.0, cond_wr)))
 
         def _clamp_rate(v: Any) -> float:
             try:
@@ -747,13 +754,13 @@ class WinRateOptimizer:
         best_result["portfolio_metrics"]["unconditional_win_rate"] = _clamp_rate(uncond_wr)
         best_result["portfolio_metrics"]["oos_win_rate"] = _clamp_rate(val_wr)
         best_result["portfolio_metrics"]["monte_carlo_prob"] = _clamp_rate(
-            composite.get("monte_carlo", {}).get("prob_reach_target", 0.0)
+            composite_train.get("monte_carlo", {}).get("prob_reach_target", 0.0)
         )
         best_result["portfolio_metrics"]["no_loss_rate"] = _clamp_rate(
-            composite.get("rolling_winrate", {}).get("no_loss_rate", 0.0)
+            composite_train.get("rolling_winrate", {}).get("no_loss_rate", 0.0)
         )
-        best_result["monte_carlo_detail"] = composite.get("monte_carlo", {})
-        best_result["component_winrates"] = composite.get("component_winrates", {})
+        best_result["monte_carlo_detail"] = composite_train.get("monte_carlo", {})
+        best_result["component_winrates"] = composite_train.get("component_winrates", {})
 
         if progress_callback:
             progress_callback(4, 5, "生成基金详细信息...")
@@ -764,7 +771,7 @@ class WinRateOptimizer:
             best_result["optimal_weights"], metrics
         )
         try:
-            best_result["portfolio_nav_series"] = self._build_portfolio_nav(nav_df, best_result["optimal_weights"])
+            best_result["portfolio_nav_series"] = self._build_portfolio_nav(sub_nav, best_result["optimal_weights"])
         except Exception:
             best_result["portfolio_nav_series"] = None
 

@@ -69,6 +69,7 @@ scratch/
 !data/master/fund_trading_rules.parquet
 !data/macro/bond_zh_us_rate.parquet
 !data/macro/chinabond_yield_curve.parquet
+!data/macro/interbank_rates.parquet
 !data/macro/macro_credit_fx_snapshot.json
 !data/mart/index_valuations.parquet
 

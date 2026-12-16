@@ -673,6 +673,33 @@ export function QuantLabPage() {
             </div>
           )}
 
+          {/* 永不隐藏的硬告警 2.5：全市场含主动模式幸存者偏差与历史高估警示 */}
+          {(universeMode === 'full_market' || blueprint?.universe_mode === 'full_market') && (
+            <div
+              data-testid="full-market-survivorship-banner"
+              className="inst-panel rounded-lg px-4 py-2.5 border-l-4 border-l-amber-600 bg-amber-50/50 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2"
+            >
+              <span className="flex items-start gap-2 leading-relaxed">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>
+                  <strong>全市场含主动模式 · 幸存者偏差提示：</strong>
+                  {(blueprint?.universe_mode === 'full_market' ? blueprint?.survivorship_bias_warning : '') ||
+                    '主动基金池受存续基金幸存者偏差与经理风格漂移影响，历史年化易显著高估（已自动施加 30% 保守折扣）；建议以「保守实盘预期区间」为基准，普通投资者优先使用默认低费指数核心池 (index_only)。'}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setUniverseMode('index_only');
+                  void runAsyncQuantSolve({ universeMode: 'index_only' }, false);
+                }}
+                className="px-2.5 py-1 rounded bg-[#0A1628] text-white text-[11px] font-semibold hover:bg-slate-800 shrink-0 cursor-pointer"
+              >
+                切回低费指数默认池
+              </button>
+            </div>
+          )}
+
           {/* 永不隐藏的硬告警 3：自定义约束自动调解提示 */}
           {constraintWarnings.length > 0 && subTab === 'matrix' && (
             <div className="inst-panel rounded-lg px-4 py-2 border-l-4 border-l-blue-600 text-xs text-slate-700 space-y-1">
@@ -719,6 +746,19 @@ export function QuantLabPage() {
                         }${curves.metrics.excess_return_pct.toFixed(2)}%`
                       : '等待真实复权净值回测'}
                   </div>
+                  {(blueprint?.conservative_expected_cagr_range || blueprint?.solver_audit?.conservative_expected_cagr_range) && (
+                    <div
+                      data-testid="conservative-live-expectation-pill"
+                      className="mt-1.5 pt-1.5 border-t border-slate-100 text-[10px] text-slate-600 flex items-center justify-between gap-1"
+                    >
+                      <span>保守实盘预期年化</span>
+                      <span className="font-mono font-bold text-blue-700">
+                        {(blueprint?.conservative_expected_cagr_range || blueprint?.solver_audit?.conservative_expected_cagr_range)![0].toFixed(1)}%
+                        ~
+                        {(blueprint?.conservative_expected_cagr_range || blueprint?.solver_audit?.conservative_expected_cagr_range)![1].toFixed(1)}%
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="p-3.5 lg:p-4 rounded-xl bg-white border border-slate-200 shadow-[var(--shadow-card)] lg:rounded-none lg:border-0 lg:shadow-none lg:bg-transparent">

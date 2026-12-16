@@ -29,16 +29,31 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pytest
 
-      - name: Run Phase 1~4 & v2.5~v2.8 Quant Integrity, Proactive Briefings, 3-Pillar Audit, Desktop/Android Contract, Seed Bootstrap & Infra Gate
+      - name: Run Phase 1~4 & v2.5~v2.9 Quant Integrity, Proactive Briefings, 3-Pillar Audit, Permanent Guardrails, Desktop/Android Contract, Seed Bootstrap & Infra Gate
         run: |
-          python -m pytest tests/test_phase1_quant_integrity.py tests/test_phase2_money_making_workflow.py tests/test_phase3_desktop_tauri.py tests/test_phase4_android_rust_core.py tests/test_v25_quant_hardening_and_care.py tests/test_v27_three_pillars_institutional.py tests/test_v272_security_and_native_bridge.py tests/test_v273_correctness_and_defense.py tests/test_v280_proactive_briefings.py tests/test_v284_ledger_lifecycle_and_holding_days.py tests/test_v285_mobile_ux_hardening.py tests/test_v286_quant_mc_and_sync.py tests/test_v287_overseas_fix_and_growth_sleeve.py tests/test_v288_quant_honesty_and_integrity.py tests/test_akshare_compat_and_seed_bootstrap.py tests/test_infra.py -v
+          python -m pytest tests/test_phase1_quant_integrity.py tests/test_phase2_money_making_workflow.py tests/test_phase3_desktop_tauri.py tests/test_phase4_android_rust_core.py tests/test_v25_quant_hardening_and_care.py tests/test_v27_three_pillars_institutional.py tests/test_v272_security_and_native_bridge.py tests/test_v273_correctness_and_defense.py tests/test_v280_proactive_briefings.py tests/test_v284_ledger_lifecycle_and_holding_days.py tests/test_v285_mobile_ux_hardening.py tests/test_v286_quant_mc_and_sync.py tests/test_v287_overseas_fix_and_growth_sleeve.py tests/test_v288_quant_honesty_and_integrity.py tests/test_v290_permanent_guardrails.py tests/test_akshare_compat_and_seed_bootstrap.py tests/test_infra.py -v
 
   rust-android-core-gate:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Setup Python 3.11 (for real compact bundle generation)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Build offline real compact bundle for Python-Rust contract test
+        run: |
+          python scripts/build_daily_public_bundle.py --skip-network --output-dir /tmp/ci_bundle
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -48,9 +63,12 @@ jobs:
         with:
           workspaces: mobile/agy2-core -> target
 
-      - name: Run Pure-Rust agy2-core Quantitative Unit Tests
+      - name: Run Pure-Rust agy2-core Release Quantitative & Contract Gate (Real Bundle Mandatory)
         working-directory: mobile/agy2-core
-        run: cargo test -- --nocapture
+        env:
+          AGY2_TEST_COMPACT_BUNDLE: /tmp/ci_bundle/agy2-mobile-compact-v1.tar.gz
+          AGY2_REQUIRE_REAL_BUNDLE: '1'
+        run: cargo test --release -- --nocapture
 
   frontend-build-gate:
     runs-on: ubuntu-latest

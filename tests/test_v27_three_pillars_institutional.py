@@ -181,9 +181,22 @@ def test_d2_shortlist_blocks_top10_jaccard_overlap_active_funds():
 # =========================================================================
 
 def test_d3_public_paper_trading_immutability_and_fee_accounting(tmp_path):
-    # Copy real lakehouse path resolution via tmp_path pointing output to tmp_path/processed
-    real_data = ROOT_DIR / "data"
-    pt1 = ptv.update_public_paper_trading_ledger(data_dir=real_data, oos_init_days=40)
+    # Strictly sandboxed copy of read-only lakehouse fixtures in tmp_path — never mutate production data/
+    import shutil
+
+    real_processed = ROOT_DIR / "data" / "processed"
+    sandbox_processed = tmp_path / "processed"
+    sandbox_processed.mkdir(parents=True, exist_ok=True)
+    for fname in (
+        "market_elite_nav_matrix.parquet",
+        "market_elite_meta.parquet",
+        "aligned_matrix_total_return.parquet",
+    ):
+        src = real_processed / fname
+        if src.is_file():
+            shutil.copy2(src, sandbox_processed / fname)
+
+    pt1 = ptv.update_public_paper_trading_ledger(data_dir=tmp_path, oos_init_days=40)
     assert set(pt1["tiers"].keys()) == {"C1", "C2", "C3", "C4", "C5"}
     for t_key, t_obj in pt1["tiers"].items():
         m = t_obj["metrics"]
@@ -196,7 +209,7 @@ def test_d3_public_paper_trading_immutability_and_fee_accounting(tmp_path):
     # Re-running on same data must be strictly idempotent (zero duplicate dates, zero mutation of prior NAVs)
     c3_len_before = len(pt1["tiers"]["C3"]["history"])
     c3_last_before = pt1["tiers"]["C3"]["history"][-1]["nav"]
-    pt2 = ptv.update_public_paper_trading_ledger(data_dir=real_data)
+    pt2 = ptv.update_public_paper_trading_ledger(data_dir=tmp_path)
     assert len(pt2["tiers"]["C3"]["history"]) == c3_len_before
     assert pt2["tiers"]["C3"]["history"][-1]["nav"] == c3_last_before
 

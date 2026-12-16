@@ -192,9 +192,15 @@ impl CompactLakehouse {
 
     /// Extract full valid (date_idx, nav) series for a fund index
     pub fn fund_valid_series(&self, fund_idx: usize) -> Vec<(usize, f64)> {
-        let mut out = Vec::with_capacity(self.meta.n_dates);
+        self.fund_valid_series_up_to(fund_idx, self.meta.n_dates.saturating_sub(1))
+    }
+
+    /// Extract valid (date_idx, nav) series strictly up to and including `max_date_idx` (zero future leakage)
+    pub fn fund_valid_series_up_to(&self, fund_idx: usize, max_date_idx: usize) -> Vec<(usize, f64)> {
+        let end = (max_date_idx + 1).min(self.meta.n_dates);
+        let mut out = Vec::with_capacity(end);
         let n_funds = self.meta.n_funds;
-        for d in 0..self.meta.n_dates {
+        for d in 0..end {
             let v = self.nav_f32[d * n_funds + fund_idx];
             if v.is_finite() && v > 0.0 {
                 out.push((d, v as f64));

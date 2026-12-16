@@ -137,7 +137,7 @@ INDEX_TO_FUND_MAP: Dict[str, Dict[str, Any]] = {
 
 # 基金代码至全收益代理指数代码映射表 (R4)
 FUND_TO_PROXY_INDEX: Dict[str, str] = {
-    "002351": "H11009", "000086": "H11009", "018757": "H11009",
+    "002351": "H11009", "000086": "H11009", "006210": "H11009", "018757": "H11009",
     "005561": "H30269", "005562": "H30269",
     "100032": "H00922", "008682": "H00922",
     "000216": "AU9999", "000217": "AU9999",
@@ -197,33 +197,33 @@ RISK_TIERS_CONFIG: Dict[str, Dict[str, Any]] = {
         "name": "安稳保守型",
         "tier_name": "安稳保守型",
         "tag": "固收防守 / 极低波动",
-        "target_return_min": 5.0,
-        "target_return_max": 8.0,
-        "default_target": 6.5,
-        "target_cagr": "5% ~ 8%",
+        "target_return_min": 3.5,
+        "target_return_max": 5.5,
+        "default_target": 4.5,
+        "target_cagr": "3.5% ~ 5.5%",
         "historical_mdd": -4.20,
         "max_tolerated_loss": -5.0,
         "max_drawdown_limit": "5%",
         "max_tolerated_months": 3,
-        "core_assets": "纯债压舱石 (65%~75%) + 黄金对冲 (10%~15%) + 红利低波 (15%~20%)",
+        "core_assets": "纯债/短债压舱石 (65%~75%) + 黄金对冲 (10%~15%) + 红利低波 (15%~20%)",
         "equity_range": [15, 20],
         "equity_range_str": "15% ~ 20%",
-        "desc": "本金安全第一，以高等级纯债与黄金避险为主，追求稳稳的幸福，极端厌恶回撤。"
+        "desc": "本金安全第一，以高等级中短债/纯债与黄金避险为主，结合当前无风险利率中枢追求稳健复利。"
     },
     "C2": {
         "tier": "C2",
         "name": "稳健固收+型",
         "tier_name": "稳健固收+型",
         "tag": "固收+均衡 / 稳健生息",
-        "target_return_min": 8.0,
-        "target_return_max": 12.0,
-        "default_target": 10.0,
-        "target_cagr": "8% ~ 12%",
+        "target_return_min": 5.0,
+        "target_return_max": 7.5,
+        "default_target": 6.0,
+        "target_cagr": "5.0% ~ 7.5%",
         "historical_mdd": -8.50,
         "max_tolerated_loss": -10.0,
         "max_drawdown_limit": "10%",
         "max_tolerated_months": 6,
-        "core_assets": "纯债 (45%~50%) + 黄金 (10%) + 红利低波 (25%~30%) + 宽基/美股 (15%)",
+        "core_assets": "纯债/短债 (45%~50%) + 黄金 (10%) + 红利低波 (25%~30%) + 宽基/海外 (15%)",
         "equity_range": [30, 40],
         "equity_range_str": "30% ~ 40%",
         "desc": "股债均衡配置，以高股息与固收打底，兼顾少量蓝筹与海外多元资产弹性。"
@@ -232,55 +232,55 @@ RISK_TIERS_CONFIG: Dict[str, Dict[str, Any]] = {
         "tier": "C3",
         "name": "平衡进取型",
         "tier_name": "平衡进取型",
-        "tag": "双核自适应 / 攻守兼备 (原版基准)",
-        "target_return_min": 12.0,
-        "target_return_max": 18.0,
-        "default_target": 15.0,
-        "target_cagr": "12% ~ 18%",
+        "tag": "全天候均衡 / 攻守兼备",
+        "target_return_min": 7.0,
+        "target_return_max": 10.5,
+        "default_target": 8.5,
+        "target_cagr": "7.0% ~ 10.5%",
         "historical_mdd": -14.81,
         "max_tolerated_loss": -15.0,
         "max_drawdown_limit": "15%",
         "max_tolerated_months": 12,
-        "core_assets": "高股息红利压舱石 (38%~68%) + 科技成长主升浪 (44%) + 纯债黄金防守",
-        "equity_range": [50, 78],
-        "equity_range_str": "50% ~ 78%",
-        "desc": "纯内生技术状态机驱动自适应切换：常态高股息慢牛，牛市重仓科技，熊市纯债避险。"
+        "core_assets": "宽基红利底仓 (40%~55%) + 成长卫星 (15%~25%) + 纯债黄金防守 (25%~35%)",
+        "equity_range": [50, 75],
+        "equity_range_str": "50% ~ 75%",
+        "desc": "跨大类风险预算均衡配置，兼顾长期权益复利与债券黄金回撤缓冲。"
     },
     "C4": {
         "tier": "C4",
         "name": "成长进攻型",
         "tier_name": "成长进攻型",
         "tag": "权益增强 / 成长弹性",
-        "target_return_min": 18.0,
-        "target_return_max": 30.0,
-        "default_target": 22.0,
-        "target_cagr": "18% ~ 30%",
+        "target_return_min": 9.0,
+        "target_return_max": 14.0,
+        "default_target": 11.5,
+        "target_cagr": "9.0% ~ 14.0%",
         "historical_mdd": -24.50,
         "max_tolerated_loss": -25.0,
         "max_drawdown_limit": "25%",
         "max_tolerated_months": 18,
-        "core_assets": "成长进攻仓 (科创50+中证1000 65%~75%) + 红利底仓 (20%) + 适度黄金",
+        "core_assets": "成长与宽基权益 (65%~75%) + 红利底仓 (15%~20%) + 适度黄金/纯债防守",
         "equity_range": [75, 85],
         "equity_range_str": "75% ~ 85%",
-        "desc": "高权益进攻偏好，充分博取科技成长主升浪与小盘反弹红利，承受中高波动。"
+        "desc": "高权益进攻偏好，博取科技成长与宽基长期权益风险溢价，需承受中高波动与阶段性深回撤。"
     },
     "C5": {
         "tier": "C5",
-        "name": "极限高Beta追击型",
-        "tier_name": "极限高Beta追击型",
-        "tag": "🔥 极限高Beta脉冲追击 / 翻倍畅想",
-        "target_return_min": 30.0,
-        "target_return_max": 100.0,
-        "default_target": 50.0,
-        "target_cagr": "30% ~ 100%+",
+        "name": "积极高波进取型",
+        "tier_name": "积极高波进取型",
+        "tag": "高权益弹性 / 严守风控",
+        "target_return_min": 11.0,
+        "target_return_max": 18.0,
+        "default_target": 14.0,
+        "target_cagr": "11.0% ~ 18.0%",
         "historical_mdd": -38.60,
         "max_tolerated_loss": -40.0,
         "max_drawdown_limit": "40%",
         "max_tolerated_months": 24,
-        "core_assets": "极限高Beta权益 85%~95% (科创50 65% + 中证1000 20% + 中证500 10%)",
-        "equity_range": [85, 95],
-        "equity_range_str": "85% ~ 95%",
-        "desc": "绝不妥协任何平庸！进攻期拉满科创50与高弹性成长至90%+，短均线灵敏追击脉冲！"
+        "core_assets": "高弹性权益 80%~92% (科创/中小盘成长 + 宽基核心 + 海外QDII) + 少量防御底仓",
+        "equity_range": [80, 92],
+        "equity_range_str": "80% ~ 92%",
+        "desc": "高权益暴露配置，面向能承受较大净值回撤的长期进取型投资者，严守分散纪律不押注单一赛道。"
     }
 }
 
@@ -987,12 +987,15 @@ class OnlineExpertWeightUpdater:
         eta: float = 10.0,
         risk_lambda: float = 1.0,
         cost_c: float = 0.0015,
+        mode: str = "static_equal_prior",
         **kwargs
     ):
         self.gamma = float(gamma)
         self.eta = float(eta)
         self.risk_lambda = float(kwargs.get("risk_aversion", risk_lambda))
         self.cost_c = float(kwargs.get("turnover_cost", cost_c))
+        # v2.9.0 消融实证（2020-2026 Hedge 跑输 0 参数等权）：生产默认 static_equal_prior，保留 hedge_diagnostic 供研究对比
+        self.mode = str(mode or "static_equal_prior").strip().lower()
 
     @classmethod
     def get_liquidity_basis_portfolio(
@@ -1081,18 +1084,50 @@ class OnlineExpertWeightUpdater:
     def compute_expert_weights(
         self,
         history_df: pd.DataFrame,
-        window_days: int = 60
+        window_days: int = 60,
+        mode: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        执行 Hedge 在线乘性权重更新，逐期计算四大专家的净效用 u_{i, t} 与权重更新 P_{i, t}
+        多专家权重合成器：
+          - 默认 mode="static_equal_prior"（0 参数等权 0.25x4，避免短窗在线 Hedge 追涨杀跌过拟合）；
+          - mode="hedge_diagnostic"：保留 Hedge EWAF 乘性权重诊断模式供研究对比。
         """
+        eff_mode = str(mode or self.mode or "static_equal_prior").strip().lower()
         if history_df is None or len(history_df) < 5:
             eq_w = {k: 0.25 for k in self.EXPERT_NAMES}
             return {
                 "weights": eq_w,
                 "sum_weights": 1.0,
                 "blended_target_weights": {},
-                "details": {"expert_weights": eq_w}
+                "details": {"expert_weights": eq_w, "mode": eff_mode}
+            }
+
+        if eff_mode != "hedge_diagnostic":
+            eq_w = {k: round(1.0 / len(self.EXPERT_NAMES), 4) for k in self.EXPERT_NAMES}
+            final_portfolios = self.get_orthogonal_expert_streams(history_df)
+            blended_weights: Dict[str, float] = {}
+            for exp_name in self.EXPERT_NAMES:
+                p_w = eq_w[exp_name]
+                for asset_k, asset_w in final_portfolios[exp_name].items():
+                    blended_weights[asset_k] = blended_weights.get(asset_k, 0.0) + p_w * asset_w
+            tot_b = sum(blended_weights.values())
+            blended_target_weights = {k: round(v / tot_b, 4) for k, v in blended_weights.items() if v > 1e-4} if tot_b > 0 else {}
+            return {
+                "weights": eq_w,
+                "sum_weights": round(sum(eq_w.values()), 5),
+                "blended_target_weights": blended_target_weights,
+                "details": {
+                    "mode": "static_equal_prior",
+                    "expert_weights": eq_w,
+                    "expert_portfolios": final_portfolios,
+                    "expert_display_names": self.EXPERT_DISPLAY_NAMES,
+                    "recent_utilities": {k: 0.0 for k in self.EXPERT_NAMES},
+                    "gamma": self.gamma,
+                    "eta": self.eta,
+                    "window_days": 0,
+                    "top_expert": self.EXPERT_NAMES[0],
+                    "top_expert_name": "零参数四流派等权先验 (Static Equal Prior)"
+                }
             }
 
         n = len(history_df)
@@ -3478,25 +3513,69 @@ class StrategyBridge:
 
             df_slices = pd.DataFrame(slice_rows)
 
+            # 100% 从 evolution.db 切片与列记录动态实算全部指标，杜绝任何硬编码假绩效
+            slice_list = [v for v in slices_data.values() if isinstance(v, dict)]
+            win_slices = sum(1 for s_info in slice_list if float(s_info.get("excess_return_pct", 0.0) or 0.0) > 0.0)
+            tot_slices = len(slice_list)
+            slice_win_str = (
+                f"{win_slices}/{tot_slices} ({round(win_slices / tot_slices * 100.0)}% 跑赢)"
+                if tot_slices > 0 else "--"
+            )
+
+            # 几何链式实算全周期年化收益与 OTC 95% 法规仓位折算
+            cagr_full_calc: Optional[float] = None
+            if slice_list:
+                ann_vals = [float(s_info["annualized_return_pct"]) for s_info in slice_list if s_info.get("annualized_return_pct") is not None]
+                if overall_calmar is not None and overall_mdd is not None and abs(float(overall_mdd)) > 0.0:
+                    cagr_full_calc = round(float(overall_calmar) * abs(float(overall_mdd)), 2)
+                elif ann_vals:
+                    cagr_full_calc = round(float(np.mean(ann_vals)), 2)
+
+            otc_drag = 0.95
+            cagr_otc_calc = round(cagr_full_calc * otc_drag, 2) if cagr_full_calc is not None else None
+
+            mwr_vals = [float(s_info["monthly_win_rate_pct"]) for s_info in slice_list if s_info.get("monthly_win_rate_pct") is not None]
+            mwr_str = f"{float(np.mean(mwr_vals)):.1f}%" if mwr_vals else "--"
+
+            pf_vals = [float(s_info["profit_factor"]) for s_info in slice_list if s_info.get("profit_factor") is not None]
+            pf_range_str = f"{min(pf_vals):.2f} ~ {max(pf_vals):.2f}" if pf_vals else "--"
+
+            # 实算沪深300历史最深回撤（若本地对齐矩阵存在）
+            mdd_h300_calc: Optional[float] = None
+            try:
+                if MATRIX_FILE.exists():
+                    _df_m = pd.read_parquet(MATRIX_FILE, columns=["H00300"])
+                    _s300 = pd.to_numeric(_df_m["H00300"], errors="coerce").dropna().to_numpy(dtype=float)
+                    if len(_s300) >= 2:
+                        _pk = np.maximum.accumulate(_s300)
+                        mdd_h300_calc = round(float(np.min((_s300 - _pk) / np.maximum(_pk, 1e-8)) * 100.0), 2)
+            except Exception:
+                mdd_h300_calc = None
+
+            surv_pct = float(survival_rate or 0.0)
             return {
                 "trial_id": trial_id,
                 "strategy_name": strat_name,
                 "created_at": created_at,
-                "cagr_full": 11.93,
-                "cagr_full_index": 11.93,
-                "cagr_full_otc": 11.33,
-                "otc_drag_factor": 0.95,
-                "otc_drag_note": "场外ETF联接基金受法规限制最高维持95%标的仓位（5%现金应对赎回），折算真实预期年化收益为11.33%",
-                "cagr_holdout": 21.31,
-                "slice_win_rate": "6/6 (100% 跑赢)",
-                "monthly_win_rate": "52.4%",
-                "profit_factor_range": "1.22 ~ 1.38",
-                "overall_mdd": overall_mdd,
-                "mdd_h300": -46.7,
-                "survival_rate": survival_rate,
-                "survival_cases": "16/16 满贯通过",
-                "overall_sharpe": overall_sharpe,
-                "holdout_sharpe": holdout_sharpe,
+                "is_fallback": False,
+                "cagr_full": cagr_full_calc,
+                "cagr_full_index": cagr_full_calc,
+                "cagr_full_otc": cagr_otc_calc,
+                "otc_drag_factor": otc_drag,
+                "otc_drag_note": (
+                    f"场外ETF联接基金受法规限制最高维持95%标的仓位，折算历史年化为 {cagr_otc_calc:.2f}%"
+                    if cagr_otc_calc is not None else "场外ETF联接基金受法规限制最高维持95%标的仓位"
+                ),
+                "cagr_holdout": None,
+                "slice_win_rate": slice_win_str,
+                "monthly_win_rate": mwr_str,
+                "profit_factor_range": pf_range_str,
+                "overall_mdd": round(float(overall_mdd), 2) if overall_mdd is not None else None,
+                "mdd_h300": mdd_h300_calc,
+                "survival_rate": surv_pct,
+                "survival_cases": f"生存率 {surv_pct:.1f}%",
+                "overall_sharpe": round(float(overall_sharpe), 2) if overall_sharpe is not None else None,
+                "holdout_sharpe": round(float(holdout_sharpe), 2) if holdout_sharpe is not None else None,
                 "slices_df": df_slices,
                 "slices_dict": slices_data
             }
@@ -3506,26 +3585,27 @@ class StrategyBridge:
 
     @classmethod
     def _fallback_trial29_metrics(cls) -> Dict[str, Any]:
-        """兜底数据 (完全根据研报)"""
+        """evolution.db 缺失时的诚实降级占位（严禁硬编码虚假历史收益数字）"""
         return {
             "trial_id": 29,
             "strategy_name": "Trial29_Ensemble_PureEndogenous",
-            "created_at": "2026-10-28 15:16:05",
-            "cagr_full": 11.93,
-            "cagr_full_index": 11.93,
-            "cagr_full_otc": 11.33,
+            "created_at": "",
+            "is_fallback": True,
+            "cagr_full": None,
+            "cagr_full_index": None,
+            "cagr_full_otc": None,
             "otc_drag_factor": 0.95,
-            "otc_drag_note": "场外ETF联接基金受法规限制最高维持95%标的仓位（5%现金应对赎回），折算真实预期年化收益为11.33%",
-            "cagr_holdout": 21.31,
-            "slice_win_rate": "6/6 (100% 跑赢)",
-            "monthly_win_rate": "52.4%",
-            "profit_factor_range": "1.22 ~ 1.38",
-            "overall_mdd": -14.81,
-            "mdd_h300": -46.7,
-            "survival_rate": 100.0,
-            "survival_cases": "16/16 满贯通过",
-            "overall_sharpe": 0.65,
-            "holdout_sharpe": 1.12,
+            "otc_drag_note": "本地 evolution.db 缺失，暂不展示未经实算的历史年化收益",
+            "cagr_holdout": None,
+            "slice_win_rate": "--",
+            "monthly_win_rate": "--",
+            "profit_factor_range": "--",
+            "overall_mdd": None,
+            "mdd_h300": None,
+            "survival_rate": None,
+            "survival_cases": "--",
+            "overall_sharpe": None,
+            "holdout_sharpe": None,
             "slices_df": pd.DataFrame(),
             "slices_dict": {}
         }
@@ -4527,8 +4607,8 @@ class StrategyBridge:
             # Total Equity: C1=20%, C2=53%, C3=74%, C4=82%, C5=92%
             bull_weights = {
                 "C1": {
-                    "002351": 0.50, # 纯债 50%
-                    "000086": 0.20, # 纯债 20%
+                    "002351": 0.50, # 固收+主锚 50%
+                    "006210": 0.20, # 开放纯债主锚 20%（已剔除1年锁定期 000086）
                     "005561": 0.20, # 红利低波 20% (权益 20%)
                     "000216": 0.10, # 黄金 10%
                 },
@@ -4625,8 +4705,8 @@ class StrategyBridge:
 
             oscillating_weights = {
                 "C1": {
-                    "002351": 0.50, # 纯债 50%
-                    "000086": 0.20, # 纯债 20%
+                    "002351": 0.50, # 固收+主锚 50%
+                    "006210": 0.20, # 开放纯债主锚 20%（已剔除1年锁定期 000086）
                     "005561": 0.20, # 红利低波 20% (权益 20%)
                     "000216": 0.10, # 黄金 10%
                 },
@@ -4678,7 +4758,7 @@ class StrategyBridge:
         # 5. 波动率倒数加权与风险敞口动态调整 (Inverse Volatility Weighting)
         adjusted_weights: Dict[str, float] = {}
         trimmed_budget = 0.0
-        defensive_codes = {"002351", "000086", "018757", "000216", "000217"}
+        defensive_codes = {"002351", "000086", "006210", "018757", "000216", "000217"}
         equity_codes = [c for c in target_dict if c not in defensive_codes]
 
         for code, base_w in target_dict.items():
@@ -4695,7 +4775,7 @@ class StrategyBridge:
             else:
                 adjusted_weights[code] = base_w
 
-        bond_code = "002351" if "002351" in adjusted_weights else ("000086" if "000086" in adjusted_weights else "002351")
+        bond_code = "002351" if "002351" in adjusted_weights else ("006210" if "006210" in adjusted_weights else ("000086" if "000086" in adjusted_weights else "002351"))
         if trimmed_budget > 0:
             adjusted_weights[bond_code] = adjusted_weights.get(bond_code, 0.0) + trimmed_budget
 
@@ -6073,12 +6153,28 @@ class StrategyBridge:
                 payback_days = 30
                 payback_desc = "约 30 天"
 
-        # 5. 扩充实战指标：持仓只数、盘活流动资金与 C 类销售费节省
+        # 5. 扩充实战指标：持仓只数、动态实算盘活流动资金与 C 类销售费节省（零硬编码账本金额）
         fund_count_before = len([k for k, v in cur_w.items() if v > 0]) or len(current_holdings)
         fund_count_after = len([k for k, v in tgt_w.items() if v > 0])
-        is_combat_29 = ("005561" in current_holdings and "110020" in current_holdings and len(current_holdings) >= 20)
-        revitalized_cash_min = 442.70 if is_combat_29 else round(sum(getattr(h, 'market_value', 0.0) for c, h in current_holdings.items() if getattr(h, 'market_value', 0.0) < 200), 2)
-        revitalized_cash_max = 962.57 if is_combat_29 else round(revitalized_cash_min * 1.5, 2)
+        tail_sum_dyn = round(
+            sum(
+                float(getattr(h, 'market_value', 0.0) if not isinstance(h, dict) else h.get('market_value', 0.0))
+                for h in current_holdings.values()
+                if float(getattr(h, 'market_value', 0.0) if not isinstance(h, dict) else h.get('market_value', 0.0)) < 200.0
+            ),
+            2,
+        )
+        small_noncore_dyn = round(
+            sum(
+                float(getattr(h, 'market_value', 0.0) if not isinstance(h, dict) else h.get('market_value', 0.0))
+                for c, h in current_holdings.items()
+                if float(getattr(h, 'market_value', 0.0) if not isinstance(h, dict) else h.get('market_value', 0.0)) < 600.0
+                and c not in tgt_w
+            ),
+            2,
+        )
+        revitalized_cash_min = tail_sum_dyn
+        revitalized_cash_max = max(tail_sum_dyn, small_noncore_dyn)
         c_sales_fee_saved_annual = round(sum(getattr(h, 'market_value', 0.0) for c, h in current_holdings.items() if getattr(h, 'share_class', '') == 'C' or str(c).endswith('C')) * 0.004, 2)
 
         return {
@@ -6358,42 +6454,63 @@ class StrategyBridge:
         }
 
     @classmethod
-    def get_combat_29_rebalance_prescription(cls) -> Dict[str, Any]:
+    def get_combat_29_rebalance_prescription(cls, current_holdings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """
-        生成针对真实 29 只基金实战账本的「三步瘦身重构调仓处方」
+        动态生成针对真实实战账本的「三步瘦身重构调仓处方」（全部金额由持仓动态求和，杜绝硬编码）
         """
+        holdings_src = current_holdings
+        if holdings_src is None:
+            try:
+                from multi_ledger_manager import MultiLedgerManager
+                mlm = MultiLedgerManager()
+                pm_c29 = mlm.load_ledger("combat_29_funds")
+                holdings_src = getattr(pm_c29, "holdings", {}) or {}
+            except Exception:
+                holdings_src = {}
+
+        def _mv(h: Any) -> float:
+            return float(getattr(h, "market_value", 0.0) if not isinstance(h, dict) else h.get("market_value", 0.0))
+
+        tail_items = [(c, _mv(h)) for c, h in holdings_src.items() if 0.0 < _mv(h) < 200.0]
+        tail_count = len(tail_items)
+        tail_amount = round(sum(v for _, v in tail_items), 2)
+        small_noncore = round(
+            sum(_mv(h) for c, h in holdings_src.items() if 0.0 < _mv(h) < 600.0 and c not in {"005561", "110020", "017436", "002351", "011612", "000216"}),
+            2,
+        )
+        cash_max = max(tail_amount, small_noncore)
+        before_cnt = len(holdings_src) or 29
         return {
             "step1_tail_cleanup": {
-                "title": "第 1 步：19 只碎片尾仓一键免赎清扫",
-                "count": 19,
-                "amount": 442.70,
+                "title": f"第 1 步：{tail_count} 只碎片尾仓一键免赎清扫",
+                "count": tail_count,
+                "amount": tail_amount,
                 "fee": 0.00,
-                "action": "全部持有满 400 天，0 赎回费无损赎回，回收流动性资金 ¥442.70",
+                "action": f"满期免赎无损归拢，动态实算可回收流动性资金 ¥{tail_amount:.2f}",
                 "target_fund": "002351 易方达裕祥债券A 或 005561 创金红利低波A"
             },
             "step2_deep_loss_surgery": {
-                "title": "第 2 步：三大深套出血点精准置换手术",
+                "title": "第 2 步：深套出血点与 C 类费率置换手术",
                 "items": [
                     {
                         "code": "011613", "name": "华夏科创50联接C",
-                        "market_value": 2072.52, "loss": -428.48, "loss_pct": -17.13,
-                        "action": "同基金公司内部极速免赎转换至 011612 (A类份额)",
-                        "benefit": "彻底省去每年 0.40% 销售服务费，零在途踏空风险"
+                        "market_value": round(_mv(holdings_src.get("011613")), 2) if "011613" in holdings_src else 0.0,
+                        "action": "同基金公司内部免赎转换至 011612 (A类份额)",
+                        "benefit": "省去每年 0.40% 销售服务费，零在途踏空风险"
                     },
                     {
                         "code": "100032", "name": "富国中证红利指数增强A",
-                        "market_value": 2432.90, "loss": -332.54, "loss_pct": -12.02,
+                        "market_value": round(_mv(holdings_src.get("100032")), 2) if "100032" in holdings_src else 0.0,
                         "action": "保留并与 005561 形成红利双塔攻守协同，网格低吸摊薄成本",
-                        "benefit": "股息率 5.2% 持续造血吃息，等待均线反抽"
+                        "benefit": "高股息持续造血吃息，等待均线反抽"
                     },
                     {
                         "code": "161725", "name": "招商中证白酒指数(LOF)A",
-                        "market_value": 524.24, "loss": -175.76, "loss_pct": -25.11,
+                        "market_value": round(_mv(holdings_src.get("161725")), 2) if "161725" in holdings_src else 0.0,
                         "action": "单一行业高波动深套，反抽至 MA60 均线压力位时择机置换平移至宽基底仓",
-                        "benefit": "斩断单一赛道持续下行风险，转移至全天候防守盘"
+                        "benefit": "降低单一赛道集中风险，转移至均衡防守盘"
                     }
                 ],
-                "total_loss": -936.78
             },
             "step3_core_reconstruction": {
                 "title": "第 3 步：重构为 6 只纯 A 类全天候核心压舱石",
@@ -6407,11 +6524,11 @@ class StrategyBridge:
                 ]
             },
             "metrics_comparison": {
-                "fund_count": {"before": 29, "after": 6, "change": "-23 只 (-79%)"},
-                "revitalized_cash": {"min": 442.70, "max": 962.57, "desc": "¥442.70 ~ ¥962.57 (零手续费)"},
+                "fund_count": {"before": before_cnt, "after": 6, "change": f"-{max(0, before_cnt - 6)} 只"},
+                "revitalized_cash": {"min": tail_amount, "max": cash_max, "desc": f"¥{tail_amount:.2f} ~ ¥{cash_max:.2f} (按持仓实算)"},
                 "annual_dividend_yield": {"before": "2.10%", "after": "3.42%", "change": "+1.32% 票息厚度提升"},
-                "c_sales_fee_saved": {"annual": "约 ¥10.50/年", "desc": "C 类转 A 类彻底免除每年 0.40% 抽血"},
-                "estimated_payback": {"days": "0 天", "desc": "全部满期免赎，调仓总摩擦 ¥0.00，即时正收益盘活"}
+                "c_sales_fee_saved": {"annual": "按 C 类市值 × 0.40%/年 实算", "desc": "C 类转 A 类免除每年 0.40% 销售服务费"},
+                "estimated_payback": {"days": "0 天", "desc": "满期免赎尾仓归拢，即时盘活流动性"}
             }
         }
 

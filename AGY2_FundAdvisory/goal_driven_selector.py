@@ -479,26 +479,32 @@ def score_and_tilt_weights_with_details(
             except Exception:
                 profiles[c] = {
                     "fund_code": c,
-                    "quant_score": 66,
-                    "style_note": "湖仓基准评分",
-                    "sharpe": 0.5,
-                    "calmar": 0.4,
-                    "max_dd_pct": 12.0,
-                    "ann_vol_pct": 12.0,
-                    "new_high_rate_pct": 10.0,
-                    "excess_pct": 0.0,
-                    "info_ratio": 0.0,
-                    "tracking_error_pct": 10.0,
-                    "total_fee_pct": 0.6,
+                    "quant_score": None,
+                    "is_fallback": True,
+                    "style_note": "详情拉取缺失（零主观倾斜，维持量化求解权重）",
+                    "sharpe": None,
+                    "calmar": None,
+                    "max_dd_pct": None,
+                    "ann_vol_pct": None,
+                    "new_high_rate_pct": None,
+                    "excess_pct": None,
+                    "info_ratio": None,
+                    "tracking_error_pct": None,
+                    "total_fee_pct": None,
                     "scale_yi": None,
-                    "mgr_days": 730,
+                    "mgr_days": None,
                 }
 
-    avg_score = sum(p["quant_score"] for p in profiles.values()) / max(len(profiles), 1)
+    valid_scores = [float(p["quant_score"]) for p in profiles.values() if p.get("quant_score") is not None and not p.get("is_fallback")]
+    avg_score = sum(valid_scores) / len(valid_scores) if valid_scores else 0.0
     tilted: Dict[str, float] = {}
     for c, w in base_weights.items():
-        sc = profiles[c]["quant_score"]
-        mult = float(np.clip(1.0 + (sc - avg_score) * 0.005, 0.90, 1.10))
+        p_c = profiles[c]
+        if p_c.get("is_fallback") or p_c.get("quant_score") is None or not valid_scores:
+            mult = 1.0
+        else:
+            sc = float(p_c["quant_score"])
+            mult = float(np.clip(1.0 + (sc - avg_score) * 0.005, 0.90, 1.10))
         tilted[c] = float(w) * mult
 
     try:
@@ -566,7 +572,9 @@ def _scan_lakehouse_universe_metrics(
     100% 剔除锁定期、场内 ETF、暂停申购标的，并统一复用 market_lakehouse.is_index_style_fund 单源口径。
     """
     today_s = time.strftime("%Y-%m-%d")
-    scan_key = (today_s, universe_mode, int(holding_days), round(req_cagr_dec, 3), int(nav_df.shape[1]))
+    last_dt_tag = str(nav_df.index[-1])[:10] if len(nav_df) > 0 else ""
+    tail_fp = round(float(nav_df.iloc[-1].dropna().sum()), 4) if len(nav_df) > 0 else 0.0
+    scan_key = (today_s, universe_mode, int(holding_days), round(req_cagr_dec, 3), int(nav_df.shape[1]), int(len(nav_df)), last_dt_tag, tail_fp)
     base_df: Optional[pd.DataFrame] = None
     with _SCAN_CACHE_LOCK:
         hit = _SCAN_CACHE.get(scan_key)
@@ -574,9 +582,10 @@ def _scan_lakehouse_universe_metrics(
             base_df = hit[1].copy()
 
     if base_df is None:
-        # 历史深度门禁（消除熊底新发基金的建仓时机偏差，确保穿越 2022 熊市与 2024 反转完整周期！）
-        strict_min_days = max(1150, int(holding_days) + 250)
-        fallback_min_days = max(720, int(holding_days) + 150)
+        # 历史深度门禁（自适应 70% 前置训练切片长度，消除熊底新发基金建仓时机偏差）
+        n_rows_avail = max(1, int(len(nav_df)))
+        strict_min_days = min(max(1150, int(holding_days) + 250), max(int(n_rows_avail * 0.60), int(holding_days) + 120))
+        fallback_min_days = min(max(720, int(holding_days) + 150), max(int(n_rows_avail * 0.40), int(holding_days) + 80))
 
         # 实时合入最新 fund_trading_rules.parquet，确保暂停申购与单日限额 100% 现势
         eligible = _merge_latest_trading_rules_into_meta(meta_df.copy())
@@ -1303,11 +1312,59 @@ def _evaluate_true_walk_forward_oos(
             if len(picked_codes) < 3:
                 continue
 
-            # 仅用训练期逆波动配权并过档位宪法与风格上限
-            inv_vol = {x[0]: 1.0 / max(x[2], 0.015) for x in picked[:n_funds]}
+            # 仅用训练期 train_slice 按所选 model_id 调用对应轻量求解核（erc / hrp / core_satellite / cvar），告别单一 1/vol 冒充所有模型
+            tr_sub = train_slice[picked_codes].tail(504).ffill().bfill(limit=5).dropna(how="any")
+            raw_w_map: Dict[str, float] = {x[0]: 1.0 / max(x[2], 0.015) for x in picked[:n_funds]}
+            if len(tr_sub) >= 40:
+                r_mat = tr_sub.pct_change().dropna().to_numpy(dtype=np.float64)
+                m_cnt = len(picked_codes)
+                cov_m = np.cov(r_mat, rowvar=False) * 250.0 if r_mat.shape[0] > 2 else np.eye(m_cnt) * 0.04
+                if cov_m.ndim == 0:
+                    cov_m = np.array([[float(cov_m)]])
+                cov_m = cov_m + np.eye(m_cnt) * 1e-5
+                vols = np.sqrt(np.maximum(np.diag(cov_m), 1e-6))
+
+                if model_id in ("all_weather", "risk_parity"):
+                    # 迭代等风险贡献 (ERC) 求解核（risk_parity 侧重低方差逆方差初始化）
+                    w_vec_m = (1.0 / np.maximum(np.diag(cov_m), 1e-5) ** 0.85) if model_id == "risk_parity" else (1.0 / vols)
+                    w_vec_m = w_vec_m / max(float(np.sum(w_vec_m)), 1e-9)
+                    tgt_rc = 1.0 / m_cnt
+                    for _ in range(25):
+                        sw = cov_m @ w_vec_m
+                        p_var = float(w_vec_m @ sw)
+                        if p_var <= 1e-10:
+                            break
+                        rc = (w_vec_m * sw) / p_var
+                        w_vec_m = w_vec_m * np.power(tgt_rc / np.maximum(rc, 1e-6), 0.35)
+                        w_vec_m = np.clip(w_vec_m, 0.04, 0.40)
+                        w_vec_m = w_vec_m / max(float(np.sum(w_vec_m)), 1e-9)
+                    raw_w_map = {picked_codes[i]: float(w_vec_m[i]) for i in range(m_cnt)}
+                elif model_id == "dividend_defense":
+                    # 核心-卫星红利防御求解核（纯债/红利核心逆波动 1.5x，高波成长卫星 0.6x）
+                    w_vec_m = np.zeros(m_cnt, dtype=np.float64)
+                    for i, c_i in enumerate(picked_codes):
+                        b_i = str(meta_lookup[c_i].get("bucket_10", ""))
+                        mult = 1.50 if b_i in ("short_bond", "pure_bond", "dividend_value") else (0.60 if b_i in ("sector_theme_index", "active_sector_growth") else 1.0)
+                        w_vec_m[i] = (1.0 / vols[i]) * mult
+                    w_vec_m = w_vec_m / max(float(np.sum(w_vec_m)), 1e-9)
+                    raw_w_map = {picked_codes[i]: float(w_vec_m[i]) for i in range(m_cnt)}
+                elif model_id == "barbell_growth":
+                    # 杠铃尾部 CVaR 约束成长求解核（尾部损失控制 + 成长/宽基夏普倾斜）
+                    w_vec_m = np.zeros(m_cnt, dtype=np.float64)
+                    for i, c_i in enumerate(picked_codes):
+                        r_i = r_mat[:, i]
+                        q05 = float(np.percentile(r_i, 5.0))
+                        tail_cvar = abs(float(np.mean(r_i[r_i <= q05]))) if np.any(r_i <= q05) else max(vols[i] / 15.0, 0.005)
+                        b_i = str(meta_lookup[c_i].get("bucket_10", ""))
+                        is_off = b_i in ("sector_theme_index", "active_sector_growth", "quant_mid_small", "broad_index", "overseas_qdii")
+                        mult = 1.40 if is_off else 0.90
+                        w_vec_m[i] = (1.0 / max(tail_cvar, 0.004)) * mult
+                    w_vec_m = w_vec_m / max(float(np.sum(w_vec_m)), 1e-9)
+                    raw_w_map = {picked_codes[i]: float(w_vec_m[i]) for i in range(m_cnt)}
+
             p_meta = {c: meta_lookup[c] for c in picked_codes}
             p_cand_df = pd.DataFrame([meta_lookup[c] for c in picked_codes])
-            w_guard = apply_asset_class_constitutional_limits(inv_vol, tier=tier, metrics_df=p_cand_df, equity_tilt_pct=0.0)
+            w_guard = apply_asset_class_constitutional_limits(raw_w_map, tier=tier, metrics_df=p_cand_df, equity_tilt_pct=0.0)
             w_final = _enforce_exact_fund_bounds(
                 w_guard, picked_codes, meta_map=p_meta, tier=tier, min_floor=0.04, model_id=model_id
             )
@@ -1374,6 +1431,7 @@ def _evaluate_true_walk_forward_oos(
 
         res = {
             "method": "strict_70_30_and_multi_regime_walk_forward",
+            "wf_model_solver": model_id,
             "strict_70_30_oos_winrate_pct": round(float(strict_70_30_pct), 1),
             "wf_oos_winrate_pct": wf_hit_pct,
             "wf_oos_positive_rate_pct": wf_pos_pct,
@@ -1397,18 +1455,21 @@ def solve_goal_driven_portfolio(
     model_id: str = "all_weather",
     target_return_pct: float = 10.0,
     horizon_months: int = 12,
-    universe_mode: str = "full_market",
+    universe_mode: str = "index_only",
     market_snapshot: Optional[Dict[str, Any]] = None,
     force_recompute: bool = False,
     progress_cb: Optional[Callable[[int, str], None]] = None,
     exclude_codes: Optional[List[str]] = None,
     include_codes: Optional[List[str]] = None,
     investment_amount: float = 50000.0,
+    nav_override: Optional[pd.DataFrame] = None,
+    meta_override: Optional[pd.DataFrame] = None,
+    skip_external_detail: bool = False,
 ) -> Dict[str, Any]:
     """
-    全站唯一单源 · 全市场目标驱动真量化求解引擎（v2.2.0 中国场外基金止血硬化版）：
-    28,177 全市场漏斗 -> 100% 场外开放式零锁定期真净值湖仓 -> 拟投金额限购硬过滤 + 相关性去冗余
-    -> WinRateOptimizer 严格前 70% 训练与盲测 OOS -> 风格防抱团 + 全天候四资产两级降级 -> 详情微调 + 真实回测与多切点 Walk-Forward。
+    全站唯一单源 · 全市场目标驱动真量化求解引擎（v2.9.0 零前视泄露 & index_only 默认硬化版）：
+    全局前置 70%/30% 时间切点 -> 仅凭前 70% train_nav 完成全市场扫描、去冗余入围、主副双核定权
+    -> 后 30% val_nav 严格盲测输出纯净 strict_oos_* 指标 + 多切点真模型 Walk-Forward + 保守实盘预期折扣。
     """
     tier = str(risk_level or "C3").upper().strip()
     if tier not in _TIER_ORDER:
@@ -1416,9 +1477,9 @@ def solve_goal_driven_portfolio(
     m_id = str(model_id or "all_weather").strip().lower()
     if m_id not in _UI_MODEL_TO_SOLVER:
         m_id = "all_weather"
-    u_mode = str(universe_mode or "full_market").strip().lower()
+    u_mode = str(universe_mode or "index_only").strip().lower()
     if u_mode not in ("full_market", "index_only"):
-        u_mode = "full_market"
+        u_mode = "index_only"
     n_funds = max(3, min(8, int(fund_count or 6)))
     t_ret = max(2.0, min(60.0, float(target_return_pct or 10.0)))
     h_mon = max(3, min(60, int(horizon_months or 12)))
@@ -1445,7 +1506,8 @@ def solve_goal_driven_portfolio(
         round(cap_amt, -2),
     )
     now_ts = time.time()
-    if not force_recompute:
+    use_custom_data = nav_override is not None
+    if not force_recompute and not use_custom_data:
         with _SOLVER_CACHE_LOCK:
             hit = _SOLVER_CACHE.get(cache_key)
             if hit and (now_ts - hit[0]) < _SOLVER_CACHE_TTL_SEC:
@@ -1473,8 +1535,13 @@ def solve_goal_driven_portfolio(
         except Exception:
             eq_tilt = 0.0
 
-    # 1. 优先加载本地真实复权净值湖仓
-    elite_nav, elite_meta, lakehouse_status = load_elite_lakehouse()
+    # 1. 优先加载本地真实复权净值湖仓（支持测试注入 nav_override/meta_override 做尾段扰动零泄露验证）
+    if nav_override is not None and meta_override is not None:
+        elite_nav = nav_override.sort_index()
+        elite_meta = meta_override.copy()
+        lakehouse_status = {"latest_date": str(elite_nav.index[-1])[:10] if len(elite_nav) else "", "funnel_stats": {}}
+    else:
+        elite_nav, elite_meta, lakehouse_status = load_elite_lakehouse()
     use_full_lakehouse = (
         elite_nav is not None
         and elite_meta is not None
@@ -1486,14 +1553,25 @@ def solve_goal_driven_portfolio(
     meta_map: Dict[str, Dict[str, Any]] = {}
     funnel_audit: Dict[str, Any] = {}
     strict_70_30_oos_pct: float = 0.0
+    strict_oos_cagr_pct: Optional[float] = None
+    strict_oos_mdd_pct: Optional[float] = None
+    oos_is_fallback: bool = False
+    is_bare_env_fallback: bool = False
     eff_include: List[str] = []
 
     if use_full_lakehouse:
+        # ── 斩断 4 阶前视泄露核心铁律：在初筛前物理切分前 70% 训练集与后 30% 盲测验证集 ──
+        n_total_lh = len(elite_nav)
+        global_split_idx = int(n_total_lh * 0.70)
+        has_strict_val = (n_total_lh >= 400) and ((n_total_lh - global_split_idx) >= 60)
+        train_elite_nav = elite_nav.iloc[:global_split_idx] if has_strict_val else elite_nav
+        val_elite_nav = elite_nav.iloc[global_split_idx:] if has_strict_val else elite_nav.iloc[0:0]
+
         if progress_cb:
-            progress_cb(32, f"步骤 2/4：扫描本地 {elite_nav.shape[1]} 只场外开放净值并执行限购过滤与相关性去冗余...")
+            progress_cb(32, f"步骤 2/4：在严格前 70% 训练段扫描 {train_elite_nav.shape[1]} 只场外开放净值并执行限购过滤与去冗余...")
 
         scanned_df = _scan_lakehouse_universe_metrics(
-            nav_df=elite_nav,
+            nav_df=train_elite_nav,
             meta_df=elite_meta,
             holding_days=holding_days,
             req_cagr_dec=req_cagr_dec,
@@ -1503,13 +1581,13 @@ def solve_goal_driven_portfolio(
             n_funds=n_funds,
         )
 
-        # 前置校验锁定基金（兼容仅指数池自动剥离主动基 + 湖仓覆盖核验）
+        # 前置校验锁定基金（兼容仅指数池自动剥离主动基 + 严格仅用前 70% 训练段统计）
         if norm_include:
             meta_lookup = {str(r["fund_code"]): r.to_dict() for _, r in elite_meta.iterrows()} if elite_meta is not None else {}
             scanned_code_set = set(scanned_df["fund_code"].astype(str).tolist())
             for inc_c in norm_include:
                 m_row = meta_lookup.get(inc_c)
-                if m_row is None or inc_c not in elite_nav.columns:
+                if m_row is None or inc_c not in train_elite_nav.columns:
                     constraint_warnings.append(f"锁定标的 {inc_c} 不在本地真净值湖仓中，已自动跳过该锁定约束。")
                     continue
                 if u_mode == "index_only" and not is_index_style_fund(
@@ -1526,7 +1604,7 @@ def solve_goal_driven_portfolio(
                     constraint_warnings.append(
                         f"锁定标的 {m_row.get('fund_name', inc_c)} ({inc_c}) 历史深度或限购未达默认门禁，已放宽约束强制保留参与优化。"
                     )
-                    s_col = elite_nav[inc_c].dropna()
+                    s_col = train_elite_nav[inc_c].dropna()
                     if len(s_col) >= 120:
                         rets_i = s_col.pct_change().dropna()
                         ann_v = float(rets_i.std() * np.sqrt(252)) if len(rets_i) > 2 else 0.15
@@ -1572,7 +1650,7 @@ def solve_goal_driven_portfolio(
 
         shortlisted_codes, sub_meta = _shortlist_goal_driven_candidates(
             scanned_df=scanned_df,
-            nav_df=elite_nav,
+            nav_df=train_elite_nav,
             tier=tier,
             model_id=m_id,
             req_cagr_pct=req_cagr_pct,
@@ -1593,11 +1671,11 @@ def solve_goal_driven_portfolio(
         if extra_inc_rows:
             sub_meta = pd.concat([sub_meta, *extra_inc_rows], ignore_index=True)
 
-        # 防止个别晚成立基金过度截断共同区间，但严格保护短债/纯债/黄金/真海外每个关键防御桶最后 2 只代表不被清空
-        min_common = max(1000, holding_days + 200)
+        # 防止个别晚成立基金过度截断前 70% 训练段共同区间（严禁触碰后 30% 验证段！）
+        min_common = min(max(1000, holding_days + 200), max(int(len(train_elite_nav) * 0.60), holding_days + 120))
         code_to_b10 = {str(r["fund_code"]): str(r.get("bucket_10", "")) for _, r in sub_meta.iterrows()}
         protected_buckets = {"short_bond", "pure_bond", "commodity_gold", "overseas_qdii"}
-        cand_mat = elite_nav[shortlisted_codes].copy()
+        cand_mat = train_elite_nav[shortlisted_codes].copy()
         while len(shortlisted_codes) > max(n_funds + 6, 16):
             common_len = len(cand_mat.dropna(how="any"))
             if common_len >= min_common:
@@ -1615,16 +1693,16 @@ def solve_goal_driven_portfolio(
                 break
             youngest = max(removable, key=lambda c: cand_mat[c].first_valid_index() or pd.Timestamp("2099-01-01"))
             shortlisted_codes.remove(youngest)
-            cand_mat = elite_nav[shortlisted_codes].copy()
+            cand_mat = train_elite_nav[shortlisted_codes].copy()
 
         sub_nav_mat = cand_mat.dropna(how="any")
         sub_cand_df = sub_meta[sub_meta["fund_code"].isin(shortlisted_codes)].copy().reset_index(drop=True)
         sub_row_map: Dict[str, Dict[str, Any]] = {str(r["fund_code"]): r.to_dict() for _, r in sub_cand_df.iterrows()}
 
         if progress_cb:
-            progress_cb(58, f"步骤 3/4：从 {len(shortlisted_codes)} 只入围真基金中运行【{solver_spec['algo_label']}】与严格 70/30 OOS 寻优...")
+            progress_cb(58, f"步骤 3/4：仅在前 70% 训练段对 {len(shortlisted_codes)} 只入围真基金运行【{solver_spec['algo_label']}】...")
 
-        # 真正调用 WinRateOptimizer.optimize()（严格在前 70% train_nav 上拟合，后 30% val_nav 零泄露盲测！）
+        # 严格仅传入前 70% train_elite_nav 切片给 WinRateOptimizer，彻底阻断后 30% 验证段任何信息回流！
         opt_primary = WinRateOptimizer(
             nav_matrix=sub_nav_mat,
             candidate_info=sub_cand_df,
@@ -1636,9 +1714,6 @@ def solve_goal_driven_portfolio(
             model_type=solver_spec["primary"],
         )
         opt_res_pri = opt_primary.optimize()
-        strict_70_30_oos_pct = round(
-            float((opt_res_pri.get("portfolio_metrics") or {}).get("oos_win_rate", 0.0)) * 100.0, 1
-        )
         w_pri_raw = dict(opt_res_pri.get("optimal_weights") or {})
         selected_codes = [c for c in list(w_pri_raw.keys()) if c not in norm_exclude][:n_funds]
 
@@ -1883,6 +1958,46 @@ def solve_goal_driven_portfolio(
             guarded_solver, selected_codes, meta_map=meta_map, tier=tier, min_floor=min_floor, model_id=m_id
         )
 
+        # 在完全未见过的后 30% val_elite_nav 上执行纯净 OOS 盲测（绝不与训练集混算）
+        if has_strict_val and not val_elite_nav.empty:
+            val_sel = val_elite_nav[selected_codes].ffill().bfill(limit=5).dropna(how="any")
+            if len(val_sel) > 25:
+                val_hd = min(holding_days, max(20, int(len(val_sel) * 0.65)))
+                val_hd = min(val_hd, len(val_sel) - 10)
+                if val_hd > 15:
+                    val_comp = WinRateEngine.portfolio_composite_winrate(
+                        val_sel,
+                        solver_weights,
+                        val_hd,
+                        req_cagr_dec,
+                        market_snapshot=snap,
+                    )
+                    strict_70_30_oos_pct = round(
+                        float((val_comp.get("rolling_winrate") or {}).get("conditional_win_rate", 0.0)) * 100.0, 1
+                    )
+                    oos_is_fallback = False
+                else:
+                    oos_is_fallback = True
+                # 同步计算后 30% 验证段纯净年化收益与最深回撤
+                w_v = np.array([float(solver_weights.get(c, 0.0)) for c in selected_codes], dtype=np.float64)
+                w_v = w_v / max(float(np.sum(w_v)), 1e-8)
+                v_rets = val_sel.pct_change().fillna(0.0).to_numpy(dtype=np.float64)
+                p_v_r = v_rets @ w_v
+                p_v_r[0] = 0.0
+                v_nav = np.cumprod(1.0 + p_v_r)
+                v_yrs = max((len(v_nav) - 1) / 250.0, 0.25)
+                if v_nav[-1] > 0:
+                    strict_oos_cagr_pct = round(float((v_nav[-1] ** (1.0 / v_yrs) - 1.0) * 100.0), 2)
+                v_pk = np.maximum.accumulate(v_nav)
+                strict_oos_mdd_pct = round(float(np.min((v_nav - v_pk) / np.maximum(v_pk, 1e-8)) * 100.0), 2)
+            else:
+                oos_is_fallback = True
+        else:
+            oos_is_fallback = True
+            strict_70_30_oos_pct = round(
+                float((opt_res_pri.get("portfolio_metrics") or {}).get("oos_win_rate", 0.0)) * 100.0, 1
+            )
+
         l_funnel = lakehouse_status.get("funnel_stats") or {}
         funnel_audit = {
             "universe_mode": u_mode,
@@ -1894,18 +2009,25 @@ def solve_goal_driven_portfolio(
             "shortlisted_candidates": int(len(shortlisted_codes)),
             "final_selected_funds": int(len(selected_codes)),
             "lakehouse_latest_date": str(lakehouse_status.get("latest_date", "")),
+            "train_split_date": str(train_elite_nav.index[-1])[:10] if len(train_elite_nav) else "",
         }
-        history_days_used = int(len(sel_nav_mat))
-        history_range_str = f"{str(sel_nav_mat.index[0])[:10]} ~ {str(sel_nav_mat.index[-1])[:10]}"
+        full_sel_nav = elite_nav[selected_codes].dropna(how="any")
+        history_days_used = int(len(full_sel_nav)) if not full_sel_nav.empty else int(len(sel_nav_mat))
+        history_range_str = (
+            f"{str(full_sel_nav.index[0])[:10]} ~ {str(full_sel_nav.index[-1])[:10]}"
+            if not full_sel_nav.empty
+            else f"{str(sel_nav_mat.index[0])[:10]} ~ {str(sel_nav_mat.index[-1])[:10]}"
+        )
         metrics_for_tilt = sel_cand_df
         ret_df_for_pcr = sel_nav_mat.pct_change().dropna()
         oos_nav_source = sel_nav_mat
     else:
-        # 裸环境兜底（仅当本地尚未建湖仓时安全退回 12 只场外开放池）
+        # 裸环境兜底（仅当本地尚未建湖仓时安全退回 12 只场外开放池；禁止高斯随机造数，显式标 is_fallback=True）
+        is_bare_env_fallback = True
+        oos_is_fallback = True
         df_mat = StrategyBridge.load_matrix()
         dates = pd.to_datetime(df_mat["date"])
         n_d = len(df_mat)
-        rng = np.random.RandomState(42)
         nav_d = {}
         cand_rows = []
         for item in _QUANT_OPTIMIZER_POOL:
@@ -1913,9 +2035,7 @@ def solve_goal_driven_portfolio(
             s = df_mat[col].astype(float).ffill().bfill(limit=5).to_numpy(dtype=np.float64)
             r = np.zeros(n_d, dtype=np.float64)
             r[1:] = s[1:] / np.maximum(s[:-1], 1e-8) - 1.0
-            eps = rng.normal(0.0, 0.00012, size=n_d)
-            eps[0] = 0.0
-            nav_d[item["code"]] = np.cumprod(1.0 + r + eps)
+            nav_d[item["code"]] = np.cumprod(1.0 + r)
             cand_rows.append({
                 "fund_code": item["code"],
                 "fund_name": item["name"],
@@ -1980,13 +2100,19 @@ def solve_goal_driven_portfolio(
     if progress_cb:
         progress_cb(80, f"步骤 4/4：融合终选 {len(selected_codes)} 只基金 10 维详情多因子、真实净值回测与多切点 Walk-Forward 盲测...")
 
-    raw_final_weights, factor_profiles = score_and_tilt_weights_with_details(
-        solver_weights,
-        tier=tier,
-        req_cagr=req_cagr_pct,
-        metrics_df=metrics_for_tilt,
-        equity_tilt_pct=eq_tilt,
-    )
+    if skip_external_detail:
+        raw_final_weights, factor_profiles = dict(solver_weights), {
+            c: {"fund_code": c, "quant_score": None, "is_fallback": True, "style_note": "离线零外联校验模式"}
+            for c in selected_codes
+        }
+    else:
+        raw_final_weights, factor_profiles = score_and_tilt_weights_with_details(
+            solver_weights,
+            tier=tier,
+            req_cagr=req_cagr_pct,
+            metrics_df=metrics_for_tilt,
+            equity_tilt_pct=eq_tilt,
+        )
     min_floor = max(0.04, round(0.24 / max(len(selected_codes), 3), 3))
     final_weights = _enforce_exact_fund_bounds(
         raw_final_weights, selected_codes, meta_map=meta_map, tier=tier, min_floor=min_floor, model_id=m_id
@@ -2097,10 +2223,38 @@ def solve_goal_driven_portfolio(
     regime_rec = recommend_model_for_regime(snap, req_cagr_pct)
     elapsed_ms = int(round((time.monotonic() - t0) * 1000.0))
 
+    # 计算保守实盘预期年化折扣区间（index_only 0.85x / -15% 折扣；full_market 0.70x / -30% 幸存者偏差折扣）
+    haircut_mult = 0.85 if u_mode == "index_only" else 0.70
+    selection_bias_haircut_pct = 15.0 if u_mode == "index_only" else 30.0
+    hist_cagr_anchor = None
+    if real_bt_df is not None and not real_bt_df.empty:
+        bt_col = "strategy_nav_otc" if "strategy_nav_otc" in real_bt_df.columns else "strategy_nav"
+        bt_s = pd.to_numeric(real_bt_df[bt_col], errors="coerce").dropna()
+        if len(bt_s) >= 20 and float(bt_s.iloc[0]) > 0 and float(bt_s.iloc[-1]) > 0:
+            yrs_bt = max((len(bt_s) - 1) / 250.0, 0.25)
+            hist_cagr_anchor = round(((float(bt_s.iloc[-1]) / float(bt_s.iloc[0])) ** (1.0 / yrs_bt) - 1.0) * 100.0, 2)
+    if hist_cagr_anchor is None:
+        hist_cagr_anchor = strict_oos_cagr_pct if strict_oos_cagr_pct is not None else float(goal_eval.get("median_return_pct", 0.0) or 0.0)
+    # 若存在严格 OOS 年化，与全周期取保守较小锚点防过拟合误导
+    effective_anchor = min(hist_cagr_anchor, strict_oos_cagr_pct) if (strict_oos_cagr_pct is not None and strict_oos_cagr_pct > 0) else hist_cagr_anchor
+    cons_high = round(max(1.5, min(20.0, effective_anchor * haircut_mult)), 1)
+    cons_low = round(max(1.0, cons_high * 0.72), 1)
+    conservative_expected_cagr_range = [cons_low, cons_high]
+    survivorship_bias_warning = (
+        "当前为【全市场含主动】模式：主动基金存在显著幸存者偏差与经理风格漂移风险，历史回测年化易系统性高估（已施加 30% 保守折扣）；"
+        "普通投资者建议优先使用默认「低费指数核心 (index_only)」以降低选美偏差与费用损耗。"
+        if u_mode == "full_market"
+        else "当前为默认【低费指数核心 (index_only)】模式：零主动选美与风格漂移，已按 15% 摩擦与实盘偏差折扣锚定保守预期区间。"
+    )
+    goal_eval["conservative_expected_cagr_range"] = conservative_expected_cagr_range
+    goal_eval["selection_bias_haircut_pct"] = selection_bias_haircut_pct
+    goal_eval["historical_cagr_pct"] = hist_cagr_anchor
+
     solver_audit = {
-        "engine_version": "AGY2-FullMarketQuant-v2.2.0",
+        "engine_version": "AGY2-FullMarketQuant-v2.9.0",
         "universe_mode": u_mode,
         "lakehouse_enabled": bool(use_full_lakehouse),
+        "is_fallback": bool(is_bare_env_fallback),
         "solver_algorithm": solver_spec["algo_label"],
         "math_summary": solver_spec["math_summary"],
         "candidates_screened": funnel_audit["shortlisted_candidates"],
@@ -2113,7 +2267,13 @@ def solve_goal_driven_portfolio(
         "tier_max_drawdown_cap_pct": round(MAX_DRAWDOWN_BY_TIER.get(tier, 0.18) * 100.0, 1),
         "ten_dim_equity_tilt_pct": round(eq_tilt * 100.0, 1),
         "oos_method": "strict_70_30_and_walk_forward",
+        "oos_is_fallback": bool(oos_is_fallback),
         "oos_conditional_win_rate_pct": oos_winrate_pct,
+        "strict_oos_cagr_pct": strict_oos_cagr_pct,
+        "strict_oos_mdd_pct": strict_oos_mdd_pct,
+        "conservative_expected_cagr_range": conservative_expected_cagr_range,
+        "selection_bias_haircut_pct": selection_bias_haircut_pct,
+        "survivorship_bias_warning": survivorship_bias_warning,
         "wf_oos_positive_rate_pct": walk_forward_audit.get("wf_oos_positive_rate_pct", 0.0),
         "wf_avg_return_pct": walk_forward_audit.get("wf_avg_return_pct", 0.0),
         "wf_bear_avg_return_pct": walk_forward_audit.get("wf_bear_avg_return_pct"),
@@ -2167,6 +2327,9 @@ def solve_goal_driven_portfolio(
         "target_return_pct": t_ret,
         "horizon_months": h_mon,
         "required_cagr_pct": req_cagr_pct,
+        "conservative_expected_cagr_range": conservative_expected_cagr_range,
+        "selection_bias_haircut_pct": selection_bias_haircut_pct,
+        "survivorship_bias_warning": survivorship_bias_warning,
         "solver_weights": solver_weights,
         "final_weights": final_weights,
         "factor_profiles": factor_profiles,
@@ -2184,8 +2347,9 @@ def solve_goal_driven_portfolio(
         "real_bt_info": real_bt_info,
     }
 
-    with _SOLVER_CACHE_LOCK:
-        _SOLVER_CACHE[cache_key] = (time.time(), result)
+    if not use_custom_data:
+        with _SOLVER_CACHE_LOCK:
+            _SOLVER_CACHE[cache_key] = (time.time(), result)
     return result
 
 

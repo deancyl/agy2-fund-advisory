@@ -48,7 +48,7 @@ export function RebalancePage() {
   const effTier = solvedContext.riskLevel || 'C3';
   const effModel = solvedContext.modelId || 'all_weather';
   const effFundCount = solvedContext.fundCount || 6;
-  const effUniverse = solvedContext.universeMode || 'full_market';
+  const effUniverse = solvedContext.universeMode || 'index_only';
   const exKey = (solvedContext.excludeCodes || []).join(',');
   const inKey = (solvedContext.includeCodes || []).join(',');
 

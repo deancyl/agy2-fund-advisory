@@ -22,6 +22,7 @@ import numpy as np
 from pathlib import Path
 
 import runtime_paths
+import data_hygiene_gate
 CURRENT_DIR = runtime_paths.get_bundle_root()
 WORKSPACE_ROOT = runtime_paths.get_workspace_root()
 
@@ -253,16 +254,56 @@ def _get_index_valuation_cache() -> Dict[str, Any]:
     global _VALUATION_CACHE_DICT
     if _VALUATION_CACHE_DICT is not None:
         return _VALUATION_CACHE_DICT
-    val_cache = {}
+    val_cache: Dict[str, Any] = {}
     try:
         val_p = runtime_paths.get_cache_dir() / "index_valuation.json"
         if val_p.exists():
             with open(val_p, "r", encoding="utf-8") as vf:
-                val_cache = json.load(vf)
+                raw_cache = json.load(vf)
+            if isinstance(raw_cache, dict):
+                val_cache = raw_cache
+                # TTL 校验：超过 7 个自然日显式标记 is_stale=True，禁止无限期盲信过期静态快照
+                now_d = datetime.now().date()
+                latest_upd = None
+                for v in val_cache.values():
+                    if isinstance(v, dict) and v.get("updated_at"):
+                        try:
+                            d_u = datetime.strptime(str(v["updated_at"])[:10], "%Y-%m-%d").date()
+                            if latest_upd is None or d_u > latest_upd:
+                                latest_upd = d_u
+                        except Exception:
+                            pass
+                if latest_upd is None:
+                    latest_upd = datetime.fromtimestamp(val_p.stat().st_mtime).date()
+                is_stale = (now_d - latest_upd).days > 7
+                if is_stale:
+                    for v in val_cache.values():
+                        if isinstance(v, dict):
+                            v["is_stale"] = True
     except Exception:
         pass
     _VALUATION_CACHE_DICT = val_cache
     return val_cache
+
+
+def _read_sector_parquet_series(fb_p: Path, meta: Dict[str, Any]) -> Optional[pd.Series]:
+    """通过统一洁净网关读取赛道日线 Parquet（多标的长表强制主键过滤，杜绝 TWII 冒充 HSTECH）。"""
+    try:
+        idx_c = meta.get("benchmark_index") or meta.get("index_code") or meta.get("symbol")
+        if fb_p.name == "global_indices.parquet":
+            return data_hygiene_gate.read_single_series_parquet(
+                fb_p, id_col="index_code", id_val=str(idx_c or ""), date_col="date", value_col="close"
+            )
+        try:
+            return data_hygiene_gate.read_single_series_parquet(fb_p, date_col="date", value_col="close")
+        except ValueError:
+            if idx_c:
+                return data_hygiene_gate.read_single_series_parquet(
+                    fb_p, id_col="index_code", id_val=str(idx_c), date_col="date", value_col="close"
+                )
+            raise
+    except Exception:
+        return None
 
 
 class OnlineHeuristicFactorEvolver:
@@ -363,32 +404,19 @@ class OnlineHeuristicFactorEvolver:
             base_dates = pd.to_datetime(df_mat["date"]).dt.strftime("%Y-%m-%d").tolist()
             target_dates = base_dates[-window_days:]
 
-        global_df = None
         global_path = runtime_paths.resolve_data_file("global/global_indices.parquet")
-        if global_path.exists():
-            try:
-                global_df = pd.read_parquet(global_path)
-            except Exception:
-                global_df = None
+        has_global_table = global_path.exists()
+        today_str = datetime.now().strftime("%Y-%m-%d")
 
         for sec_id, meta in RADAR_SECTOR_CATALOG.items():
             s_series: Optional[pd.Series] = None
 
-            # 1. 优先读取独立日线 parquet
+            # 1. 优先读取独立日线 parquet（经由 data_hygiene_gate 强制主键隔离，彻底杜绝多标的长表混读）
             fb = meta.get("fallback_parquet")
             if fb:
                 fb_p = runtime_paths.resolve_data_file(fb) if not os.path.isabs(fb) else Path(fb)
                 if fb_p.exists():
-                    try:
-                        fdf = pd.read_parquet(fb_p)
-                        d_col = [c for c in fdf.columns if "date" in str(c).lower() or "日期" in str(c) or "time" in str(c).lower()]
-                        p_col = [c for c in ["close", "收盘", "nav"] if c in fdf.columns]
-                        if d_col and p_col:
-                            dt_idx = pd.to_datetime(fdf[d_col[0]]).dt.strftime("%Y-%m-%d")
-                            s_series = pd.Series(fdf[p_col[0]].values, index=dt_idx).dropna()
-                            s_series = s_series[~s_series.index.duplicated(keep="last")]
-                    except Exception:
-                        s_series = None
+                    s_series = _read_sector_parquet_series(fb_p, meta)
 
             # 2. 从大盘行情对齐矩阵提取
             if (s_series is None or len(s_series) < 20) and df_mat is not None:
@@ -421,7 +449,7 @@ class OnlineHeuristicFactorEvolver:
                             try:
                                 ncdf = pd.read_parquet(nc_p)
                                 d_col = [c for c in ncdf.columns if "date" in str(c).lower() or "trade_date" in str(c).lower()]
-                                p_col = [c for c in ["nav", "close"] if c in ncdf.columns]
+                                p_col = [c for c in ["adj_nav", "ac_nav", "cum_nav", "nav", "close"] if c in ncdf.columns]
                                 if d_col and p_col:
                                     dt_idx = pd.to_datetime(ncdf[d_col[0]]).dt.strftime("%Y-%m-%d")
                                     s_series = pd.Series(ncdf[p_col[0]].values, index=dt_idx).dropna()
@@ -430,33 +458,32 @@ class OnlineHeuristicFactorEvolver:
                             except Exception:
                                 pass
 
-            # 4. 从全球指数表提取
-            if (s_series is None or len(s_series) < 20) and global_df is not None:
+            # 4. 从全球指数表提取（强制主键 id_col="index_code" 过滤）
+            if (s_series is None or len(s_series) < 20) and has_global_table:
                 idx_c = meta.get("benchmark_index") or meta.get("index_code")
-                if idx_c and "index_code" in global_df.columns and "date" in global_df.columns:
-                    sub = global_df[global_df["index_code"] == idx_c]
-                    if not sub.empty and "close" in sub.columns:
-                        dt_idx = pd.to_datetime(sub["date"]).dt.strftime("%Y-%m-%d")
-                        s_series = pd.Series(sub["close"].values, index=dt_idx).dropna()
-                        s_series = s_series[~s_series.index.duplicated(keep="last")]
+                if idx_c:
+                    try:
+                        s_series = data_hygiene_gate.read_single_series_parquet(
+                            global_path, id_col="index_code", id_val=str(idx_c), date_col="date", value_col="close"
+                        )
+                    except Exception:
+                        s_series = None
 
-            # 严格基于 A 股 target_dates 交易日重采样与前向填充 (仅允许 <=5 交易日首日错位对齐)
+            # 严格基于 A 股 target_dates 交易日重采样与前向填充 (仅允许 <=5 交易日首日错位对齐；成立前保持 NaN，严禁 nan->1.0 伪暴涨)
             if s_series is not None and len(s_series) > 0:
                 aligned = s_series.reindex(target_dates).ffill().bfill(limit=5)
                 arr = aligned.values.astype(float)
-                if np.isnan(arr).any():
-                    arr = np.nan_to_num(arr, nan=1.0)
 
-                # G12: 实时截面注入（将今日盘中最新实时行情融合至序列末端）
-                if realtime_quotes and sec_id in realtime_quotes:
+                # G12: 实时截面注入——仅当末端日期严格等于今日时覆写，严禁盘中覆写昨日(T-1)真实收盘价！
+                if realtime_quotes and sec_id in realtime_quotes and target_dates and target_dates[-1] == today_str:
                     rt_info = realtime_quotes[sec_id]
                     rt_chg = float(rt_info.get("realtime_chg_pct", rt_info.get("chg_pct", 0.0)) or 0.0)
-                    if len(arr) > 0 and abs(rt_chg) > 1e-4:
-                        arr[-1] = float(arr[-2] * (1.0 + rt_chg / 100.0)) if len(arr) >= 2 else float(arr[-1] * (1.0 + rt_chg / 100.0))
+                    if len(arr) >= 2 and abs(rt_chg) > 1e-4 and np.isfinite(arr[-2]) and arr[-2] > 0:
+                        arr[-1] = float(arr[-2] * (1.0 + rt_chg / 100.0))
 
                 prices_dict[sec_id] = arr
             else:
-                prices_dict[sec_id] = np.ones(len(target_dates), dtype=float)
+                prices_dict[sec_id] = np.full(len(target_dates), np.nan, dtype=float)
 
         price_matrix = np.column_stack([prices_dict[sid] for sid in sector_ids])
         return price_matrix, sector_ids, target_dates
@@ -464,8 +491,9 @@ class OnlineHeuristicFactorEvolver:
     def _build_factor_tensor_and_returns(
         self, price_matrix: np.ndarray, horizon: int = 60, sector_ids: Optional[List[str]] = None
     ) -> Tuple[np.ndarray, np.ndarray, Dict[str, np.ndarray]]:
-        """构建近 horizon 个交易日的特征张量 F、收益率矩阵 R 及扩展特征 dict"""
+        """构建近 horizon 个交易日的严格因果特征张量 F、收益率矩阵 R 及扩展特征 dict（零今日静态估值注入）"""
         T_total, S_num = price_matrix.shape
+        horizon = max(1, min(int(horizon), T_total))
         F = np.zeros((horizon, S_num, 4), dtype=float)
         R = np.zeros((horizon, S_num), dtype=float)
         extra_features = {
@@ -475,85 +503,93 @@ class OnlineHeuristicFactorEvolver:
             "market_ret": np.zeros(horizon, dtype=float),
         }
 
-        val_cache = _get_index_valuation_cache()
-        base_val_pcts = np.full(S_num, 50.0, dtype=float)
-        if sector_ids:
-            for s_idx, sid in enumerate(sector_ids):
-                meta = RADAR_SECTOR_CATALOG.get(sid, {})
-                cands = [meta.get("benchmark_index"), meta.get("symbol"), meta.get("index_code"), meta.get("cs_code")]
-                for c in cands:
-                    if c and str(c) in val_cache and val_cache[str(c)].get("percentile") is not None:
-                        base_val_pcts[s_idx] = float(val_cache[str(c)]["percentile"])
-                        break
-
         offset = T_total - horizon
         for t in range(horizon):
             k = offset + t
-            r_t = (price_matrix[k, :] - price_matrix[k - 1, :]) / np.maximum(1e-8, price_matrix[k - 1, :])
+            if k <= 0:
+                r_t = np.zeros(S_num, dtype=float)
+            else:
+                p_curr_row = price_matrix[k, :]
+                p_prev_row = price_matrix[k - 1, :]
+                valid_r = np.isfinite(p_curr_row) & np.isfinite(p_prev_row) & (p_curr_row > 0.0) & (p_prev_row > 0.0)
+                r_t = np.zeros(S_num, dtype=float)
+                if np.any(valid_r):
+                    r_t[valid_r] = (p_curr_row[valid_r] - p_prev_row[valid_r]) / p_prev_row[valid_r]
             R[t, :] = r_t
-            extra_features["market_ret"][t] = float(np.mean(r_t))
+            valid_ret_mask = np.isfinite(price_matrix[k, :]) & (price_matrix[k, :] > 0.0)
+            extra_features["market_ret"][t] = float(np.mean(r_t[valid_ret_mask])) if np.any(valid_ret_mask) else 0.0
 
             sub_p = price_matrix[: k + 1, :]
-            p_cur = sub_p[-1, :]
-            p_5_ago = sub_p[-5, :] if len(sub_p) >= 5 else sub_p[0, :]
-            p_20_ago = sub_p[-20, :] if len(sub_p) >= 20 else sub_p[0, :]
-            ma20 = np.mean(sub_p[-20:, :], axis=0) if len(sub_p) >= 20 else p_cur
-            ma20_prev = np.mean(sub_p[-25:-5, :], axis=0) if len(sub_p) >= 25 else ma20
-
-            diffs = np.abs(np.diff(sub_p[-20:, :], axis=0))
-            sum_diff = np.sum(diffs, axis=0)
-            er = np.clip(np.abs(p_cur - p_20_ago) / np.maximum(1e-8, sum_diff), 0.1, 0.95)
-            s_er = np.minimum(100.0, er * 1.6 * 100.0)
-
-            bias_20 = ((p_cur - ma20) / np.maximum(1e-8, ma20)) * 100.0
-            slope_20 = ((ma20 - ma20_prev) / np.maximum(1e-8, ma20_prev)) * 50.0 * 100.0
-
-            # 5日敏锐动量
-            ret_5d = ((p_cur - p_5_ago) / np.maximum(1e-8, p_5_ago)) * 100.0
-            s_mom5 = np.clip(50.0 + ret_5d * 6.0, 10.0, 95.0)
-
-            # 20日稳健动量
+            s_val = np.zeros(S_num, dtype=float)
+            s_mom5 = np.zeros(S_num, dtype=float)
             s_mom20 = np.zeros(S_num, dtype=float)
+            s_er = np.zeros(S_num, dtype=float)
+            s_crowd = np.zeros(S_num, dtype=float)
+            vol_ratio = np.ones(S_num, dtype=float)
+
             for s in range(S_num):
-                b = bias_20[s]
-                sl = slope_20[s]
-                if b > 6.0:
-                    s_mom20[s] = max(20.0, 75.0 - (b - 6.0) * 12.0)
-                elif b >= 0.0 and sl > 0.0:
-                    s_mom20[s] = 75.0 + 25.0 * min(1.0, sl / 20.0)
-                elif -8.0 <= b < 0.0 and sl > 0.0:
-                    s_mom20[s] = 70.0 + 15.0 * (1.0 - abs(b) / 8.0)
+                col_s = sub_p[:, s]
+                finite_mask = np.isfinite(col_s) & (col_s > 0.0)
+                # 成立前 / 当前无有效价格：特征分置 0.0（不参与截面 Top 3 打分排序，杜绝 nan->1.0 假收益）
+                if not finite_mask[-1]:
+                    continue
+                p_s = col_s[finite_mask]
+                p_cur = float(p_s[-1])
+                p_5_ago = float(p_s[-5]) if len(p_s) >= 5 else float(p_s[0])
+                p_20_ago = float(p_s[-20]) if len(p_s) >= 20 else float(p_s[0])
+                ma20 = float(np.mean(p_s[-20:])) if len(p_s) >= 20 else p_cur
+                ma20_prev = float(np.mean(p_s[-25:-5])) if len(p_s) >= 25 else ma20
+
+                if len(p_s) >= 2:
+                    diffs = np.abs(np.diff(p_s[-20:]))
+                    sum_diff = float(np.sum(diffs))
+                    er = float(np.clip(abs(p_cur - p_20_ago) / max(1e-8, sum_diff), 0.1, 0.95))
                 else:
-                    s_mom20[s] = max(20.0, 50.0 + sl)
+                    er = 0.5
+                s_er[s] = min(100.0, er * 1.6 * 100.0)
+
+                bias_20 = ((p_cur - ma20) / max(1e-8, ma20)) * 100.0
+                slope_20 = ((ma20 - ma20_prev) / max(1e-8, ma20_prev)) * 50.0 * 100.0
+
+                ret_5d = ((p_cur - p_5_ago) / max(1e-8, p_5_ago)) * 100.0
+                s_mom5[s] = float(np.clip(50.0 + ret_5d * 6.0, 10.0, 95.0))
+
+                if bias_20 > 6.0:
+                    s_mom20[s] = max(20.0, 75.0 - (bias_20 - 6.0) * 12.0)
+                elif bias_20 >= 0.0 and slope_20 > 0.0:
+                    s_mom20[s] = 75.0 + 25.0 * min(1.0, slope_20 / 20.0)
+                elif -8.0 <= bias_20 < 0.0 and slope_20 > 0.0:
+                    s_mom20[s] = 70.0 + 15.0 * (1.0 - abs(bias_20) / 8.0)
+                else:
+                    s_mom20[s] = max(20.0, 50.0 + slope_20)
+
+                # 纯因果滚动估值分位（100% 基于截至当期 k 的近 250 日价格中枢，严禁注入今日静态 val_cache）
+                if len(p_s) >= 20:
+                    win_len = min(len(p_s), 250)
+                    seg_v = p_s[-win_len:]
+                    ma_long = float(np.mean(seg_v))
+                    ratio = seg_v / max(1e-8, ma_long)
+                    dyn_pct = float(np.mean(ratio <= ratio[-1]) * 100.0)
+                    final_pct = float(np.clip(dyn_pct, 5.0, 95.0))
+                else:
+                    final_pct = float(np.clip(50.0 + 0.5 * bias_20, 5.0, 95.0))
+                s_val[s] = float(np.clip(100.0 - final_pct, 10.0, 95.0))
+
+                if len(p_s) >= 6:
+                    tail_v = p_s[-25:]
+                    d_rets = np.diff(tail_v) / np.maximum(1e-8, tail_v[:-1])
+                    vol_5 = float(np.std(d_rets[-5:])) if len(d_rets) >= 5 else 0.01
+                    vol_long = float(np.std(d_rets)) if len(d_rets) >= 15 else max(vol_5, 0.01)
+                    vol_ratio[s] = vol_5 / max(1e-6, vol_long)
+
+                s_crowd[s] = float(np.clip(
+                    91.0 - 2.2 * max(0.0, bias_20 - 1.5) - 6.0 * max(0.0, vol_ratio[s] - 1.1) + (1.0 - er) * 3.5,
+                    42.0, 96.0
+                ))
 
             extra_features["mom_5"][t, :] = s_mom5
             extra_features["mom_20"][t, :] = s_mom20
-
-            # 估值得分
-            s_val = np.zeros(S_num, dtype=float)
-            for s in range(S_num):
-                p_s = sub_p[:, s]
-                if len(p_s) >= 60:
-                    ma_long_len = min(len(p_s), 120)
-                    ma_long = np.mean(p_s[-ma_long_len:])
-                    ratio = p_s[-ma_long_len:] / np.maximum(1e-8, ma_long)
-                    dyn_pct = float(np.mean(ratio <= ratio[-1]) * 100.0)
-                    final_pct = 0.5 * base_val_pcts[s] + 0.5 * dyn_pct
-                else:
-                    p_bias = float((p_cur[s] - ma20[s]) / np.maximum(1e-8, ma20[s]) * 100.0)
-                    final_pct = float(np.clip(base_val_pcts[s] + 0.5 * p_bias, 5.0, 95.0))
-                s_val[s] = float(np.clip(100.0 - final_pct, 10.0, 95.0))
-
-            d_rets = np.diff(sub_p[-25:, :], axis=0) / np.maximum(1e-8, sub_p[-25:-1, :])
-            vol_5 = np.std(d_rets[-5:, :], axis=0) if len(d_rets) >= 5 else np.full(S_num, 0.01)
-            vol_long = np.std(d_rets, axis=0) if len(d_rets) >= 15 else np.full(S_num, 0.01)
-            vol_ratio = vol_5 / np.maximum(1e-6, vol_long)
             extra_features["vol_ratio"][t, :] = vol_ratio
-
-            s_crowd = np.clip(
-                91.0 - 2.2 * np.maximum(0.0, bias_20 - 1.5) - 6.0 * np.maximum(0.0, vol_ratio - 1.1) + (1.0 - er) * 3.5,
-                42.0, 96.0
-            )
 
             F[t, :, 0] = s_val
             F[t, :, 1] = s_mom20
@@ -726,12 +762,20 @@ class OnlineHeuristicFactorEvolver:
         return fitness, metrics
 
     def evolve_factor_weights(
-        self, force: bool = False, force_refresh: bool = False, realtime_quotes: Optional[Dict[str, Dict[str, Any]]] = None, **kwargs
+        self,
+        force: bool = False,
+        force_refresh: bool = False,
+        realtime_quotes: Optional[Dict[str, Dict[str, Any]]] = None,
+        price_matrix_override: Optional[np.ndarray] = None,
+        sector_ids_override: Optional[List[str]] = None,
+        write_cache: bool = True,
+        **kwargs,
     ) -> Dict[str, Any]:
-        """运行 7 维非线性 GP 规则树演化算法，支持 12 小时磁盘持久化缓存与突发事件感知"""
+        """运行 7 维非线性 GP 规则树演化算法（诊断研究模块，支持严格历史切点矩阵隔离，不覆盖生产先验）"""
         is_force = force or force_refresh or kwargs.get("force", False) or kwargs.get("force_refresh", False)
+        use_override = price_matrix_override is not None
 
-        if not is_force:
+        if not is_force and not use_override:
             if self._cached_evolution is not None:
                 return self._cached_evolution
             disk_cache = self._read_disk_cache(max_age_seconds=43200.0)
@@ -743,10 +787,14 @@ class OnlineHeuristicFactorEvolver:
         np.random.seed(self.random_seed)
 
         lookback_days = int(kwargs.get("lookback_days", 60))
-        price_matrix, sector_ids, dates = self._extract_sector_price_matrix(
-            window_days=max(140, lookback_days + 30), realtime_quotes=realtime_quotes
-        )
-        horizon = lookback_days + 1
+        if use_override:
+            price_matrix = np.asarray(price_matrix_override, dtype=float)
+            sector_ids = list(sector_ids_override) if sector_ids_override is not None else list(RADAR_SECTOR_CATALOG.keys())[: price_matrix.shape[1]]
+        else:
+            price_matrix, sector_ids, dates = self._extract_sector_price_matrix(
+                window_days=max(140, lookback_days + 30), realtime_quotes=realtime_quotes
+            )
+        horizon = min(max(2, lookback_days + 1), price_matrix.shape[0])
         F, R, extra_f = self._build_factor_tensor_and_returns(price_matrix, horizon=horizon, sector_ids=sector_ids)
 
         N = self.population_size
@@ -880,25 +928,35 @@ class OnlineHeuristicFactorEvolver:
             "generations": self.generations,
             "population_size": N,
         }
-        self._cached_evolution = result
-        self._write_disk_cache({
-            "timestamp": time.time(),
-            "weights": best_w_list,
-            "generation_scores": generation_scores,
-            "best_fitness": round(best_fit_val, 4),
-            "evolved_result": result,
-        })
+        if write_cache and not use_override:
+            self._cached_evolution = result
+            self._write_disk_cache({
+                "timestamp": time.time(),
+                "weights": best_w_list,
+                "generation_scores": generation_scores,
+                "best_fitness": round(best_fit_val, 4),
+                "evolved_result": result,
+            })
         return result
 
-    def get_60d_rolling_nav_and_trajectory(self, force: bool = False, force_refresh: bool = False, **kwargs) -> Dict[str, Any]:
+    def get_60d_rolling_nav_and_trajectory(
+        self,
+        force: bool = False,
+        force_refresh: bool = False,
+        price_matrix_override: Optional[np.ndarray] = None,
+        sector_ids_override: Optional[List[str]] = None,
+        dates_override: Optional[List[str]] = None,
+        write_cache: bool = False,
+        **kwargs,
+    ) -> Dict[str, Any]:
         """
         获取近 60 个交易日真实的推进式样本外演化轨迹 (Walk-Forward Rolling Trajectory)
-        废除 lam = (t + 1) / 60.0 线性插值，按每 5 个交易日滚动推进演化，
-        支持 data/cache/factor_evolution_cache.json 磁盘缓存（<5ms 返回）。
+        严格按每 5 个交易日历史切点 [:train_end] 隔离演化（零未来数据泄露，且绝不覆盖生产缓存）。
         """
         is_force = force or force_refresh or kwargs.get("force", False) or kwargs.get("force_refresh", False)
+        use_override = price_matrix_override is not None
 
-        if not is_force:
+        if not is_force and not use_override:
             if self._cached_60d_data is not None:
                 return self._cached_60d_data
             disk_cache = self._read_disk_cache(max_age_seconds=43200.0)
@@ -906,9 +964,14 @@ class OnlineHeuristicFactorEvolver:
                 self._cached_60d_data = disk_cache["nav_trajectory"]
                 return disk_cache["nav_trajectory"]
 
-        price_matrix, sector_ids, dates = self._extract_sector_price_matrix(window_days=140)
+        if use_override:
+            price_matrix = np.asarray(price_matrix_override, dtype=float)
+            sector_ids = list(sector_ids_override) if sector_ids_override is not None else list(RADAR_SECTOR_CATALOG.keys())[: price_matrix.shape[1]]
+            dates = list(dates_override) if dates_override is not None else [f"D{i:04d}" for i in range(price_matrix.shape[0])]
+        else:
+            price_matrix, sector_ids, dates = self._extract_sector_price_matrix(window_days=140)
         chart_dates = dates[-60:]
-        T_oos = 60
+        T_oos = min(60, max(5, len(dates) - 30))
         step = 5
         num_slices = T_oos // step  # 12 个走步切片
 
@@ -920,9 +983,15 @@ class OnlineHeuristicFactorEvolver:
 
         for s in range(num_slices):
             train_end = len(dates) - T_oos + s * step
-            # 在训练集求解最优基因
+            # 严格仅使用 <= train_end - 1 历史切片训练，严禁读取未来行情或覆盖生产磁盘缓存！
             sub_evolver = OnlineHeuristicFactorEvolver(population_size=16, generations=5, random_seed=self.random_seed + s)
-            sub_res = sub_evolver.evolve_factor_weights(lookback_days=min(60, train_end - 25), force_refresh=True)
+            sub_res = sub_evolver.evolve_factor_weights(
+                lookback_days=max(20, min(60, train_end - 25)),
+                force_refresh=True,
+                price_matrix_override=price_matrix[:train_end, :],
+                sector_ids_override=sector_ids,
+                write_cache=False,
+            )
             w_opt = sub_res["weights"]
 
             # 动态策略 (Top 3 演化权重选股) 与静态策略 (静态四维权重选股)
@@ -950,7 +1019,10 @@ class OnlineHeuristicFactorEvolver:
 
                 p_prev = price_matrix[day_idx - 1, :]
                 p_curr = price_matrix[day_idx, :]
-                r_day = (p_curr - p_prev) / np.maximum(1e-8, p_prev)
+                valid_r = np.isfinite(p_curr) & np.isfinite(p_prev) & (p_curr > 0.0) & (p_prev > 0.0)
+                r_day = np.zeros(price_matrix.shape[1], dtype=float)
+                if np.any(valid_r):
+                    r_day[valid_r] = (p_curr[valid_r] - p_prev[valid_r]) / p_prev[valid_r]
 
                 # 严格扣减双边 20 bps 换手摩擦成本 (0.0020 * turnover)
                 to_dyn = 0.5 * np.sum(np.abs(p_dyn - last_p_dyn)) if (s > 0 or d > 0) else 0.0
@@ -1005,15 +1077,17 @@ class OnlineHeuristicFactorEvolver:
             "mdd_static_pct": round(mdd_stat, 2),
             "trajectory": trajectory,
         }
-        self._cached_60d_data = res
-        self._write_disk_cache({
-            "nav_trajectory": res,
-        })
+        if not use_override:
+            self._cached_60d_data = res
+            if write_cache:
+                self._write_disk_cache({
+                    "nav_trajectory": res,
+                })
         return res
 
 
 class OpportunityRadarEngine:
-    """全市场机会雷达引擎：四维量化精算 + 赛道甄选与公募基金匹配"""
+    """全市场机会雷达引擎：四维量化精算 + 赛道甄选与公募基金匹配（默认 0 参数静态 4D 先验，退役短窗 60d GP 生产覆盖）"""
 
     def __init__(self, cache_dir: Optional[str] = None):
         self.cache_dir = cache_dir or self._resolve_cache_dir()
@@ -1021,48 +1095,43 @@ class OpportunityRadarEngine:
         self.realtime_quotes = self._load_realtime_quotes()
         self.dynamic_metrics = self._calc_dynamic_sector_metrics()
         self.evolver = OnlineHeuristicFactorEvolver()
-        cached_disk = self.evolver._read_disk_cache(max_age_seconds=43200.0)
-        if cached_disk and "evolved_result" in cached_disk:
-            self.evolved_result = cached_disk["evolved_result"]
-            self.factor_weights = self.evolved_result.get("weights", [0.30, 0.30, 0.25, 0.15])
-        elif cached_disk and "weights" in cached_disk:
-            self.factor_weights = cached_disk["weights"]
-            self.evolved_result = cached_disk.get("evolved_result") or self.evolver.evolve_factor_weights()
-        else:
-            self.factor_weights = [0.30, 0.30, 0.25, 0.15]
-            self.evolved_result = {
-                "status": "cached_default",
-                "weights": [0.30, 0.30, 0.25, 0.15],
-                "optimal_weights": [0.30, 0.30, 0.25, 0.15],
-                "gp_7d_vector": [0.30, 0.30, 0.25, 0.15, 0.30, 1.20, 0.50],
-                "regime_mode": "平稳蓄势态 (STABLE_CONSOLIDATION)",
-                "regime_badge": "🟢 平稳蓄势",
-                "operator_rule_expression": "RuleTree: Mom_Win = 0.30*5d + 0.70*20d | Vol_Pulse_Penalty = exp(-1.20*max(0, vol5/vol60 - 1.2)) | Panic_Safe_Shift = 1.0 + 0.50*|PanicReturn|",
-                "adaptive_momentum_window": 0.30,
-                "vol_pulse_penalty_coef": 1.20,
-                "panic_safe_haven_shift": 0.50,
-                "fitness": 1.85,
-                "weights_dict": {
-                    "valuation": 0.30,
-                    "momentum": 0.30,
-                    "snr": 0.25,
-                    "anti_crowding": 0.15,
-                },
-                "static_weights": [0.30, 0.30, 0.25, 0.15],
-                "best_fitness": 1.85,
-                "generation_scores": [1.5, 1.6, 1.7, 1.85],
-                "static_fitness": 1.85,
-                "excess_fitness": 0.0,
-                "excess_fitness_pct": 0.0,
-                "sharpe": 1.85,
-                "win_rate": 62.5,
-                "mdd": 4.5,
-                "tail_mdd": 2.1,
-                "turnover": 15.0,
-                "elapsed_ms": 0.5,
-                "generations": 15,
-                "population_size": 32,
-            }
+        # v2.9.0 退役 60d 7D GP 生产权重覆盖：经 2020-2026 样本外消融实证 60d GP 过拟合退化，生产默认锁定 0 参数极简 4 维静态先验
+        self.factor_weights = [0.30, 0.30, 0.25, 0.15]
+        self.evolved_result = {
+            "status": "cached_default",
+            "mode": "static_4d_prior",
+            "is_fallback": False,
+            "weights": [0.30, 0.30, 0.25, 0.15],
+            "optimal_weights": [0.30, 0.30, 0.25, 0.15],
+            "gp_7d_vector": [0.30, 0.30, 0.25, 0.15, 0.30, 1.20, 0.50],
+            "regime_mode": "零参数四维静态先验 (STATIC_4D_PRIOR)",
+            "regime_badge": "🛡️ 四维稳健先验",
+            "operator_rule_expression": "Static4DPrior: 0.30*Val + 0.30*Mom20 + 0.25*SNR + 0.15*AntiCrowd (60d GP retired)",
+            "adaptive_momentum_window": 0.30,
+            "vol_pulse_penalty_coef": 1.20,
+            "panic_safe_haven_shift": 0.50,
+            "fitness": None,
+            "weights_dict": {
+                "valuation": 0.30,
+                "momentum": 0.30,
+                "snr": 0.25,
+                "anti_crowding": 0.15,
+            },
+            "static_weights": [0.30, 0.30, 0.25, 0.15],
+            "best_fitness": None,
+            "generation_scores": [],
+            "static_fitness": None,
+            "excess_fitness": None,
+            "excess_fitness_pct": None,
+            "sharpe": None,
+            "win_rate": None,
+            "mdd": None,
+            "tail_mdd": None,
+            "turnover": None,
+            "elapsed_ms": 0.0,
+            "generations": 0,
+            "population_size": 0,
+        }
 
     @staticmethod
     def _resolve_cache_dir() -> str:
@@ -1118,30 +1187,20 @@ class OpportunityRadarEngine:
             df_mat = pd.read_parquet(mat_path) if mat_path else None
             cols = df_mat.columns.tolist() if df_mat is not None else []
 
-            global_df = None
             global_path = runtime_paths.resolve_data_file("global/global_indices.parquet")
-            if global_path.exists():
-                try:
-                    global_df = pd.read_parquet(global_path)
-                except Exception:
-                    global_df = None
+            has_global_table = global_path.exists()
 
             self.sector_price_series: Dict[str, np.ndarray] = {}
             for sec_id, meta in RADAR_SECTOR_CATALOG.items():
                 s = None
-                # 1. 优先读取细分行业/赛道独立日线 parquet (如 000685 半导体、000933 医药、000932 白酒、399986 银行)
+                # 1. 优先读取细分行业/赛道独立日线 parquet（经由 data_hygiene_gate 强制主键隔离，杜绝 TWII 冒充 HSTECH）
                 fb = meta.get("fallback_parquet")
                 if fb:
                     fb_p = runtime_paths.resolve_data_file(fb) if not os.path.isabs(fb) else Path(fb)
                     if fb_p.exists():
-                        try:
-                            fdf = pd.read_parquet(fb_p)
-                            if "close" in fdf.columns:
-                                s = fdf["close"].dropna().values.astype(float)
-                            elif "收盘" in fdf.columns:
-                                s = fdf["收盘"].dropna().values.astype(float)
-                        except Exception:
-                            s = None
+                        ser_fb = _read_sector_parquet_series(fb_p, meta)
+                        if ser_fb is not None and not ser_fb.empty:
+                            s = ser_fb.to_numpy(dtype=float)
 
                 # 2. 二级真数据回退：若独立日线缺失，从赛道标杆/优选基金日线缓存提取真实净值序列
                 if s is None or len(s) < 25:
@@ -1155,16 +1214,16 @@ class OpportunityRadarEngine:
                             if nc_p.exists():
                                 try:
                                     ncdf = pd.read_parquet(nc_p)
-                                    if "nav" in ncdf.columns:
-                                        s = ncdf["nav"].dropna().values.astype(float)
-                                        break
-                                    elif "close" in ncdf.columns:
-                                        s = ncdf["close"].dropna().values.astype(float)
+                                    for p_col in ("adj_nav", "ac_nav", "cum_nav", "nav", "close"):
+                                        if p_col in ncdf.columns:
+                                            s = ncdf[p_col].dropna().values.astype(float)
+                                            break
+                                    if s is not None and len(s) >= 25:
                                         break
                                 except Exception:
                                     pass
 
-                # 3. 三级真数据回退：若仍不足，从 DuckDB 查询历史真实净值日度序列
+                # 3. 三级真数据回退：若仍不足，从 DuckDB v_funds 查询历史真实净值日度序列
                 if (s is None or len(s) < 25):
                     try:
                         import duckdb
@@ -1174,11 +1233,11 @@ class OpportunityRadarEngine:
                             if top_code:
                                 conn = duckdb.connect(str(db_path), read_only=True)
                                 q_res = conn.execute(
-                                    "SELECT nav FROM v_fund_nav_history WHERE symbol = ? OR symbol = ? ORDER BY trade_date ASC",
+                                    "SELECT unit_nav FROM v_funds WHERE symbol = ? OR symbol = ? ORDER BY date ASC",
                                     (top_code, f"{top_code}.OF")
                                 ).df()
-                                if not q_res.empty and "nav" in q_res.columns:
-                                    s = q_res["nav"].dropna().values.astype(float)
+                                if not q_res.empty and "unit_nav" in q_res.columns:
+                                    s = q_res["unit_nav"].dropna().values.astype(float)
                                 conn.close()
                     except Exception:
                         pass
@@ -1196,13 +1255,18 @@ class OpportunityRadarEngine:
                                 s = df_mat[c].dropna().values.astype(float)
                                 break
 
-                # 5. 五级真数据回退：从全球指数表提取
-                if (s is None or len(s) < 25) and global_df is not None:
+                # 5. 五级真数据回退：从全球指数表提取（强制主键 id_col="index_code" 过滤）
+                if (s is None or len(s) < 25) and has_global_table:
                     idx_c = meta.get("benchmark_index") or meta.get("index_code")
-                    if idx_c and "index_code" in global_df.columns:
-                        sub = global_df[global_df["index_code"] == idx_c]
-                        if not sub.empty and "close" in sub.columns:
-                            s = sub["close"].dropna().values.astype(float)
+                    if idx_c:
+                        try:
+                            ser_g = data_hygiene_gate.read_single_series_parquet(
+                                global_path, id_col="index_code", id_val=str(idx_c), date_col="date", value_col="close"
+                            )
+                            if not ser_g.empty:
+                                s = ser_g.to_numpy(dtype=float)
+                        except Exception:
+                            pass
 
                 if s is not None and len(s) >= 25:
                     self.sector_price_series[sec_id] = s.copy()
@@ -1365,20 +1429,14 @@ class OpportunityRadarEngine:
             else:
                 return pct_res
 
-        # 本地行情日线动态精算分位数 (历史3年滚动分位数 / 去趋势年线中枢)
+        # 本地行情日线动态精算分位数 (经由 data_hygiene_gate 强制主键隔离，彻底根治 TWII 冒充 HSTECH)
         fb = meta.get("fallback_parquet")
         if fb:
             fb_p = runtime_paths.resolve_data_file(fb) if not os.path.isabs(fb) else Path(fb)
             if fb_p.exists():
-                try:
-                    fdf = pd.read_parquet(fb_p)
-                    c_col = "close" if "close" in fdf.columns else ("收盘" if "收盘" in fdf.columns else None)
-                    if c_col:
-                        s = fdf[c_col].dropna().values.astype(float)
-                        if len(s) >= 20:
-                            return self._calc_valuation_from_price_series(sec_id, s)
-                except Exception:
-                    pass
+                ser_fb = _read_sector_parquet_series(fb_p, meta)
+                if ser_fb is not None and len(ser_fb) >= 20:
+                    return self._calc_valuation_from_price_series(sec_id, ser_fb.to_numpy(dtype=float))
 
         # 尝试从大盘对齐矩阵动态精算
         m_col = meta.get("matrix_col")
@@ -3351,7 +3409,7 @@ class SmartExecutionDCAEngine:
         if f_p.exists():
             try:
                 df_f = pd.read_parquet(f_p)
-                for c in ["unit_nav", "cum_nav", "nav", "close", "收盘"]:
+                for c in ["adj_nav", "ac_nav", "cum_nav", "unit_nav", "nav", "close", "收盘"]:
                     if c in df_f.columns:
                         s = df_f[c].dropna().values.astype(float)
                         if len(s) >= 21:
@@ -4227,7 +4285,8 @@ def compute_ten_dimension_votes(
                     except ImportError:
                         from AGY2_FundAdvisory.trading_calendar import CalendarParser as _CalParser
                     _cal = _CalParser()
-                    if _cal.total_count() > 0:
+                    _tc = _cal.total_count() if callable(getattr(_cal, "total_count", None)) else int(getattr(_cal, "total_count", 0) or 0)
+                    if _tc > 0:
                         _td_cnt = _cal.count_trade_days(_snap_date, _today_date)
                         _trade_lag = max(0, int(_td_cnt) - 1)
                 except Exception:

@@ -1,0 +1,123 @@
+{
+  "schema_version": "1.0",
+  "description": "Single source of truth for AGY2 13 canonical bucket_10 classifications shared by Python (market_lakehouse.py) and Rust (mobile/agy2-core).",
+  "buckets": [
+    {
+      "bucket_id": "short_bond",
+      "asset_class": "bond",
+      "style_cluster": "rates_bond",
+      "label_cn": "中短债现金垫",
+      "is_index_eligible": true,
+      "is_active": false,
+      "legacy_aliases": []
+    },
+    {
+      "bucket_id": "pure_bond",
+      "asset_class": "bond",
+      "style_cluster": "rates_bond",
+      "label_cn": "纯债固收",
+      "is_index_eligible": true,
+      "is_active": false,
+      "legacy_aliases": ["bond"]
+    },
+    {
+      "bucket_id": "fixed_income_plus",
+      "asset_class": "bond",
+      "style_cluster": "rates_bond",
+      "label_cn": "固收+二级债",
+      "is_index_eligible": false,
+      "is_active": true,
+      "legacy_aliases": ["bond_plus", "balanced_debt"]
+    },
+    {
+      "bucket_id": "dividend_value",
+      "asset_class": "equity",
+      "style_cluster": "dividend_bank",
+      "label_cn": "红利低波价值",
+      "is_index_eligible": true,
+      "is_active": false,
+      "legacy_aliases": ["dividend_low_vol"]
+    },
+    {
+      "bucket_id": "broad_index",
+      "asset_class": "equity",
+      "style_cluster": "broad_index",
+      "label_cn": "A股核心宽基",
+      "is_index_eligible": true,
+      "is_active": false,
+      "legacy_aliases": []
+    },
+    {
+      "bucket_id": "quant_mid_small",
+      "asset_class": "equity",
+      "style_cluster": "growth_sector",
+      "label_cn": "量化与中小盘指增",
+      "is_index_eligible": true,
+      "is_active": false,
+      "legacy_aliases": []
+    },
+    {
+      "bucket_id": "sector_theme_index",
+      "asset_class": "equity",
+      "style_cluster": "growth_sector",
+      "label_cn": "行业主题指数",
+      "is_index_eligible": true,
+      "is_active": false,
+      "legacy_aliases": ["sector_tech", "tech_growth", "sector_consumer", "sector_pharma"]
+    },
+    {
+      "bucket_id": "hk_offshore",
+      "asset_class": "hk_equity",
+      "style_cluster": "hk_offshore",
+      "label_cn": "港股与沪港深",
+      "is_index_eligible": true,
+      "is_active": false,
+      "legacy_aliases": []
+    },
+    {
+      "bucket_id": "active_balanced_equity",
+      "asset_class": "equity",
+      "style_cluster": "active_quant",
+      "label_cn": "主动绩优均衡",
+      "is_index_eligible": false,
+      "is_active": true,
+      "legacy_aliases": ["active_balanced"]
+    },
+    {
+      "bucket_id": "active_sector_growth",
+      "asset_class": "equity",
+      "style_cluster": "growth_sector",
+      "label_cn": "主动科技与行业成长",
+      "is_index_eligible": false,
+      "is_active": true,
+      "legacy_aliases": []
+    },
+    {
+      "bucket_id": "overseas_qdii",
+      "asset_class": "qdii",
+      "style_cluster": "us_global",
+      "label_cn": "海外QDII跨市场",
+      "is_index_eligible": true,
+      "is_active": false,
+      "legacy_aliases": ["us_global"]
+    },
+    {
+      "bucket_id": "commodity_gold",
+      "asset_class": "gold",
+      "style_cluster": "gold_commodity",
+      "label_cn": "纯黄金避险",
+      "is_index_eligible": true,
+      "is_active": false,
+      "legacy_aliases": ["gold_commodity"]
+    },
+    {
+      "bucket_id": "other_commodity",
+      "asset_class": "commodity",
+      "style_cluster": "other_commodity",
+      "label_cn": "能源与综合商品",
+      "is_index_eligible": false,
+      "is_active": true,
+      "legacy_aliases": []
+    }
+  ]
+}

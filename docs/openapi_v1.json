@@ -500,7 +500,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "default": "full_market",
+              "default": "index_only",
               "title": "Universe Mode"
             }
           },
@@ -2092,7 +2092,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "default": "full_market",
+              "default": "index_only",
               "title": "Universe Mode"
             }
           },
@@ -2246,7 +2246,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "default": "full_market",
+              "default": "index_only",
               "title": "Universe Mode"
             }
           },
@@ -2498,7 +2498,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "default": "full_market",
+              "default": "index_only",
               "title": "Universe Mode"
             }
           },
@@ -2958,7 +2958,7 @@
           "universe_mode": {
             "type": "string",
             "title": "Universe Mode",
-            "default": "full_market"
+            "default": "index_only"
           },
           "period": {
             "type": "string",

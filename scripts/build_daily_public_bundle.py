@@ -4,12 +4,14 @@ AGY2 每日公共市场数据包构建器 (scripts/build_daily_public_bundle.py)
 ==================================================================
 供 GitHub Actions (`daily-market-data.yml`) 与本地一键演练使用：
   1. （非 --skip-network 模式）刷新全市场场外申购/限购规则表（保留原费率与基金类型列），
+     刷新宏观与估值副表（bond_zh_us_rate / index_valuations / interbank_rates），
      执行湖仓原位清洗（清零锁定期/场内基/假海外）与东财批量增量日更；
-  2. 严格按 PUBLIC_BUNDLE_WHITELIST（6 个 100% 纯公开市场文件，零用户隐私）打包：
+  2. 打包前强制执行双矩阵日期一致性与数据洁净自检（主步骤失败立即返回非 0 退出码）；
+  3. 严格按 PUBLIC_BUNDLE_WHITELIST（13 个 100% 纯公开市场与宏观/估值副表文件，零用户隐私）打包：
      - `agy2-market-bundle-latest.tar.gz`（桌面/Python 端）
-  3. 同步产出 Phase 4 纯本地轻内核二进制契约包：
+  4. 同步产出 Phase 4 纯本地轻内核二进制契约包：
      - `agy2-mobile-compact-v1.tar.gz`（`nav_f32.bin` little-endian float32 + `bundle_meta.json`）
-  4. 生成含 SHA256 校验码与最新交易日的 `manifest.json`。
+  5. 生成含 SHA256 校验码、副表新鲜度报告与最新交易日的 `manifest.json`。
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ for p in (str(AGY2_DIR), str(ROOT_DIR)):
         sys.path.insert(0, p)
 
 import runtime_paths
+from data_hygiene_gate import atomic_write_parquet, check_table_freshness, validate_price_series
 from remote_bundle_sync import (
     DEFAULT_BUNDLE_FILENAME,
     DEFAULT_MANIFEST_FILENAME,
@@ -140,13 +143,191 @@ def _refresh_trading_rules_preserving_fees(data_dir: Path) -> Dict[str, Any]:
                 merged[fee_c] = pd.to_numeric(merged[fee_c], errors="coerce").fillna(def_v)
         merged["updated_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-        tmp_path = rules_path.with_suffix(".parquet.tmp")
-        merged.to_parquet(tmp_path, index=False)
-        os.replace(tmp_path, rules_path)
+        atomic_write_parquet(merged, rules_path, index=False)
         return {"status": "refreshed", "rows": int(len(merged))}
     except Exception as exc:
         print(f"[WARN] Trading rules refresh skipped (kept existing): {exc}", file=sys.stderr)
         return {"status": "error_kept_existing", "error": str(exc)}
+
+
+def _refresh_macro_and_valuation_subtables(data_dir: Path, skip_network: bool = False) -> Dict[str, Any]:
+    """
+    每日同步并核验 3 张核心宏观与估值副表的新鲜度（彻底消灭 Android 紧凑包长期发 18~50 天旧宏观的断更漏洞）：
+      - data/macro/bond_zh_us_rate.parquet
+      - data/mart/index_valuations.parquet
+      - data/macro/interbank_rates.parquet
+    """
+    report: Dict[str, Any] = {}
+    bond_p = data_dir / "macro" / "bond_zh_us_rate.parquet"
+    val_p = data_dir / "mart" / "index_valuations.parquet"
+    ib_p = data_dir / "macro" / "interbank_rates.parquet"
+
+    if not skip_network:
+        # 1. 中美 10Y 国债收益率（复用 data_loader 既有中债/美债同步器）
+        try:
+            import data_loader as _dl
+            if hasattr(_dl, "sync_macro_and_fx_parquet_if_stale"):
+                res_bf = _dl.sync_macro_and_fx_parquet_if_stale(force=True, timeout=10.0)
+                det = res_bf.get("details") if isinstance(res_bf, dict) else {}
+                report["bond_sync"] = {
+                    "status": "ok" if (res_bf or {}).get("bond_synced") else "checked",
+                    "treasury_date": str((res_bf or {}).get("treasury_date") or ""),
+                    "detail": str((det or {}).get("bond", "synced")),
+                }
+            else:
+                report["bond_sync"] = {"status": "skipped_no_helper"}
+        except Exception as exc:
+            report["bond_sync"] = {"status": "degraded_kept_existing", "error": str(exc)}
+
+        # 2. 沪深300 估值 PE/PB 副表（index_valuations.parquet）
+        try:
+            import akshare as _ak
+            df_pe = _ak.stock_index_pe_lg(symbol="沪深300")
+            if df_pe is not None and not df_pe.empty:
+                d_col = next((c for c in df_pe.columns if "日期" in str(c) or "date" in str(c).lower()), None)
+                c_col = next((c for c in df_pe.columns if "指数" in str(c) or "close" in str(c).lower()), None)
+                pe_col = next((c for c in df_pe.columns if "滚动市盈率" in str(c) or "pe_ttm" in str(c).lower() or "市盈率" in str(c)), None)
+                if d_col and pe_col:
+                    new_iv = pd.DataFrame({
+                        "date": pd.to_datetime(df_pe[d_col], errors="coerce").dt.strftime("%Y-%m-%d"),
+                        "close": pd.to_numeric(df_pe[c_col], errors="coerce") if c_col else np.nan,
+                        "pe_ttm": pd.to_numeric(df_pe[pe_col], errors="coerce"),
+                        "index_code": "000300.SH",
+                        "index_name": "沪深300",
+                    }).dropna(subset=["date", "pe_ttm"])
+                    if not new_iv.empty:
+                        if val_p.exists():
+                            old_iv = pd.read_parquet(val_p)
+                            if "date" in old_iv.columns:
+                                old_iv["date"] = pd.to_datetime(old_iv["date"], errors="coerce").dt.strftime("%Y-%m-%d")
+                            merged_iv = pd.concat([old_iv, new_iv], ignore_index=True)
+                            dedup_cols = [c for c in ("date", "index_code") if c in merged_iv.columns]
+                            merged_iv = merged_iv.dropna(subset=["date"]).drop_duplicates(subset=dedup_cols, keep="last").sort_values("date").reset_index(drop=True)
+                        else:
+                            merged_iv = new_iv.sort_values("date").reset_index(drop=True)
+                        atomic_write_parquet(merged_iv, val_p, index=False)
+                        report["index_valuations_sync"] = {"status": "ok", "latest_date": str(merged_iv["date"].iloc[-1])[:10]}
+                    else:
+                        report["index_valuations_sync"] = {"status": "empty_kept_existing"}
+                else:
+                    report["index_valuations_sync"] = {"status": "schema_mismatch_kept_existing"}
+            else:
+                report["index_valuations_sync"] = {"status": "empty_kept_existing"}
+        except Exception as exc:
+            report["index_valuations_sync"] = {"status": "degraded_kept_existing", "error": str(exc)}
+
+        # 3. 银行间回购利率 DR007 / SHIBOR（interbank_rates.parquet）
+        try:
+            import akshare as _ak
+            df_repo = _ak.repo_rate_hist(
+                start_date=(datetime.date.today() - datetime.timedelta(days=30)).strftime("%Y%m%d"),
+                end_date=datetime.date.today().strftime("%Y%m%d"),
+            )
+            if df_repo is not None and not df_repo.empty:
+                d_col = next((c for c in df_repo.columns if "date" in str(c).lower() or "日期" in str(c)), df_repo.columns[0])
+                r7_col = next((c for c in df_repo.columns if "fr007" in str(c).lower() or "dr007" in str(c).lower() or "7" in str(c)), None)
+                r1_col = next((c for c in df_repo.columns if "fr001" in str(c).lower() or "dr001" in str(c).lower() or "1" in str(c)), None)
+                if r7_col:
+                    dr7 = pd.to_numeric(df_repo[r7_col], errors="coerce")
+                    new_ib = pd.DataFrame({
+                        "date": pd.to_datetime(df_repo[d_col], errors="coerce").dt.strftime("%Y-%m-%d"),
+                        "dr007": dr7,
+                        "dr001": pd.to_numeric(df_repo[r1_col], errors="coerce") if r1_col else np.nan,
+                        "policy_rate_7d": 1.50,
+                        "dr007_spread_bp": ((dr7 - 1.50) * 100.0).round(1),
+                        "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    }).dropna(subset=["date", "dr007"])
+                    if not new_ib.empty:
+                        if ib_p.exists():
+                            old_ib = pd.read_parquet(ib_p)
+                            if "date" in old_ib.columns:
+                                old_ib["date"] = pd.to_datetime(old_ib["date"], errors="coerce").dt.strftime("%Y-%m-%d")
+                            merged_ib = pd.concat([old_ib, new_ib], ignore_index=True)
+                            merged_ib = merged_ib.dropna(subset=["date"]).drop_duplicates(subset=["date"], keep="last").sort_values("date").reset_index(drop=True)
+                        else:
+                            merged_ib = new_ib.sort_values("date").reset_index(drop=True)
+                        atomic_write_parquet(merged_ib, ib_p, index=False)
+                        report["interbank_rates_sync"] = {"status": "ok", "latest_date": str(merged_ib["date"].iloc[-1])[:10]}
+                    else:
+                        report["interbank_rates_sync"] = {"status": "empty_kept_existing"}
+                else:
+                    report["interbank_rates_sync"] = {"status": "schema_mismatch_kept_existing"}
+            else:
+                report["interbank_rates_sync"] = {"status": "empty_kept_existing"}
+        except Exception as exc:
+            report["interbank_rates_sync"] = {"status": "degraded_kept_existing", "error": str(exc)}
+
+    # 统一新鲜度裁决（不论是否 skip_network 均纳入报告）
+    nav_p = data_dir / "processed" / "market_elite_nav_matrix.parquet"
+    ref_trade_date = ""
+    if nav_p.exists():
+        try:
+            ref_trade_date = str(pd.to_datetime(pd.read_parquet(nav_p).index).max())[:10]
+        except Exception:
+            ref_trade_date = ""
+
+    freshness: Dict[str, Any] = {}
+    for key, path_obj in (
+        ("bond_zh_us_rate", bond_p),
+        ("index_valuations", val_p),
+        ("interbank_rates", ib_p),
+    ):
+        latest_s = ""
+        if path_obj.exists():
+            try:
+                tmp_df = pd.read_parquet(path_obj)
+                if "date" in tmp_df.columns and not tmp_df.empty:
+                    latest_s = str(pd.to_datetime(tmp_df["date"], errors="coerce").max())[:10]
+            except Exception:
+                latest_s = ""
+        freshness[key] = check_table_freshness(latest_s, ref_trade_date, max_lag_trade_days=5)
+    report["freshness"] = freshness
+    return report
+
+
+def _verify_bundle_hygiene_before_packaging(data_dir: Path, network_report: Dict[str, Any], skip_network: bool) -> Dict[str, Any]:
+    """
+    打包前强制洁净与双矩阵日期一致性门禁：
+    若主步骤失败或核心净值矩阵含非正值/异常大跳变，立即抛错返回非 0 退出码，严禁静默发布损坏数据包！
+    """
+    if not skip_network:
+        lk_sync = network_report.get("lakehouse_sync") or {}
+        if lk_sync.get("status") == "error":
+            raise RuntimeError(f"Primary lakehouse daily sync failed: {lk_sync}")
+
+    nav_p = data_dir / "processed" / "market_elite_nav_matrix.parquet"
+    am_p = data_dir / "processed" / "aligned_matrix_total_return.parquet"
+    if not nav_p.exists() or not am_p.exists():
+        raise FileNotFoundError("Core matrices missing before bundle packaging")
+
+    nav_df = pd.read_parquet(nav_p).sort_index()
+    am_df = pd.read_parquet(am_p)
+    if nav_df.empty or am_df.empty:
+        raise ValueError("Core matrices are empty before bundle packaging")
+
+    for col in nav_df.columns:
+        s = nav_df[col].dropna()
+        if not s.empty:
+            validate_price_series(s, asset_kind="fund", symbol=str(col))
+
+    am_idx = pd.to_datetime(am_df["date"], errors="coerce").dt.strftime("%Y-%m-%d") if "date" in am_df.columns else am_df.index
+    for col in am_df.columns:
+        if col == "date" or not pd.api.types.is_numeric_dtype(am_df[col]):
+            continue
+        kind = "bond" if col in ("930609", "H11009") else ("gold" if col == "AU9999" else "equity")
+        validate_price_series(pd.Series(am_df[col].to_numpy(), index=am_idx), asset_kind=kind, symbol=str(col))
+
+    nav_latest = str(pd.to_datetime(nav_df.index).max())[:10]
+    am_latest = str(pd.to_datetime(am_df["date"]).max())[:10] if "date" in am_df.columns else ""
+    date_gap = check_table_freshness(min(nav_latest, am_latest), max(nav_latest, am_latest), max_lag_trade_days=5)
+
+    return {
+        "status": "passed",
+        "nav_latest_date": nav_latest,
+        "aligned_latest_date": am_latest,
+        "dual_matrix_gap_trade_days": date_gap.get("lag_trade_days"),
+        "dual_matrix_aligned": bool(date_gap.get("is_fresh")),
+    }
 
 
 def _build_mobile_compact_archive(data_dir: Path, out_tar: Path) -> Dict[str, Any]:
@@ -299,6 +480,15 @@ def _build_mobile_compact_archive(data_dir: Path, out_tar: Path) -> Dict[str, An
     except Exception:
         trade_calendar_iso = []
 
+    # Embed optional forward OOS scorecard summary if generated
+    forward_scorecard_compact: Dict[str, Any] = {}
+    sc_path = data_dir / "processed" / "forward_scorecard.json"
+    if sc_path.exists():
+        try:
+            forward_scorecard_compact = json.loads(sc_path.read_text(encoding="utf-8"))
+        except Exception:
+            forward_scorecard_compact = {}
+
     meta_payload = {
         "schema_version": "1.3",
         "dtype": "float32_le",
@@ -313,6 +503,7 @@ def _build_mobile_compact_archive(data_dir: Path, out_tar: Path) -> Dict[str, An
         "macro_snapshot": macro_snapshot,
         "macro_credit": macro_credit_compact,
         "paper_trading": paper_trading_compact,
+        "forward_scorecard": forward_scorecard_compact,
         "trade_calendar": trade_calendar_iso,
     }
 
@@ -364,11 +555,22 @@ def build_daily_public_bundle(output_dir: Path, skip_network: bool = False) -> D
             print(f"[WARN] Aligned total-return matrix refresh skipped (kept existing): {exc}", file=sys.stderr)
             network_report["aligned_matrix"] = {"status": "error_kept_existing", "error": str(exc)}
 
+    network_report["macro_subtables"] = _refresh_macro_and_valuation_subtables(data_dir, skip_network=bool(skip_network))
+
     # 生成/推进 Direction 2 (宏观信用外储 + 基金基本面快照) & Direction 3 (公开纸面实盘 C1~C5 账本)
+    # 离线 --skip-network 模式下若快照文件已就绪则保持原样，避免无意义覆写 tracked 种子文件的时间戳
     try:
         import structured_macro_fundamental as _smf
-        mc_snap = _smf.fetch_and_cache_macro_credit_fx_snapshot(data_dir=data_dir, allow_network=not skip_network)
-        ff_snap = _smf.build_fund_fundamental_snapshot(data_dir=data_dir)
+        mc_p = data_dir / "macro" / "macro_credit_fx_snapshot.json"
+        ff_p = data_dir / "processed" / "fund_fundamental_snapshot.json"
+        if (not skip_network) or (not mc_p.exists()):
+            mc_snap = _smf.fetch_and_cache_macro_credit_fx_snapshot(data_dir=data_dir, allow_network=not skip_network)
+        else:
+            mc_snap = _smf.load_macro_credit_fx_snapshot(data_dir=data_dir, allow_network=False)
+        if (not skip_network) or (not ff_p.exists()):
+            ff_snap = _smf.build_fund_fundamental_snapshot(data_dir=data_dir)
+        else:
+            ff_snap = json.loads(ff_p.read_text(encoding="utf-8"))
         network_report["macro_credit_fx"] = {
             "status": "ok",
             "score": mc_snap.get("macro_credit_score"),
@@ -381,7 +583,11 @@ def build_daily_public_bundle(output_dir: Path, skip_network: bool = False) -> D
 
     try:
         import paper_trading_verifier as _ptv
-        pt_ledger = _ptv.update_public_paper_trading_ledger(data_dir=data_dir)
+        pt_p = data_dir / "processed" / "public_paper_trading_nav.json"
+        if (not skip_network) or (not pt_p.exists()):
+            pt_ledger = _ptv.update_public_paper_trading_ledger(data_dir=data_dir)
+        else:
+            pt_ledger = _ptv.load_public_paper_trading_ledger(data_dir=data_dir)
         has_prod_tiers = bool((pt_ledger.get("production_live") or {}).get("tiers"))
         if (not skip_network) or (not has_prod_tiers):
             prod_rep = _ptv.record_production_recommendation(data_dir=data_dir)
@@ -409,6 +615,10 @@ def build_daily_public_bundle(output_dir: Path, skip_network: bool = False) -> D
         except Exception as exc:
             print(f"[WARN] Trade calendar seed error: {exc}", file=sys.stderr)
 
+    # 打包前强制执行双矩阵日期一致性与洁净自检（主步骤失败立即抛错阻止发布损坏包）
+    hygiene_report = _verify_bundle_hygiene_before_packaging(data_dir, network_report, skip_network=bool(skip_network))
+    network_report["hygiene_gate"] = hygiene_report
+
     # 校验白名单全部纯公开文件就绪
     missing: List[str] = []
     for rel in PUBLIC_BUNDLE_WHITELIST:
@@ -418,7 +628,7 @@ def build_daily_public_bundle(output_dir: Path, skip_network: bool = False) -> D
     if missing:
         raise FileNotFoundError(f"Missing required public bundle files: {missing}")
 
-    # 1. 打包主公共数据包（严格白名单 6 文件，零用户隐私）
+    # 1. 打包主公共数据包（严格白名单 13 纯公开文件，零用户隐私）
     bundle_tar = output_dir / DEFAULT_BUNDLE_FILENAME
     with tarfile.open(bundle_tar, "w:gz") as tf:
         for rel in sorted(PUBLIC_BUNDLE_WHITELIST):
@@ -454,6 +664,8 @@ def build_daily_public_bundle(output_dir: Path, skip_network: bool = False) -> D
         "mobile_compact_sha256": mobile_sha,
         "mobile_compact_size_bytes": int(mobile_tar.stat().st_size),
         "files": sorted(PUBLIC_BUNDLE_WHITELIST),
+        "freshness_report": (network_report.get("macro_subtables") or {}).get("freshness", {}),
+        "hygiene_gate": hygiene_report,
         "network_report": network_report,
     }
     manifest_path = output_dir / DEFAULT_MANIFEST_FILENAME
@@ -461,13 +673,45 @@ def build_daily_public_bundle(output_dir: Path, skip_network: bool = False) -> D
     return manifest
 
 
+def repack_mobile_compact_in_place(output_dir: Path) -> Dict[str, Any]:
+    """
+    仅重打 Phase 4 轻内核紧凑包（用于嵌入最新 forward_scorecard.json）并增量更新 manifest.json 中
+    mobile_compact_sha256 / mobile_compact_size_bytes，完整保留原联网同步 network_report 不被覆盖。
+    """
+    data_dir = runtime_paths.get_data_dir()
+    output_dir = Path(output_dir).resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    mobile_tar = output_dir / MOBILE_COMPACT_FILENAME
+    compact_info = _build_mobile_compact_archive(data_dir, mobile_tar)
+    mobile_sha = compute_file_sha256(mobile_tar)
+    mobile_size = int(mobile_tar.stat().st_size)
+
+    manifest_path = output_dir / DEFAULT_MANIFEST_FILENAME
+    if manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["mobile_compact_sha256"] = mobile_sha
+        manifest["mobile_compact_size_bytes"] = mobile_size
+        manifest["forward_scorecard_embedded"] = (data_dir / "processed" / "forward_scorecard.json").is_file()
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        return manifest
+    return build_daily_public_bundle(output_dir, skip_network=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build AGY2 daily public market data bundle & compact float32 package.")
     parser.add_argument("--output-dir", required=True, help="Directory to write tar.gz bundles and manifest.json")
     parser.add_argument("--skip-network", action="store_true", help="Skip live network refresh and package local public files only")
+    parser.add_argument(
+        "--repack-mobile-only",
+        action="store_true",
+        help="Repack only agy2-mobile-compact-v1.tar.gz (e.g. after embedding forward_scorecard.json) while preserving manifest.json network_report",
+    )
     args = parser.parse_args()
 
-    manifest = build_daily_public_bundle(Path(args.output_dir), skip_network=bool(args.skip_network))
+    if args.repack_mobile_only:
+        manifest = repack_mobile_compact_in_place(Path(args.output_dir))
+    else:
+        manifest = build_daily_public_bundle(Path(args.output_dir), skip_network=bool(args.skip_network))
     print(
         f"[OK] Built public bundle ({manifest['bundle_size_bytes'] / 1024 / 1024:.2f} MB) & "
         f"mobile compact ({manifest['mobile_compact_size_bytes'] / 1024 / 1024:.2f} MB) | "

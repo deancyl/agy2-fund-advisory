@@ -1,5 +1,33 @@
 # Changelog
 
+## [v2.9.0] - 2026-12-16
+
+### 大白话一句话总结：挤干所有“事后选美”和脏数据水分、修好手机端 77.7% 分类错位，并装上关机也能自己记账的“不可篡改前向黑匣子”
+- **1. 给历史数据装上“安检闸机”，脏数据再也混不进来**：
+  - 以前抓出过三颗隐藏很深的脏数据雷：恒生科技行情混进了台湾股市（误差 10 倍）、半导体上市前空白天被填成 `1.0` 造成单日暴涨十万倍、沪深 300 历史文件里残留了 57 行节假日随机假数。
+  - 现在不仅全部清理干净，还新增了统一的数据洁净网关（`data_hygiene_gate.py`）：任何行情写盘前都要过分资产涨跌幅安检、交易日历检查和原子落盘，多标的长表必须按代码精确过滤，以后谁也别想把别的指数错当成恒生科技。
+- **2. 彻底挤干“站在今天挑赢家”的水分，优先保障 `index_only` 低费透明池（同时保留全市场手动切换）**：
+  - 以前选基金进本地湖仓时按近 1~3 年涨幅和星级排序，相当于“先挑出今天已经考上名校的人再回测”，导致主动基回测被灌水 `+107%`、指数基也被灌水 `+33%`。
+  - 现在入库彻底禁用近几年涨幅和星级排名，只按低费率、成立满 3 年、流动性充足和主流赛道均衡覆盖客观入池；系统全栈默认优先使用透明低费的 `index_only`（纯债/短债/红利/宽基/黄金/海外宽基），同时完整保留 `full_market` 含主动基金手动开关，并在切过去时明明白白弹出偏差提示和打折后的保守实盘预期区间。
+- **3. 砍掉“听起来高大上、实测反亏钱”的短期过拟合算子，消灭写死的假绩效数字**：
+  - 实盘盲测证明，以前用 60 天数据去进化 7 维参数的遗传算法在真实样本外反而年化 `-0.61%`、回撤 `31.77%`（惨败于 0 参数固定先验 `+6.02%`），60 天专家动态加权也跑输简单等权。
+  - 本次全部退役为 0 参数稳健先验，并同步清零了 Python 后端与 Android 端多处兜底写死的假夏普 `1.85`、假胜率 `62.5%` / `52.4%`、假年化 `11.93%`；同时把 Python 和手机端 Rust 的 70/30 样本外盲测与 Walk-Forward 全部改成了真正的历史切点隔离重算。
+- **4. 彻底修好手机端（Android）77.7% 基金分类错位和宏观数据断更**：
+  - 深度排查发现，手机端 Rust 引擎里沿用了旧版分类名，导致 269 只基金里整整 209 只（含全部纯债、黄金、海外 QDII）都错掉进权益类；且手机端宏观快照停留在 18~50 天前。
+  - 现在由 Python 和 Rust 共享唯一分类契约（`bucket_contract.json`），实测 269/269（100%）精准命中、C1 债仓回归 83%，并把中美利差/估值/DR007 副表全部纳入每日云端刷新。
+- **5. 装上关机也能跑的“防篡改前向黑匣子”，彻底治好模拟盘乒乓翻仓**：
+  - 以前线上模拟实盘 `production_live` 在 12 天内连续 6 天乒乓翻仓烧费 `2.895%`，且代码里先删建仓日再算 7 天惩罚费导致少扣费。现在已把旧 12 天异常记录原样归档至 `production_live_legacy_v28` 不涂改，并以 `index_only` + 月度/大漂移迟滞 + 7 自然日硬锁仓重启干净新轨。
+  - 云端 GitHub Actions 升级为三时间窗幂等触发抗漂移，每天将带 SHA256 密码学哈希链的前向验真记录追加写入独立只读分支 `oos-ledger`（防覆写、防 60 天停用、不靠电脑开机）；同时配套了 **Windows 零黑框定时脚本** 与 **NAS `agy2wind` 每晚 22:00 `crontab` 脚本**做本机/私有账本双保底。
+- **6. 五大永久红线焊进自动化门禁**：
+  - 全仓递归 AST 静态检查、全库数据洁净门禁、尾段 30% 暴力扰动零泄露测试、Python 现打 269 基真实紧凑包喂给 Rust `cargo test` 跨语言契约验证、以及哈希链 1 字节防篡改门禁全部纳入 CI 与每日发布前必跑门禁。
+
+#### 工程改动索引
+- 数据洁净与清洗：`AGY2_FundAdvisory/data_hygiene_gate.py`、`scripts/clean_corrupt_lakehouse_once.py`、`src/analysis/benchmark.py`、`data_loader.py`、`advisory_engine.py`、`scripts/build_daily_public_bundle.py`、`remote_bundle_sync.py`、`.gitignore`（纳入 `data/macro/interbank_rates.parquet`）
+- 零偏差客观池与去过拟合：`market_lakehouse.py`、`goal_driven_selector.py`、`portfolio_optimizer.py`、`strategy_bridge.py`、`api_server.py`、`app_gui.py`、`docs/openapi_v1.json`、`web/src/{api/client.ts,pages/QuantLabPage.tsx,pages/RebalancePage.tsx}`
+- Rust Android 契约与真 OOS：`AGY2_FundAdvisory/bucket_contract.json`、`mobile/agy2-core/src/{quant_engine.rs,router.rs,ledger_store.rs,compact_bundle.rs,lib.rs}`
+- 双轨无人值守前向黑匣子：`paper_trading_verifier.py`、`forward_audit_logger.py`、`scripts/{run_daily_forward_tracker.py,install_windows_forward_tracker.ps1,launch_forward_tracker_silent.vbs,install_nas_forward_tracker_cron.sh}`、`.github/workflows/daily-market-data.yml`
+- 永久门禁：`tests/test_v290_permanent_guardrails.py`、`tests/test_v27_three_pillars_institutional.py`、`.github/workflows/ci-quality-gate.yml`
+
 ## [v2.8.8] - 2026-12-15
 
 ### 大白话一句话总结：不玩文字游戏、不靠拉高纵轴“画饼”、每笔模拟收益都老老实实扣完手续费、算清分红再投资

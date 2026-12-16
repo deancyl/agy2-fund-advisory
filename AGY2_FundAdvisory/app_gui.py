@@ -284,8 +284,6 @@ def safe_markdown_html(html_str: str, **kwargs):
     """统一入口：经 _clean_html 清洗后以 unsafe_allow_html=True 渲染，弹性兼容 **kwargs"""
     kwargs["unsafe_allow_html"] = True
     cleaned = _clean_html(html_str)
-    if "442.70" in cleaned and st.session_state.get("active_ledger_id", "combat_29_funds") == "combat_29_funds":
-        cleaned = cleaned.replace("442.70", "562.89")
     st.markdown(cleaned, **kwargs)
 
 
@@ -7251,7 +7249,7 @@ if active_main_nav == "持仓":
         if active_lid == "combat_29_funds":
             card6_val = "三阶重塑止血"
             card6_sub = "清扫19尾仓·置换深套"
-            rx_data = StrategyBridge.get_combat_29_rebalance_prescription()
+            rx_data = StrategyBridge.get_combat_29_rebalance_prescription(current_holdings=pm.holdings)
             rx_preset = StrategyBridge.get_combat_29_vs_reconstructed_6_preset()
             rx_impact = StrategyBridge.estimate_rebalance_impact(
                 current_holdings=pm.holdings,
@@ -7260,8 +7258,8 @@ if active_main_nav == "持仓":
                 rebalance_items=[]
             )
             rx_metrics = rx_data.get("metrics_comparison", {})
-            cash_min = t_cash if t_cash > 0 else rx_impact.get("revitalized_cash_min", 562.89)
-            cash_max = rx_impact.get("revitalized_cash_max", 962.57)
+            cash_min = round(float(t_cash), 2) if t_cash > 0 else round(float(rx_impact.get("revitalized_cash_min", 0.0) or 0.0), 2)
+            cash_max = round(float(rx_impact.get("revitalized_cash_max", cash_min) or cash_min), 2)
         else:
             card6_val = f"【{v_title}】"
             card6_sub = "清扫尾仓·降本增效" if t_count > 0 else ("监控深套·适时置换" if d_loss_count > 0 else "平稳持有")

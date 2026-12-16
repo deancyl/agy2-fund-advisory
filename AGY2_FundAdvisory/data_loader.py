@@ -23,6 +23,7 @@ import duckdb
 
 # 确保父目录（工作区根目录）位于 sys.path 以加载 src 模块
 import runtime_paths
+from data_hygiene_gate import atomic_write_parquet
 CURRENT_DIR = runtime_paths.get_bundle_root()
 WORKSPACE_ROOT = runtime_paths.get_workspace_root()
 if str(CURRENT_DIR) not in sys.path:
@@ -630,14 +631,44 @@ class IndexValuationEngine:
                         pass
 
             elif itype == "broad_lg":
-                try:
-                    import akshare as ak
-                    df_lg = ak.stock_index_pe_lg(symbol=it["lg_name"])
-                    pe_val = float(df_lg['滚动市盈率'].iloc[-1])
-                    sample = df_lg['滚动市盈率'].tail(120).values
-                    pct_val = round(float(np.mean(sample <= pe_val) * 100.0), 1)
-                except Exception:
-                    pass
+                # 优先读取本地湖仓 index_valuations.parquet / DuckDB，严禁 force_refresh=False 时无脑触发
+                # ak.stock_index_pe_lg (内嵌 py_mini_racer V8 引擎在低内存 Windows 下极易触发 0xe0000008 硬崩)
+                if not force_refresh:
+                    iv_p = runtime_paths.resolve_data_file("mart/index_valuations.parquet")
+                    if iv_p.exists():
+                        try:
+                            df_iv = pd.read_parquet(iv_p)
+                            if "index_code" in df_iv.columns and "pe_ttm" in df_iv.columns:
+                                sub_iv = df_iv[df_iv["index_code"].astype(str) == str(it["duck_code"])].sort_values("date")
+                                pe_arr = pd.to_numeric(sub_iv["pe_ttm"], errors="coerce").dropna().values
+                                if len(pe_arr) > 0:
+                                    pe_val = float(pe_arr[-1])
+                                    sample = pe_arr[-120:] if len(pe_arr) >= 120 else pe_arr
+                                    pct_val = round(float(np.mean(sample <= pe_val) * 100.0), 1)
+                        except Exception:
+                            pass
+
+                    if pe_val is None and duck_con is not None:
+                        try:
+                            pe_arr = duck_con.execute(
+                                f"SELECT pe_ttm FROM v_index_valuations WHERE index_code='{it['duck_code']}' ORDER BY date"
+                            ).fetchnumpy()["pe_ttm"]
+                            if len(pe_arr) > 0:
+                                pe_val = float(pe_arr[-1])
+                                sample = pe_arr[-120:] if len(pe_arr) >= 120 else pe_arr
+                                pct_val = round(float(np.mean(sample <= pe_val) * 100.0), 1)
+                        except Exception:
+                            pass
+
+                if force_refresh:
+                    try:
+                        import akshare as ak
+                        df_lg = ak.stock_index_pe_lg(symbol=it["lg_name"])
+                        pe_val = float(df_lg['滚动市盈率'].iloc[-1])
+                        sample = df_lg['滚动市盈率'].tail(120).values
+                        pct_val = round(float(np.mean(sample <= pe_val) * 100.0), 1)
+                    except Exception:
+                        pass
 
                 if pe_val is None and duck_con is not None:
                     try:
@@ -1018,7 +1049,7 @@ class DataLoader:
                     h905_all = df_all['H00905'] / df_all['H00905'].iloc[0] * 1000.0
                     h11009_all = df_all['H11009'] / df_all['H11009'].iloc[0] * 1000.0
                     df_all['BENCHMARK_50_50'] = 0.25 * h300_all + 0.25 * h905_all + 0.50 * h11009_all
-                    df_all.to_parquet(self.cache_file)
+                    atomic_write_parquet(df_all, self.cache_file)
 
         self.df_matrix = filtered
         return filtered
@@ -1178,10 +1209,13 @@ class DataLoader:
             bond_0 = float(df['930609'].iloc[0])
 
             prev_row = df.iloc[-1].to_dict()
+            latest_missing = missing_dates[-1]
 
             for m_date in missing_dates:
                 m_dt = pd.to_datetime(m_date)
                 new_row = {'date': m_dt}
+                # 严禁将今日单日新浪实时涨跌幅重复累乘到多日历史缺口：仅允许用于当日单日缺口
+                allow_realtime_synth = (m_date == today and m_date == latest_missing)
 
                 # 记录核心指数是否获得有效真实行情数据
                 has_valid_core_data = False
@@ -1192,8 +1226,8 @@ class DataLoader:
                     if not sub.empty:
                         new_row[sym] = float(sub[sym].iloc[-1])
                         has_valid_core_data = True
-                    else:
-                        # 官方全收益尚未产出，使用对应价格指数收盘涨跌幅乘以昨日全收益点位精准合成
+                    elif allow_realtime_synth:
+                        # 仅限今日官方全收益尚未产出时，使用对应价格指数今日收盘涨跌幅乘以昨日全收益点位精准合成
                         p_code = price_index_map.get(sym)
                         p_ret = sina_price_ret.get(p_code, 0.0)
                         if p_ret != 0.0:
@@ -1201,38 +1235,45 @@ class DataLoader:
                             has_valid_core_data = True
                         else:
                             new_row[sym] = float(prev_row.get(sym, 1.0))
+                    else:
+                        new_row[sym] = float(prev_row.get(sym, 1.0))
 
                 # 【防脏数据落盘守则】：如果某天所有核心指数拉取结果全部为空（只能回退到 prev_row），说明当日行情尚未发布，严禁写入假新行！
                 if not has_valid_core_data:
                     print(f"[DataLoader] All core indices empty for {m_date}, market data not yet published. Skipping dirty cache persistence.")
                     continue
 
-                # STAR50 拼接
-                sub_star = df_star[df_star['date'] == m_dt]
-                if not sub_star.empty and len(df_star) >= 2:
-                    star_close_today = float(sub_star['STAR50_STITCH'].iloc[-1])
-                    star_close_prev = float(df_star['STAR50_STITCH'].iloc[-2])
+                # STAR50 拼接（按目标列严格取 m_dt 之前的非空前值，禁止盲取全局 iloc[-2]）
+                sub_star = df_star[df_star['date'] == m_dt]['STAR50_STITCH'].dropna()
+                prev_star_s = df_star[df_star['date'] < m_dt]['STAR50_STITCH'].dropna()
+                if not sub_star.empty and not prev_star_s.empty:
+                    star_close_today = float(sub_star.iloc[-1])
+                    star_close_prev = float(prev_star_s.iloc[-1])
                     star_ret = (star_close_today / star_close_prev - 1.0) if star_close_prev > 0 else 0.0
                     new_row['STAR50_STITCH'] = round(float(prev_row.get('STAR50_STITCH', 1.0)) * (1.0 + star_ret), 4)
-                elif "sh000688" in sina_price_ret and sina_price_ret["sh000688"] != 0.0:
+                elif allow_realtime_synth and "sh000688" in sina_price_ret and sina_price_ret["sh000688"] != 0.0:
                     new_row['STAR50_STITCH'] = round(float(prev_row.get('STAR50_STITCH', 1.0)) * (1.0 + sina_price_ret["sh000688"]), 4)
                 else:
                     new_row['STAR50_STITCH'] = float(prev_row.get('STAR50_STITCH', 1.0))
 
-                # AU9999 (注意：计算百分比涨跌幅累乘基准指数，严禁将克价原始绝对值 800+ 覆盖点位！)
-                sub_au = df_au[df_au['date'] == m_dt]
-                if not sub_au.empty and len(df_au) >= 2:
-                    au_curr = float(sub_au['AU9999'].iloc[-1])
-                    au_prev = float(df_au['AU9999'].iloc[-2])
+                # AU9999 (按目标列严格取 m_dt 之前的非空前值，禁止将克价绝对值直接覆盖基准点位)
+                sub_au = df_au[df_au['date'] == m_dt]['AU9999'].dropna()
+                prev_au_s = df_au[df_au['date'] < m_dt]['AU9999'].dropna()
+                if not sub_au.empty and not prev_au_s.empty:
+                    au_curr = float(sub_au.iloc[-1])
+                    au_prev = float(prev_au_s.iloc[-1])
                     au_ret = (au_curr / au_prev - 1.0) if au_prev > 0 else 0.0
                     new_row['AU9999'] = round(float(prev_row.get('AU9999', 1.0)) * (1.0 + au_ret), 4)
-                elif gold_price_ret != 0.0:
+                elif allow_realtime_synth and gold_price_ret != 0.0:
                     new_row['AU9999'] = round(float(prev_row.get('AU9999', 1.0)) * (1.0 + gold_price_ret), 4)
                 else:
                     new_row['AU9999'] = float(prev_row.get('AU9999', 1.0))
 
-                # SPX_CNY (标普500 + USD/CNY 汇率动态合成，彻底告别横盘)
-                new_row['SPX_CNY'] = round(float(prev_row.get('SPX_CNY', 1.0)) * (1.0 + spx_cny_ret), 6)
+                # SPX_CNY (仅当日允许实时合成，历史多日缺口严禁重复累乘今日外盘涨跌幅)
+                if allow_realtime_synth and spx_cny_ret != 0.0:
+                    new_row['SPX_CNY'] = round(float(prev_row.get('SPX_CNY', 1.0)) * (1.0 + spx_cny_ret), 6)
+                else:
+                    new_row['SPX_CNY'] = float(prev_row.get('SPX_CNY', 1.0))
 
                 # 基准
                 new_row['BENCHMARK_30_70'] = 0.30 * (new_row['H00300'] / h300_0 * 1000.0) + 0.70 * (new_row['930609'] / bond_0 * 1000.0)
@@ -1244,7 +1285,12 @@ class DataLoader:
             if new_rows:
                 df_new = pd.DataFrame(new_rows)
                 df_updated = pd.concat([df, df_new], ignore_index=True).drop_duplicates(subset=['date']).sort_values('date').reset_index(drop=True)
-                df_updated.to_parquet(self.cache_file)
+                atomic_write_parquet(
+                    df_updated,
+                    self.cache_file,
+                    validate_kind={"930609": "bond", "H11009": "bond", "AU9999": "gold"},
+                    date_col="date",
+                )
                 self.df_matrix = df_updated
                 return df_updated
 
@@ -1291,12 +1337,23 @@ class DataLoader:
                     symbol=sym, start_date=start_date_clean, end_date=end_date_clean
                 )
                 df_cs['日期'] = pd.to_datetime(df_cs['日期'])
-                df_cs.to_parquet(cache_f)
+                atomic_write_parquet(df_cs, cache_f)
 
             df_cs['date'] = pd.to_datetime(df_cs['日期'])
             df_cs = df_cs[['date', '收盘']].rename(columns={'收盘': sym})
             df_master = df_master.merge(df_cs, on='date', how='left')
             df_master[sym] = pd.to_numeric(df_master[sym], errors='coerce').ffill().bfill(limit=5)
+
+        # 预加载已有缓存列，防止离线重建时用假代理覆盖已沉淀的历史真实列
+        existing_real_df: Optional[pd.DataFrame] = None
+        if self.cache_file.exists():
+            try:
+                existing_real_df = pd.read_parquet(self.cache_file)
+                if "date" in existing_real_df.columns:
+                    existing_real_df["date"] = pd.to_datetime(existing_real_df["date"])
+            except Exception:
+                existing_real_df = None
+        fallback_cols: List[str] = []
 
         # 2. 科创50拼接、SGE黄金现货、海外标普（本地中间文件优先，缺失时无缝改走公开 AkShare）
         conn = duckdb.connect()
@@ -1341,8 +1398,14 @@ class DataLoader:
                 denom = (1.0 + r_cyb) if abs(1.0 + r_cyb) > 1e-6 else 1.0
                 stitched_star.iloc[i] = float(stitched_star.iloc[i + 1]) / denom
             df_master['STAR50_STITCH'] = stitched_star.ffill().bfill(limit=5)
+        elif existing_real_df is not None and 'STAR50_STITCH' in existing_real_df.columns:
+            preserved = df_master[['date']].merge(existing_real_df[['date', 'STAR50_STITCH']], on='date', how='left')
+            df_master['STAR50_STITCH'] = pd.to_numeric(preserved['STAR50_STITCH'], errors='coerce').ffill().bfill(limit=5)
+            fallback_cols.append("STAR50_STITCH:preserved_existing_cache")
         else:
+            print("[DataLoader][WARN] STAR50_STITCH source missing; marking fallback_cols instead of silent substitution.")
             df_master['STAR50_STITCH'] = df_master['H00905'].copy()
+            fallback_cols.append("STAR50_STITCH:proxy_H00905")
 
         # 2.2 黄金现货 (AU9999)
         au_p = runtime_paths.resolve_data_file("processed/indices/AU9999.SGE.parquet")
@@ -1367,8 +1430,14 @@ class DataLoader:
             df_au['date'] = pd.to_datetime(df_au['date'])
             df_master = df_master.merge(df_au, on='date', how='left')
             df_master['AU9999'] = pd.to_numeric(df_master['AU9999'], errors='coerce').ffill().bfill(limit=5)
+        elif existing_real_df is not None and 'AU9999' in existing_real_df.columns:
+            preserved = df_master[['date']].merge(existing_real_df[['date', 'AU9999']], on='date', how='left')
+            df_master['AU9999'] = pd.to_numeric(preserved['AU9999'], errors='coerce').ffill().bfill(limit=5)
+            fallback_cols.append("AU9999:preserved_existing_cache")
         else:
+            print("[DataLoader][WARN] AU9999 source missing; marking fallback_cols instead of silent constant 1000.0.")
             df_master['AU9999'] = 1000.0
+            fallback_cols.append("AU9999:constant_fallback")
 
         # 2.3 标普500 人民币计价 (SPX_CNY)
         spx_p = runtime_paths.resolve_data_file("global/global_indices.parquet")
@@ -1400,10 +1469,20 @@ class DataLoader:
             if not df_spx_etf.empty:
                 df_master = df_master.merge(df_spx_etf, on='date', how='left')
                 df_master['SPX_CNY'] = df_master['SPX_CNY'].ffill().bfill(limit=5)
+            elif existing_real_df is not None and 'SPX_CNY' in existing_real_df.columns:
+                preserved = df_master[['date']].merge(existing_real_df[['date', 'SPX_CNY']], on='date', how='left')
+                df_master['SPX_CNY'] = pd.to_numeric(preserved['SPX_CNY'], errors='coerce').ffill().bfill(limit=5)
+                fallback_cols.append("SPX_CNY:preserved_existing_cache")
             else:
+                print("[DataLoader][WARN] SPX_CNY source missing; marking fallback_cols instead of silent H00300 substitution.")
                 df_master['SPX_CNY'] = df_master['H00300'].copy()
+                fallback_cols.append("SPX_CNY:proxy_H00300")
 
         conn.close()
+
+        self._last_fallback_cols = list(fallback_cols)
+        df_master.attrs["fallback_cols"] = list(fallback_cols)
+        df_master.attrs["is_fallback"] = bool(fallback_cols)
 
         # 股债 30/70 静态基准 (起始归一化 1000)
         h300_norm = df_master['H00300'] / df_master['H00300'].iloc[0] * 1000.0
@@ -1415,8 +1494,17 @@ class DataLoader:
         h11009_norm = df_master['H11009'] / df_master['H11009'].iloc[0] * 1000.0
         df_master['BENCHMARK_50_50'] = 0.25 * h300_norm + 0.25 * h905_norm + 0.50 * h11009_norm
 
-        self.cache_file.parent.mkdir(parents=True, exist_ok=True)
-        df_master.to_parquet(self.cache_file)
+        # 若触发降级代理列且目标已有真实历史文件，严禁覆写历史真实缓存
+        if fallback_cols and existing_real_df is not None and len(existing_real_df) >= len(df_master):
+            print(f"[DataLoader][WARN] Refusing to overwrite existing real cache with fallback_cols={fallback_cols}")
+            return df_master
+
+        atomic_write_parquet(
+            df_master,
+            self.cache_file,
+            validate_kind={"930609": "bond", "H11009": "bond", "AU9999": "gold"},
+            date_col="date",
+        )
         return df_master
 
     @classmethod
@@ -3842,9 +3930,7 @@ def auto_heal_sector_parquets(
                 df_healed = pd.concat([df_cur, df_to_add], ignore_index=True)
                 df_healed = df_healed.drop_duplicates(subset=[date_col]).sort_values(date_col).reset_index(drop=True)
 
-                tmp_f = fpath.with_name(f"{fpath.name}.tmp")
-                df_healed.to_parquet(tmp_f, index=False)
-                os.replace(tmp_f, fpath)
+                atomic_write_parquet(df_healed, fpath, index=False)
 
                 healed_files.append({
                     "file": fpath.name,
@@ -3963,10 +4049,7 @@ def sync_macro_and_fx_parquet_if_stale(
 
                 df_merged = df_merged.drop_duplicates(subset=['date'], keep='last').sort_values('date').reset_index(drop=True)
 
-                rate_p.parent.mkdir(parents=True, exist_ok=True)
-                tmp_p = rate_p.with_name(f"{rate_p.name}.tmp")
-                df_merged.to_parquet(tmp_p, index=False)
-                os.replace(tmp_p, rate_p)
+                atomic_write_parquet(df_merged, rate_p, index=False)
 
                 bond_synced = True
                 latest_bond_date = str(df_merged['date'].iloc[-1])
@@ -4021,10 +4104,7 @@ def sync_macro_and_fx_parquet_if_stale(
                 df_merged = pd.concat([df_fx_cur, df_new], ignore_index=True)
                 df_merged = df_merged.drop_duplicates(subset=['date'], keep='last').sort_values('date').reset_index(drop=True)
 
-                fx_p.parent.mkdir(parents=True, exist_ok=True)
-                tmp_p = fx_p.with_name(f"{fx_p.name}.tmp")
-                df_merged.to_parquet(tmp_p, index=False)
-                os.replace(tmp_p, fx_p)
+                atomic_write_parquet(df_merged, fx_p, index=False)
 
                 fx_synced = True
                 latest_fx_date = rec_date

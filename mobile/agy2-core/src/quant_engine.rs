@@ -84,20 +84,64 @@ pub fn round4(v: f64) -> f64 {
     (v * 10000.0).round() / 10000.0
 }
 
+/// Canonical 13 bucket_10 IDs matching AGY2_FundAdvisory/bucket_contract.json (100% Python <-> Rust parity)
+pub const CANONICAL_BUCKETS: [&str; 13] = [
+    "short_bond",
+    "pure_bond",
+    "fixed_income_plus",
+    "dividend_value",
+    "broad_index",
+    "quant_mid_small",
+    "sector_theme_index",
+    "hk_offshore",
+    "active_balanced_equity",
+    "active_sector_growth",
+    "overseas_qdii",
+    "commodity_gold",
+    "other_commodity",
+];
+
+pub fn is_canonical_bucket(raw: &str) -> bool {
+    CANONICAL_BUCKETS.contains(&raw)
+}
+
+/// Normalize canonical 13 bucket_10 IDs AND legacy aliases (for old local caches)
+pub fn canonical_bucket_id(raw: &str) -> &'static str {
+    match raw {
+        "short_bond" => "short_bond",
+        "pure_bond" | "bond" => "pure_bond",
+        "fixed_income_plus" | "bond_plus" | "balanced_debt" => "fixed_income_plus",
+        "dividend_value" | "dividend_low_vol" => "dividend_value",
+        "broad_index" => "broad_index",
+        "quant_mid_small" => "quant_mid_small",
+        "sector_theme_index" | "sector_tech" | "tech_growth" | "sector_consumer" | "sector_pharma" => "sector_theme_index",
+        "hk_offshore" => "hk_offshore",
+        "active_balanced_equity" | "active_balanced" => "active_balanced_equity",
+        "active_sector_growth" => "active_sector_growth",
+        "overseas_qdii" | "us_global" => "overseas_qdii",
+        "commodity_gold" | "gold_commodity" => "commodity_gold",
+        "other_commodity" => "other_commodity",
+        _ => "active_balanced_equity",
+    }
+}
+
 pub fn classify_style_cluster(meta: &FundMeta) -> String {
-    let b = meta.bucket_10.as_str();
+    let b = canonical_bucket_id(meta.bucket_10.as_str());
     let n = meta.name.as_str();
-    if b == "short_bond" || b == "bond" {
+    if b == "short_bond" || b == "pure_bond" || b == "fixed_income_plus" {
         return "rates_bond".to_string();
     }
-    if b == "gold_commodity" {
+    if b == "commodity_gold" {
         return "gold_commodity".to_string();
     }
-    if b == "us_global" {
+    if b == "other_commodity" {
+        return "other_commodity".to_string();
+    }
+    if b == "overseas_qdii" {
         return "us_global".to_string();
     }
-    // Same anti-crowding rule as Python v2.5.0: HK bank / dividend shares dividend_bank cluster
-    if b == "dividend_low_vol"
+    // Same anti-crowding rule as Python v2.9.0: HK bank / dividend shares dividend_bank cluster
+    if b == "dividend_value"
         || n.contains("红利")
         || n.contains("银行")
         || n.contains("高股息")
@@ -111,34 +155,38 @@ pub fn classify_style_cluster(meta: &FundMeta) -> String {
     if b == "broad_index" {
         return "broad_index".to_string();
     }
-    if b == "sector_tech" || b == "tech_growth" || b == "sector_consumer" || b == "sector_pharma" {
+    if b == "sector_theme_index" || b == "active_sector_growth" || b == "quant_mid_small" {
         return "growth_sector".to_string();
     }
     "active_quant".to_string()
 }
 
 pub fn bucket_label_cn(bucket: &str) -> &'static str {
-    match bucket {
-        "short_bond" => "短债现金盾",
-        "bond" => "纯债压舱石",
-        "bond_plus" => "固收+增强",
-        "dividend_low_vol" => "红利低波",
-        "broad_index" => "宽基核心",
-        "quant_mid_small" => "量化中小盘",
-        "sector_tech" | "tech_growth" => "科技成长",
-        "sector_consumer" => "消费白马",
-        "sector_pharma" => "医药医疗",
-        "gold_commodity" => "黄金商品",
-        "us_global" => "美股全球",
-        "hk_offshore" => "港股精选",
-        "active_balanced" => "均衡主动",
-        _ => "精选基金",
+    match canonical_bucket_id(bucket) {
+        "short_bond" => "中短债现金垫",
+        "pure_bond" => "纯债固收",
+        "fixed_income_plus" => "固收+二级债",
+        "dividend_value" => "红利低波价值",
+        "broad_index" => "A股核心宽基",
+        "quant_mid_small" => "量化与中小盘指增",
+        "sector_theme_index" => "行业主题指数",
+        "hk_offshore" => "港股与沪港深",
+        "active_balanced_equity" => "主动绩优均衡",
+        "active_sector_growth" => "主动科技与行业成长",
+        "overseas_qdii" => "海外QDII跨市场",
+        "commodity_gold" => "纯黄金避险",
+        "other_commodity" => "能源与综合商品",
+        _ => "核心配置",
     }
 }
 
 pub fn compute_fund_stats(lh: &CompactLakehouse, fund_idx: usize) -> FundStats {
+    compute_fund_stats_up_to(lh, fund_idx, lh.meta.n_dates.saturating_sub(1))
+}
+
+pub fn compute_fund_stats_up_to(lh: &CompactLakehouse, fund_idx: usize, max_date_idx: usize) -> FundStats {
     let meta = &lh.meta.funds[fund_idx];
-    let series = lh.fund_valid_series(fund_idx);
+    let series = lh.fund_valid_series_up_to(fund_idx, max_date_idx);
     let n = series.len();
     let latest_nav = series.last().map(|x| x.1).unwrap_or(1.0);
     let prev_nav = if n >= 2 { series[n - 2].1 } else { latest_nav };
@@ -241,8 +289,9 @@ pub fn compute_fund_stats(lh: &CompactLakehouse, fund_idx: usize) -> FundStats {
         - (max_dd.abs() - 25.0).max(0.0) * 0.35;
     let quant_score = raw_score.clamp(20.0, 98.0);
 
+    let canon_b = canonical_bucket_id(&meta.bucket_10).to_string();
     let bucket_label = if meta.bucket_label.is_empty() {
-        bucket_label_cn(&meta.bucket_10).to_string()
+        bucket_label_cn(&canon_b).to_string()
     } else {
         meta.bucket_label.clone()
     };
@@ -251,7 +300,7 @@ pub fn compute_fund_stats(lh: &CompactLakehouse, fund_idx: usize) -> FundStats {
         idx: fund_idx,
         code: meta.code.clone(),
         name: meta.name.clone(),
-        bucket: meta.bucket_10.clone(),
+        bucket: canon_b,
         bucket_label,
         style_cluster: classify_style_cluster(meta),
         asset_class: meta.asset_class.clone(),
@@ -294,21 +343,21 @@ pub fn all_models_list() -> Value {
     ])
 }
 
-/// Bucket preference plan per risk tier + model
+/// Canonical 13-bucket preference plan per risk tier + model
 fn preferred_buckets_for(tier: &str, model: &str) -> Vec<&'static str> {
     match (tier, model) {
-        ("C1", _) => vec!["short_bond", "bond", "bond_plus", "dividend_low_vol", "gold_commodity"],
-        ("C2", "dividend_defense") => vec!["bond", "short_bond", "dividend_low_vol", "gold_commodity", "broad_index", "bond_plus"],
-        ("C2", _) => vec!["bond", "short_bond", "bond_plus", "dividend_low_vol", "gold_commodity", "broad_index"],
-        ("C3", "dividend_defense") => vec!["dividend_low_vol", "bond", "broad_index", "gold_commodity", "us_global", "short_bond"],
-        ("C3", "risk_parity") => vec!["bond", "gold_commodity", "dividend_low_vol", "broad_index", "quant_mid_small", "us_global"],
-        ("C3", _) => vec!["broad_index", "dividend_low_vol", "bond", "sector_tech", "gold_commodity", "quant_mid_small", "us_global"],
-        ("C4", "dividend_defense") => vec!["dividend_low_vol", "broad_index", "bond", "gold_commodity", "us_global", "quant_mid_small"],
-        ("C4", "barbell_growth") => vec!["sector_tech", "broad_index", "quant_mid_small", "us_global", "dividend_low_vol", "gold_commodity", "bond"],
-        ("C4", _) => vec!["broad_index", "sector_tech", "quant_mid_small", "dividend_low_vol", "us_global", "gold_commodity", "bond"],
-        ("C5", "dividend_defense") => vec!["dividend_low_vol", "broad_index", "us_global", "quant_mid_small", "gold_commodity", "bond"],
-        ("C5", _) => vec!["sector_tech", "quant_mid_small", "broad_index", "us_global", "dividend_low_vol", "gold_commodity", "hk_offshore"],
-        _ => vec!["broad_index", "dividend_low_vol", "bond", "gold_commodity", "us_global", "quant_mid_small"],
+        ("C1", _) => vec!["short_bond", "pure_bond", "pure_bond", "fixed_income_plus", "dividend_value", "commodity_gold"],
+        ("C2", "dividend_defense") => vec!["pure_bond", "short_bond", "dividend_value", "commodity_gold", "broad_index", "fixed_income_plus"],
+        ("C2", _) => vec!["pure_bond", "short_bond", "fixed_income_plus", "dividend_value", "commodity_gold", "broad_index"],
+        ("C3", "dividend_defense") => vec!["dividend_value", "pure_bond", "broad_index", "commodity_gold", "overseas_qdii", "short_bond"],
+        ("C3", "risk_parity") => vec!["pure_bond", "commodity_gold", "dividend_value", "broad_index", "quant_mid_small", "overseas_qdii"],
+        ("C3", _) => vec!["broad_index", "dividend_value", "pure_bond", "sector_theme_index", "commodity_gold", "quant_mid_small", "overseas_qdii"],
+        ("C4", "dividend_defense") => vec!["dividend_value", "broad_index", "pure_bond", "commodity_gold", "overseas_qdii", "quant_mid_small"],
+        ("C4", "barbell_growth") => vec!["sector_theme_index", "broad_index", "quant_mid_small", "overseas_qdii", "dividend_value", "commodity_gold", "pure_bond"],
+        ("C4", _) => vec!["broad_index", "sector_theme_index", "quant_mid_small", "dividend_value", "overseas_qdii", "commodity_gold", "pure_bond"],
+        ("C5", "dividend_defense") => vec!["dividend_value", "broad_index", "overseas_qdii", "quant_mid_small", "commodity_gold", "pure_bond"],
+        ("C5", _) => vec!["sector_theme_index", "quant_mid_small", "broad_index", "overseas_qdii", "dividend_value", "commodity_gold", "hk_offshore"],
+        _ => vec!["broad_index", "dividend_value", "pure_bond", "commodity_gold", "overseas_qdii", "quant_mid_small"],
     }
 }
 
@@ -339,20 +388,52 @@ fn tier_max_dd_cap(tier: &str) -> f64 {
     }
 }
 
-/// Find benchmark series by bucket (e.g., broad_index -> CSI 300 proxy, dividend_low_vol, bond)
+/// Find benchmark series by canonical bucket (prevents "债" substring from matching secondary/convertible bonds)
 fn find_benchmark_idx(stats: &[FundStats], bucket: &str, preferred_sub: &str) -> Option<usize> {
-    if !preferred_sub.is_empty() {
+    let target_canon = canonical_bucket_id(bucket);
+    let is_pure_bond_query = target_canon == "pure_bond" || target_canon == "short_bond";
+    if is_pure_bond_query {
         if let Some(s) = stats
             .iter()
-            .filter(|s| s.name.contains(preferred_sub) && s.trading_days >= 400)
+            .filter(|s| {
+                let b = canonical_bucket_id(&s.bucket);
+                (b == "pure_bond" || b == "short_bond")
+                    && !s.name.contains("二级")
+                    && !s.name.contains("转债")
+                    && !s.name.contains("固收+")
+                    && !s.name.contains("混合")
+                    && s.trading_days >= 300
+            })
             .max_by_key(|s| s.trading_days)
         {
             return Some(s.idx);
         }
     }
+    if !preferred_sub.is_empty() {
+        if let Some(s) = stats
+            .iter()
+            .filter(|s| {
+                canonical_bucket_id(&s.bucket) == target_canon
+                    && s.name.contains(preferred_sub)
+                    && s.trading_days >= 300
+            })
+            .max_by_key(|s| s.trading_days)
+        {
+            return Some(s.idx);
+        }
+        if !is_pure_bond_query {
+            if let Some(s) = stats
+                .iter()
+                .filter(|s| s.name.contains(preferred_sub) && s.trading_days >= 400)
+                .max_by_key(|s| s.trading_days)
+            {
+                return Some(s.idx);
+            }
+        }
+    }
     stats
         .iter()
-        .filter(|s| s.bucket == bucket && s.trading_days >= 300)
+        .filter(|s| canonical_bucket_id(&s.bucket) == target_canon && s.trading_days >= 300)
         .max_by_key(|s| s.trading_days)
         .map(|s| s.idx)
 }
@@ -400,16 +481,22 @@ fn compute_curve_metrics(nav: &[f64]) -> (f64, f64, f64, f64) {
     (round2(total_ret_pct), round2(cagr_pct), round2(mdd), round2(sharpe))
 }
 
-/// Simulate daily-rebalanced portfolio NAV over common valid dates for selected funds & weights
-fn simulate_portfolio_nav(
+/// Simulate daily-rebalanced portfolio NAV over common valid dates in [start_date_idx, end_date_idx]
+fn simulate_portfolio_nav_range(
     lh: &CompactLakehouse,
     selected: &[(usize, f64)],
+    start_date_idx: usize,
+    end_date_idx: usize,
 ) -> (Vec<usize>, Vec<f64>) {
-    if selected.is_empty() {
+    if selected.is_empty() || lh.meta.n_dates == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let hi = end_date_idx.min(lh.meta.n_dates.saturating_sub(1));
+    if start_date_idx > hi {
         return (Vec::new(), Vec::new());
     }
     let mut valid_dates = Vec::new();
-    for d in 0..lh.meta.n_dates {
+    for d in start_date_idx..=hi {
         let mut all_ok = true;
         for &(f_idx, _) in selected {
             let v = lh.nav_at(d, f_idx);
@@ -447,6 +534,66 @@ fn simulate_portfolio_nav(
         nav.push(next);
     }
     (valid_dates, nav)
+}
+
+fn simulate_portfolio_nav(
+    lh: &CompactLakehouse,
+    selected: &[(usize, f64)],
+) -> (Vec<usize>, Vec<f64>) {
+    simulate_portfolio_nav_range(lh, selected, 0, lh.meta.n_dates.saturating_sub(1))
+}
+
+/// Dynamically compute real monthly positive-return win rate (%) from portfolio curve & dates (zero hardcoding)
+pub fn compute_monthly_win_rate_pct(
+    lh: &CompactLakehouse,
+    valid_dates: &[usize],
+    nav: &[f64],
+) -> Option<f64> {
+    if valid_dates.len() != nav.len() || nav.len() < 20 {
+        return None;
+    }
+    let mut month_ends: Vec<(String, f64)> = Vec::new();
+    for (&d_idx, &v) in valid_dates.iter().zip(nav.iter()) {
+        if !v.is_finite() || v <= 0.0 {
+            continue;
+        }
+        let ym = lh
+            .meta
+            .dates
+            .get(d_idx)
+            .map(|s| s.chars().take(7).collect::<String>())
+            .unwrap_or_default();
+        if ym.len() < 7 {
+            continue;
+        }
+        if let Some(last) = month_ends.last_mut() {
+            if last.0 == ym {
+                last.1 = v;
+                continue;
+            }
+        }
+        month_ends.push((ym, v));
+    }
+    if month_ends.len() < 3 {
+        return None;
+    }
+    let mut pos = 0usize;
+    let mut total = 0usize;
+    for k in 1..month_ends.len() {
+        let p0 = month_ends[k - 1].1;
+        let p1 = month_ends[k].1;
+        if p0 > 0.0 {
+            total += 1;
+            if p1 >= p0 {
+                pos += 1;
+            }
+        }
+    }
+    if total == 0 {
+        None
+    } else {
+        Some(round1((pos as f64) * 100.0 / (total as f64)))
+    }
 }
 
 /// Compute sample annualized covariance matrix over common valid dates
@@ -491,12 +638,13 @@ fn compute_sample_cov(lh: &CompactLakehouse, valid_dates: &[usize], idxs: &[usiz
     cov
 }
 
-/// True covariance-driven 4-model portfolio weight optimizer (ERC / MinVar-HRP / Dividend-Core / Barbell)
-fn optimize_model_weights(
+/// True covariance-driven 4-model portfolio weight optimizer (strictly bounded to 0..=max_date_idx)
+fn optimize_model_weights_up_to(
     lh: &CompactLakehouse,
     chosen: &[&FundStats],
     tier: &str,
     model: &str,
+    max_date_idx: usize,
 ) -> Vec<f64> {
     let m = chosen.len();
     if m == 0 {
@@ -504,7 +652,7 @@ fn optimize_model_weights(
     }
     let idxs: Vec<usize> = chosen.iter().map(|s| s.idx).collect();
     let probe_pairs: Vec<(usize, f64)> = idxs.iter().map(|&i| (i, 1.0 / m as f64)).collect();
-    let (valid_dates, _) = simulate_portfolio_nav(lh, &probe_pairs);
+    let (valid_dates, _) = simulate_portfolio_nav_range(lh, &probe_pairs, 0, max_date_idx);
     let cov = compute_sample_cov(lh, &valid_dates, &idxs);
 
     let bond_target = target_bond_share(tier, model);
@@ -512,10 +660,11 @@ fn optimize_model_weights(
     let is_growth: Vec<bool> = chosen
         .iter()
         .map(|s| {
+            let cb = canonical_bucket_id(&s.bucket);
             s.style_cluster == "growth_sector"
-                || s.bucket == "quant_mid_small"
-                || s.bucket == "sector_tech"
-                || s.bucket == "tech_growth"
+                || cb == "quant_mid_small"
+                || cb == "sector_theme_index"
+                || cb == "active_sector_growth"
         })
         .collect();
     let growth_floor: f64 = if model == "dividend_defense" {
@@ -528,9 +677,17 @@ fn optimize_model_weights(
             _ => 0.0,
         }
     };
-    let has_bond = is_bond.iter().any(|&b| b);
+    let bond_cnt = is_bond.iter().filter(|&&b| b).count();
+    let has_bond = bond_cnt > 0;
     let has_risk = is_bond.iter().any(|&b| !b);
     let has_growth = is_growth.iter().any(|&g| g);
+    let bond_cap: f64 = if tier == "C1" {
+        if bond_cnt <= 1 { 0.70 } else if bond_cnt == 2 { 0.45 } else { 0.36 }
+    } else if tier == "C2" && bond_cnt == 1 {
+        0.50
+    } else {
+        0.36
+    };
 
     let mut w: Vec<f64> = chosen
         .iter()
@@ -581,8 +738,9 @@ fn optimize_model_weights(
                 };
             }
         }
-        for val in vec_w.iter_mut() {
-            *val = val.clamp(0.05, 0.36);
+        for (i, val) in vec_w.iter_mut().enumerate() {
+            let cap_i = if is_bond[i] { bond_cap } else { 0.36 };
+            *val = val.clamp(0.05, cap_i);
         }
         let s: f64 = vec_w.iter().sum::<f64>().max(1e-9);
         for val in vec_w.iter_mut() {
@@ -659,6 +817,8 @@ fn optimize_model_weights(
 /// Deterministic Hybrid Monte Carlo (2,000 paths: 70% CBB block_len=10 + 30% truncated Student-t nu=5)
 /// Aligned with Python `WinRateEngine.monte_carlo_winrate`: end-of-period friction-adjusted target hit.
 pub(crate) struct McStats {
+    pub(crate) n_paths: usize,
+    pub(crate) is_fallback: bool,
     pub(crate) hit_prob_pct: f64,
     pub(crate) var95_dd_pct: f64,
     pub(crate) cvar99_dd_pct: f64,
@@ -682,17 +842,20 @@ pub(crate) fn run_block_bootstrap_mc(nav: &[f64], hold_days: usize, target_ret_p
         }
     }
     if rets.len() < 25 {
+        // 样本不足时诚实标记 is_fallback=true 且 n_paths=0，绝不伪造 50%/8%/11%/85% 假指标
         return McStats {
-            hit_prob_pct: 50.0,
-            var95_dd_pct: 8.0,
-            cvar99_dd_pct: 11.0,
-            recovery_prob_3y_pct: 85.0,
-            t2r_p50: 45,
-            t2r_p75: 80,
-            t2r_p90: 130,
-            p2r_p50: 65,
-            p2r_p75: 110,
-            p2r_p90: 180,
+            n_paths: 0,
+            is_fallback: true,
+            hit_prob_pct: 0.0,
+            var95_dd_pct: 0.0,
+            cvar99_dd_pct: 0.0,
+            recovery_prob_3y_pct: 0.0,
+            t2r_p50: 0,
+            t2r_p75: 0,
+            t2r_p90: 0,
+            p2r_p50: 0,
+            p2r_p75: 0,
+            p2r_p90: 0,
         };
     }
 
@@ -874,6 +1037,8 @@ pub(crate) fn run_block_bootstrap_mc(nav: &[f64], hold_days: usize, target_ret_p
     };
 
     McStats {
+        n_paths,
+        is_fallback: false,
         hit_prob_pct: round1((hit_cnt as f64) * 100.0 / (n_paths as f64)),
         var95_dd_pct: round1(var95),
         cvar99_dd_pct: round1(cvar99),
@@ -1007,7 +1172,7 @@ fn rolling_goal_stats(
     target_ret_pct: f64,
 ) -> (f64, f64, f64, f64, f64, f64, usize, Option<f64>) {
     if nav.len() < 20 {
-        return (50.0, 50.0, 65.0, 5.0, -5.0, 18.0, 0, None);
+        return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, None);
     }
     // Same v2.5.0 short-window fallback rule so 24m+ never returns bogus 0.0%
     let eff_hold = if nav.len() <= hold_days + 5 {
@@ -1060,7 +1225,7 @@ fn rolling_goal_stats(
     }
     let cnt = end_rets.len();
     if cnt == 0 {
-        return (50.0, 50.0, 65.0, 5.0, -5.0, 18.0, 0, None);
+        return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, None);
     }
     end_rets.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let median = end_rets[cnt / 2];
@@ -1084,6 +1249,106 @@ fn rolling_goal_stats(
     )
 }
 
+/// Strictly causal selection & covariance weighting using ONLY dates 0..=max_date_idx (zero future leakage)
+fn select_and_optimize_at_cutoff(
+    lh: &CompactLakehouse,
+    req: &SolveRequest,
+    max_date_idx: usize,
+    tier: &str,
+    model: &str,
+    n_funds: usize,
+    universe: &str,
+    exclude_set: &HashSet<&str>,
+    include_set: &HashSet<&str>,
+) -> (Vec<FundStats>, Vec<f64>, usize) {
+    let min_days = if max_date_idx + 1 >= 360 { 180 } else { ((max_date_idx + 1) / 2).max(30) };
+    let all_stats_cut: Vec<FundStats> = (0..lh.meta.n_funds)
+        .map(|i| compute_fund_stats_up_to(lh, i, max_date_idx))
+        .collect();
+
+    let mut eligible: Vec<&FundStats> = all_stats_cut
+        .iter()
+        .filter(|s| {
+            if exclude_set.contains(s.code.as_str()) {
+                return false;
+            }
+            if include_set.contains(s.code.as_str()) {
+                return true;
+            }
+            if s.trading_days < min_days {
+                return false;
+            }
+            if universe == "index_only" {
+                let cb = canonical_bucket_id(&s.bucket);
+                s.is_index || cb == "pure_bond" || cb == "short_bond" || cb == "commodity_gold"
+            } else {
+                true
+            }
+        })
+        .collect();
+
+    eligible.sort_by(|a, b| {
+        b.quant_score
+            .partial_cmp(&a.quant_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.code.cmp(&b.code))
+    });
+
+    let eligible_cnt = eligible.len();
+    let max_cluster_cap = |cluster: &str| -> usize {
+        if tier == "C1" && cluster == "rates_bond" {
+            3
+        } else {
+            2
+        }
+    };
+
+    let mut chosen_refs: Vec<&FundStats> = Vec::with_capacity(n_funds);
+    let mut chosen_codes: HashSet<String> = HashSet::new();
+    let mut cluster_counts: HashMap<String, usize> = HashMap::new();
+
+    for inc in &req.include_codes {
+        if let Some(st) = eligible.iter().find(|s| &s.code == inc) {
+            if chosen_refs.len() < n_funds && chosen_codes.insert(st.code.clone()) {
+                *cluster_counts.entry(st.style_cluster.clone()).or_insert(0) += 1;
+                chosen_refs.push(*st);
+            }
+        }
+    }
+
+    let pref_buckets = preferred_buckets_for(tier, model);
+    for &b in &pref_buckets {
+        if chosen_refs.len() >= n_funds {
+            break;
+        }
+        if let Some(st) = eligible.iter().find(|s| {
+            canonical_bucket_id(&s.bucket) == b
+                && !chosen_codes.contains(&s.code)
+                && *cluster_counts.get(&s.style_cluster).unwrap_or(&0) < max_cluster_cap(&s.style_cluster)
+        }) {
+            chosen_codes.insert(st.code.clone());
+            *cluster_counts.entry(st.style_cluster.clone()).or_insert(0) += 1;
+            chosen_refs.push(*st);
+        }
+    }
+    for st in &eligible {
+        if chosen_refs.len() >= n_funds {
+            break;
+        }
+        if !chosen_codes.contains(&st.code)
+            && *cluster_counts.get(&st.style_cluster).unwrap_or(&0) < max_cluster_cap(&st.style_cluster)
+        {
+            chosen_codes.insert(st.code.clone());
+            *cluster_counts.entry(st.style_cluster.clone()).or_insert(0) += 1;
+            chosen_refs.push(*st);
+        }
+    }
+
+    let weights = optimize_model_weights_up_to(lh, &chosen_refs, tier, model, max_date_idx);
+    let chosen_owned: Vec<FundStats> = chosen_refs.into_iter().cloned().collect();
+    (chosen_owned, weights, eligible_cnt)
+}
+
 pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> (Value, Value) {
     let t0 = Instant::now();
     let tier = if ["C1", "C2", "C3", "C4", "C5"].contains(&req.risk_level.as_str()) {
@@ -1101,79 +1366,33 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
     let exclude_set: HashSet<&str> = req.exclude_codes.iter().map(|s| s.as_str()).collect();
     let include_set: HashSet<&str> = req.include_codes.iter().map(|s| s.as_str()).collect();
 
-    let all_stats: Vec<FundStats> = (0..lh.meta.n_funds)
+    // 1. Strict 70%/30% temporal cutoff BEFORE candidate selection & covariance weighting (ZERO tail leakage!)
+    let has_strict_split = lh.meta.n_dates >= 260;
+    let train_cutoff_idx = if has_strict_split {
+        (((lh.meta.n_dates as f64) * 0.70).floor() as usize).saturating_sub(1)
+    } else {
+        lh.meta.n_dates.saturating_sub(1)
+    };
+    let (chosen_train, weights, eligible_cnt) = select_and_optimize_at_cutoff(
+        lh,
+        req,
+        train_cutoff_idx,
+        tier,
+        model,
+        n_funds,
+        universe,
+        &exclude_set,
+        &include_set,
+    );
+
+    // Refresh latest display stats (e.g. latest NAV / day change) for the ALREADY-FROZEN chosen funds
+    let all_stats_full: Vec<FundStats> = (0..lh.meta.n_funds)
         .map(|i| compute_fund_stats(lh, i))
         .collect();
-
-    let mut eligible: Vec<&FundStats> = all_stats
+    let chosen: Vec<&FundStats> = chosen_train
         .iter()
-        .filter(|s| {
-            if exclude_set.contains(s.code.as_str()) {
-                return false;
-            }
-            if include_set.contains(s.code.as_str()) {
-                return true;
-            }
-            if s.trading_days < 180 {
-                return false;
-            }
-            if universe == "index_only" {
-                s.is_index || s.bucket == "bond" || s.bucket == "short_bond" || s.bucket == "gold_commodity"
-            } else {
-                true
-            }
-        })
+        .map(|s| &all_stats_full[s.idx])
         .collect();
-
-    eligible.sort_by(|a, b| {
-        b.quant_score
-            .partial_cmp(&a.quant_score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    // 1. Honor include_codes first, then fill by bucket priority with style-cluster cap (max 2 per cluster)
-    let mut chosen: Vec<&FundStats> = Vec::with_capacity(n_funds);
-    let mut chosen_codes: HashSet<String> = HashSet::new();
-    let mut cluster_counts: HashMap<String, usize> = HashMap::new();
-
-    for inc in &req.include_codes {
-        if let Some(st) = eligible.iter().find(|s| &s.code == inc) {
-            if chosen.len() < n_funds && chosen_codes.insert(st.code.clone()) {
-                *cluster_counts.entry(st.style_cluster.clone()).or_insert(0) += 1;
-                chosen.push(*st);
-            }
-        }
-    }
-
-    let pref_buckets = preferred_buckets_for(tier, model);
-    for &b in &pref_buckets {
-        if chosen.len() >= n_funds {
-            break;
-        }
-        if let Some(st) = eligible.iter().find(|s| {
-            s.bucket == b
-                && !chosen_codes.contains(&s.code)
-                && *cluster_counts.get(&s.style_cluster).unwrap_or(&0) < 2
-        }) {
-            chosen_codes.insert(st.code.clone());
-            *cluster_counts.entry(st.style_cluster.clone()).or_insert(0) += 1;
-            chosen.push(*st);
-        }
-    }
-    // Second pass if more slots needed
-    for st in &eligible {
-        if chosen.len() >= n_funds {
-            break;
-        }
-        if !chosen_codes.contains(&st.code) && *cluster_counts.get(&st.style_cluster).unwrap_or(&0) < 2 {
-            chosen_codes.insert(st.code.clone());
-            *cluster_counts.entry(st.style_cluster.clone()).or_insert(0) += 1;
-            chosen.push(*st);
-        }
-    }
-
-    // 2. True covariance-driven 4-model optimization (ERC / MinVar / Dividend-Core / Barbell)
-    let weights = optimize_model_weights(lh, &chosen, tier, model);
 
     // Enforce exact 100.0% sum in percentage display
     let mut weight_pcts: Vec<f64> = weights.iter().map(|w| round1(w * 100.0)).collect();
@@ -1188,13 +1407,13 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
         .map(|(i, s)| (s.idx, weight_pcts[i] / 100.0))
         .collect();
 
-    // 3. Real-NAV backtest + PCR + Benchmarks
+    // 3. Real-NAV backtest + PCR + Benchmarks (canonical buckets!)
     let (valid_dates, full_nav) = simulate_portfolio_nav(lh, &selected_pairs);
     let (pcrs, port_vol_pct) = compute_pcr_and_vol(lh, &valid_dates, &selected_pairs);
 
-    let hs300_idx = find_benchmark_idx(&all_stats, "broad_index", "沪深300");
-    let div_idx = find_benchmark_idx(&all_stats, "dividend_low_vol", "红利");
-    let bond_idx = find_benchmark_idx(&all_stats, "bond", "债");
+    let hs300_idx = find_benchmark_idx(&all_stats_full, "broad_index", "沪深300");
+    let div_idx = find_benchmark_idx(&all_stats_full, "dividend_value", "红利");
+    let bond_idx = find_benchmark_idx(&all_stats_full, "pure_bond", "纯债");
 
     let full_hs300 = extract_aligned_benchmark(lh, &valid_dates, hs300_idx);
     let full_div = extract_aligned_benchmark(lh, &valid_dates, div_idx);
@@ -1262,66 +1481,138 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
     let (y1_ret, y1_cagr, y1_mdd, y1_sharpe) = compute_curve_metrics(&full_nav[y1_start..]);
     let (all_ret, all_cagr, all_mdd, all_sharpe) = compute_curve_metrics(&full_nav);
 
-    // Rolling goal & strict 70/30 OOS
+    // Rolling goal & TRUE strict 70/30 OOS (weights were fitted ONLY on <= train_cutoff_idx!)
     let hold_days = ((req.horizon_months as f64) * 21.0).round() as usize;
     let (hit_rate, end_hit_rate, no_loss_rate, med_ret, p05_ret, p95_ret, win_cnt, avg_reach_m) =
         rolling_goal_stats(&full_nav, hold_days, req.target_return_pct);
-    let oos_split = ((full_nav.len() as f64) * 0.70) as usize;
-    let oos_nav = if oos_split + 25 < full_nav.len() {
-        &full_nav[oos_split..]
+    let dynamic_monthly_wr = compute_monthly_win_rate_pct(lh, &valid_dates, &full_nav);
+
+    let oos_start_pos = valid_dates.iter().position(|&d| d > train_cutoff_idx);
+    let (oos_hit_opt, oos_cagr_opt, oos_mdd_opt, oos_is_fallback) = if let Some(sp) = oos_start_pos {
+        let oos_nav = &full_nav[sp..];
+        if oos_nav.len() >= 25 {
+            let (oh, _, _, _, _, _, ocnt, _) = rolling_goal_stats(oos_nav, hold_days, req.target_return_pct);
+            let (_, o_cagr, o_mdd, _) = compute_curve_metrics(oos_nav);
+            if ocnt > 0 {
+                (Some(oh), Some(o_cagr), Some(o_mdd), false)
+            } else {
+                (None, Some(o_cagr), Some(o_mdd), true)
+            }
+        } else {
+            (None, None, None, true)
+        }
     } else {
-        &full_nav[..]
+        (None, None, None, true)
     };
-    let (oos_hit, _, _, _, _, _, _, _) = rolling_goal_stats(oos_nav, hold_days, req.target_return_pct);
     let mc_stats = run_block_bootstrap_mc(&full_nav, hold_days, req.target_return_pct);
 
-    // Multi-regime Walk-Forward splits (2021-2026 including 2022 bear market)
+    // TRUE Multi-regime Walk-Forward splits: at EACH cutoff, RE-SELECT & RE-WEIGHT strictly using <= cutoff!
     let cutoffs = ["2021-12-31", "2022-12-31", "2023-12-31", "2024-12-31", "2025-06-30"];
     let mut wf_splits = Vec::new();
     let mut wf_pos_cnt = 0usize;
+    let mut wf_hit_cnt = 0usize;
     let mut wf_ret_sum = 0.0_f64;
     let mut wf_worst_mdd = 0.0_f64;
     let mut wf_bear_rets = Vec::new();
 
     for &cut in &cutoffs {
-        if let Some(pos) = valid_dates.iter().position(|&d| lh.meta.dates[d].as_str() > cut) {
-            let end_pos = (pos + 250).min(full_nav.len());
-            if end_pos > pos + 30 {
-                let seg = &full_nav[pos..end_pos];
-                let (s_ret, s_ann, s_mdd, _) = compute_curve_metrics(seg);
-                let test_start = lh.meta.dates[valid_dates[pos]].clone();
-                let test_end = lh.meta.dates[valid_dates[end_pos - 1]].clone();
-                if s_ret > 0.0 {
-                    wf_pos_cnt += 1;
-                }
-                wf_ret_sum += s_ret;
-                if s_mdd < wf_worst_mdd {
-                    wf_worst_mdd = s_mdd;
-                }
-                if test_start.starts_with("2022") || test_start.starts_with("2023") {
-                    wf_bear_rets.push(s_ret);
-                }
-                wf_splits.push(json!({
-                    "train_cutoff": cut,
-                    "test_start": test_start,
-                    "test_end": test_end,
-                    "test_days": end_pos - pos,
-                    "realized_return_pct": s_ret,
-                    "realized_ann_return_pct": s_ann,
-                    "realized_mdd_pct": s_mdd,
-                    "positive": s_ret > 0.0,
-                    "hit_target": s_ret >= req.target_return_pct * ((end_pos - pos) as f64 / hold_days.max(1) as f64)
-                }));
+        if let Some(cut_idx) = lh.meta.dates.iter().rposition(|d| d.as_str() <= cut) {
+            if cut_idx < 240 || cut_idx + 35 >= lh.meta.n_dates {
+                continue;
             }
+            let (wf_chosen, wf_weights, _) = select_and_optimize_at_cutoff(
+                lh,
+                req,
+                cut_idx,
+                tier,
+                model,
+                n_funds,
+                universe,
+                &exclude_set,
+                &include_set,
+            );
+            if wf_chosen.len() < 3 || wf_chosen.len() != wf_weights.len() {
+                continue;
+            }
+            let wf_pairs: Vec<(usize, f64)> = wf_chosen
+                .iter()
+                .zip(wf_weights.iter())
+                .map(|(s, &w)| (s.idx, w))
+                .collect();
+            let fut_start = cut_idx + 1;
+            let fut_end = (cut_idx + 250).min(lh.meta.n_dates - 1);
+            let (wf_dates, wf_nav) = simulate_portfolio_nav_range(lh, &wf_pairs, fut_start, fut_end);
+            if wf_nav.len() < 30 {
+                continue;
+            }
+            let (s_ret, s_ann, s_mdd, _) = compute_curve_metrics(&wf_nav);
+            let test_start = lh.meta.dates[*wf_dates.first().unwrap()].clone();
+            let test_end = lh.meta.dates[*wf_dates.last().unwrap()].clone();
+            let hit_t = s_ret >= req.target_return_pct * ((wf_nav.len() as f64) / hold_days.max(1) as f64);
+            if s_ret > 0.0 {
+                wf_pos_cnt += 1;
+            }
+            if hit_t {
+                wf_hit_cnt += 1;
+            }
+            wf_ret_sum += s_ret;
+            if s_mdd < wf_worst_mdd {
+                wf_worst_mdd = s_mdd;
+            }
+            if test_start.starts_with("2022") || test_start.starts_with("2023") {
+                wf_bear_rets.push(s_ret);
+            }
+            let sel_codes: Vec<String> = wf_chosen.iter().map(|s| s.code.clone()).collect();
+            wf_splits.push(json!({
+                "train_cutoff": cut,
+                "test_start": test_start,
+                "test_end": test_end,
+                "test_days": wf_nav.len(),
+                "realized_return_pct": s_ret,
+                "realized_ann_return_pct": s_ann,
+                "realized_mdd_pct": s_mdd,
+                "positive": s_ret > 0.0,
+                "hit_target": hit_t,
+                "selected_codes": sel_codes
+            }));
         }
     }
-    let wf_n = wf_splits.len().max(1);
-    let wf_pos_rate = round1((wf_pos_cnt as f64) * 100.0 / (wf_n as f64));
-    let wf_avg_ret = round1(wf_ret_sum / (wf_n as f64));
-    let wf_bear_avg = if wf_bear_rets.is_empty() {
-        0.0
+    let wf_is_fallback = wf_splits.is_empty();
+    let wf_pos_rate_opt = if wf_is_fallback {
+        None
     } else {
-        round1(wf_bear_rets.iter().sum::<f64>() / (wf_bear_rets.len() as f64))
+        Some(round1((wf_pos_cnt as f64) * 100.0 / (wf_splits.len() as f64)))
+    };
+    let wf_hit_rate_opt = if wf_is_fallback {
+        None
+    } else {
+        Some(round1((wf_hit_cnt as f64) * 100.0 / (wf_splits.len() as f64)))
+    };
+    let wf_avg_ret_opt = if wf_is_fallback {
+        None
+    } else {
+        Some(round1(wf_ret_sum / (wf_splits.len() as f64)))
+    };
+    let wf_bear_avg_opt = if wf_bear_rets.is_empty() {
+        None
+    } else {
+        Some(round1(wf_bear_rets.iter().sum::<f64>() / (wf_bear_rets.len() as f64)))
+    };
+
+    // Conservative live expected CAGR anchor (index_only 0.85x, full_market 0.70x survivorship haircut)
+    let haircut_mult = if universe == "index_only" { 0.85 } else { 0.70 };
+    let haircut_pct = if universe == "index_only" { 15.0 } else { 30.0 };
+    let anchor_cagr = match oos_cagr_opt {
+        Some(oc) if oc > 0.0 => all_cagr.min(oc),
+        _ => all_cagr,
+    };
+    let cons_high = round1((anchor_cagr * haircut_mult).clamp(1.5, 20.0));
+    let cons_low = round1((cons_high * 0.72).max(1.0));
+    let conservative_expected_cagr_range = [cons_low, cons_high];
+    let survivorship_bias_warning = if universe == "full_market" {
+        "当前为【全市场含主动】模式：主动基金存在显著幸存者偏差与经理风格漂移风险，历史回测年化易系统性高估（已施加 30% 保守折扣）；普通投资者建议优先使用默认「低费指数核心 (index_only)」以降低选美偏差与费用损耗。"
+    } else {
+        "当前为默认【低费指数核心 (index_only)】模式：零主动选美与风格漂移，已按 15% 摩擦与实盘偏差折扣锚定保守预期区间。"
     };
 
     let req_cagr = round1(
@@ -1353,7 +1644,7 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
         let pcr = pcrs.get(i).copied().unwrap_or(wp);
         let cls_key = match st.style_cluster.as_str() {
             "rates_bond" => "bond",
-            "gold_commodity" => "gold",
+            "gold_commodity" | "other_commodity" => "gold",
             "us_global" | "hk_offshore" => "global",
             _ => "equity",
         };
@@ -1433,7 +1724,7 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
         .unwrap_or_else(|| models[0].clone());
 
     let solver_audit = json!({
-        "engine_version": "AGY2 Rust Quant Core v2.6.0 (ERC + 1000-Path Block-Bootstrap MC)",
+        "engine_version": format!("AGY2 Rust Quant Core v2.9.0 (ERC + {}-Path Hybrid CBB+t5 MC)", mc_stats.n_paths),
         "universe_mode": universe,
         "lakehouse_enabled": true,
         "solver_algorithm": match model {
@@ -1442,8 +1733,8 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
             "barbell_growth" => "Defensive Anchor + High-Sharpe Barbell Optimizer (Pure Rust)",
             _ => "Iterative Equal Risk Contribution (ERC) Covariance Solver (Pure Rust)",
         },
-        "math_summary": format!("基于 {} 只真复权基金 float32 协方差矩阵迭代求解 + 1000路径 Block-Bootstrap 蒙特卡洛", lh.meta.n_funds),
-        "candidates_screened": eligible.len(),
+        "math_summary": format!("基于 {} 只真复权基金 float32 严格70/30切点协方差求解 + {}路径 Block-Bootstrap 蒙特卡洛", lh.meta.n_funds, mc_stats.n_paths),
+        "candidates_screened": eligible_cnt,
         "history_trading_days": valid_dates.len(),
         "history_range": format!("{} ~ {}", common_start, common_end),
         "real_nav_common_start": common_start,
@@ -1452,15 +1743,23 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
         "target_annual_return_pct": req_cagr,
         "tier_max_drawdown_cap_pct": tier_max_dd_cap(tier),
         "ten_dim_equity_tilt_pct": 0.0,
-        "oos_method": "严格 70/30 样本外 + 2021-2026 跨牛熊 Walk-Forward",
-        "oos_conditional_win_rate_pct": oos_hit,
-        "wf_oos_positive_rate_pct": wf_pos_rate,
-        "wf_avg_return_pct": wf_avg_ret,
-        "wf_worst_mdd_pct": wf_worst_mdd,
-        "wf_bear_avg_return_pct": wf_bear_avg,
+        "oos_method": "strict_70_30_and_true_walk_forward",
+        "oos_is_fallback": oos_is_fallback,
+        "oos_conditional_win_rate_pct": oos_hit_opt,
+        "strict_oos_cagr_pct": oos_cagr_opt,
+        "strict_oos_mdd_pct": oos_mdd_opt,
+        "conservative_expected_cagr_range": conservative_expected_cagr_range,
+        "selection_bias_haircut_pct": haircut_pct,
+        "survivorship_bias_warning": survivorship_bias_warning,
+        "wf_is_fallback": wf_is_fallback,
+        "wf_oos_positive_rate_pct": wf_pos_rate_opt,
+        "wf_avg_return_pct": wf_avg_ret_opt,
+        "wf_worst_mdd_pct": if wf_is_fallback { Value::Null } else { json!(wf_worst_mdd) },
+        "wf_bear_avg_return_pct": wf_bear_avg_opt,
         "wf_bear_split_count": wf_bear_rets.len(),
         "survivorship_bias_disclaimer": "历史净值取自存续场外基金湖仓，仅供概率边界与风险预算参考，不构成未来收益承诺。",
-        "monte_carlo_paths": 1000,
+        "monte_carlo_paths": mc_stats.n_paths,
+        "mc_is_fallback": mc_stats.is_fallback,
         "monte_carlo_prob_pct": mc_stats.hit_prob_pct,
         "portfolio_vol_annual_pct": port_vol_pct,
         "max_risk_pcr_pct": round1(max_pcr),
@@ -1477,8 +1776,8 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
         "total_market_funds": 28350,
         "compliant_screened_funds": lh.meta.n_funds,
         "elite_lakehouse_funds": lh.meta.n_funds,
-        "eligible_depth_funds": eligible.len(),
-        "shortlisted_candidates": eligible.len().min(36),
+        "eligible_depth_funds": eligible_cnt,
+        "shortlisted_candidates": eligible_cnt.min(36),
         "final_selected_funds": chosen.len(),
         "lakehouse_latest_date": lh.meta.end_date
     });
@@ -1531,25 +1830,35 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
             "feasibility_level": feas_level,
             "historical_hit_rate_pct": hit_rate,
             "end_of_period_hit_rate_pct": end_hit_rate,
-            "conditional_win_rate_pct": oos_hit,
+            "conditional_win_rate_pct": oos_hit_opt,
             "monte_carlo_prob_pct": mc_stats.hit_prob_pct,
             "no_loss_rate_pct": no_loss_rate,
             "windows_tested": win_cnt,
+            "is_fallback": win_cnt == 0,
             "median_return_pct": med_ret,
             "p05_worst_return_pct": p05_ret,
             "p95_best_return_pct": p95_ret,
-            "avg_reach_months": avg_reach_m
+            "avg_reach_months": avg_reach_m,
+            "conservative_expected_cagr_range": conservative_expected_cagr_range,
+            "selection_bias_haircut_pct": haircut_pct
         },
+        "conservative_expected_cagr_range": conservative_expected_cagr_range,
+        "selection_bias_haircut_pct": haircut_pct,
+        "survivorship_bias_warning": survivorship_bias_warning,
         "solver_audit": solver_audit,
         "walk_forward_audit": {
-            "method": "多周期跨牛熊滚动盲测 (2021~2026)",
-            "strict_70_30_oos_winrate_pct": oos_hit,
-            "wf_oos_winrate_pct": oos_hit,
-            "wf_oos_positive_rate_pct": wf_pos_rate,
-            "wf_avg_return_pct": wf_avg_ret,
-            "wf_worst_mdd_pct": wf_worst_mdd,
+            "method": "严格历史切点重训 Walk-Forward 盲测 (2021~2026)",
+            "is_fallback": wf_is_fallback,
+            "strict_70_30_oos_winrate_pct": oos_hit_opt,
+            "wf_oos_winrate_pct": wf_hit_rate_opt,
+            "wf_oos_positive_rate_pct": wf_pos_rate_opt,
+            "wf_avg_return_pct": wf_avg_ret_opt,
+            "wf_worst_mdd_pct": if wf_is_fallback { Value::Null } else { json!(wf_worst_mdd) },
             "splits": wf_splits,
-            "note": format!("覆盖 2022 熊市压力期（{} 组，均收益 {:+.1}%）", wf_bear_rets.len(), wf_bear_avg)
+            "note": match wf_bear_avg_opt {
+                Some(ba) => format!("覆盖 2022-2023 熊市压力期（{} 组，均收益 {:+.1}%）", wf_bear_rets.len(), ba),
+                None => "当前样本区间未覆盖足够历史切点".to_string(),
+            }
         },
         "survivorship_bias_disclaimer": "候选池仅含当前存续基金，已清盘基金未纳入，历史收益可能偏高；仅供参考，不构成投资承诺。",
         "constraint_audit": {
@@ -1562,7 +1871,7 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
         "allocation_logic_summary": {
             "headline": format!("{} · {}（{} 只场外基金纯本地实算）", tier, model_meta["name"].as_str().unwrap_or("均衡模型"), chosen.len()),
             "steps": [
-                format!("1. 从本地 {} 只净化场外湖仓按 {} 筛选 {} 只达标候选", lh.meta.n_funds, if universe == "index_only" { "低费指数核心" } else { "全市场含主动" }, eligible.len()),
+                format!("1. 从本地 {} 只净化场外湖仓按 {} 筛选 {} 只达标候选（严格前 70% 训练集）", lh.meta.n_funds, if universe == "index_only" { "低费指数核心" } else { "全市场含主动" }, eligible_cnt),
                 "2. 强制执行同源风格簇去重（合并 A 股红利与港股银行至 dividend_bank 簇）",
                 format!("3. 按 {} 风险预算实施反波动率加权，组合年化波动 {:.1}%，最大单基风险贡献 {:.1}%", tier, port_vol_pct, max_pcr)
             ],
@@ -1625,6 +1934,7 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
             "hs300_mdd_pct": h_mdd,
             "win_rate_label": format!("{}个月滚窗达标率", req.horizon_months),
             "win_rate_pct": hit_rate,
+            "monthly_win_rate_pct": dynamic_monthly_wr,
             "win_rate_detail": format!("检验 {} 个历史滚动窗口，正收益概率 {:.1}%", win_cnt, no_loss_rate),
             "sharpe_ratio": p_sharpe,
             "trading_days": n_pts
@@ -1989,22 +2299,25 @@ fn build_extreme_cycle_analysis(
         .unwrap_or(5.5);
     let erp_pctile = round1(((erp_val - 2.0) / 5.5 * 100.0).clamp(15.0, 95.0));
 
+    let tail_paths_count = if mc.n_paths > 0 { (mc.n_paths / 20).max(1) } else { 0 };
     json!({
         "status": "ready",
         "date_range": format!("{} ~ {}", lh.meta.dates[valid_dates[0]], lh.meta.dates[*valid_dates.last().unwrap()]),
         "trading_days_analyzed": nav.len(),
         "plain_headline": format!(
-            "1000 路径真蒙特卡洛 CVaR99 回撤 -{:.1}%，历史最深实盘回撤 -{:.1}%，平均约 {:.1} 个月修复前高。",
+            "{} 路径真蒙特卡洛 CVaR99 回撤 -{:.1}%，历史最深实盘回撤 -{:.1}%，平均约 {:.1} 个月修复前高。",
+            mc.n_paths,
             mc.cvar99_dd_pct,
             worst_dd_abs,
             avg_uw as f64 / 21.0
         ),
         "expected_recovery": {
-            "n_simulations": 1000,
+            "n_simulations": mc.n_paths,
+            "is_fallback": mc.is_fallback,
             "horizon_days": 750,
             "extreme_shock_var95_pct": mc.var95_dd_pct,
             "extreme_shock_cvar99_pct": mc.cvar99_dd_pct,
-            "tail_paths_count": 50,
+            "tail_paths_count": tail_paths_count,
             "recovery_prob_within_3y_pct": mc.recovery_prob_3y_pct,
             "trough_to_recovery_tdays": {
                 "normal_median": mc.t2r_p50,
@@ -2277,9 +2590,10 @@ pub fn build_fund_detail(
 
     let perf_for = |days: usize, label: &str| -> Value {
         let ret = if series.len() > days && series[series.len() - 1 - days].1 > 0.0 {
-            round2((st.latest_nav / series[series.len() - 1 - days].1 - 1.0) * 100.0)
+            json!(round2((st.latest_nav / series[series.len() - 1 - days].1 - 1.0) * 100.0))
         } else {
-            round2(st.ann_return_pct)
+            // 年限不足时严禁用年化收益冒充 3 年累计收益，诚实返回 null
+            Value::Null
         };
         json!({"period": label, "fund_return_pct": ret, "benchmark_return_pct": null, "excess_return_pct": null})
     };

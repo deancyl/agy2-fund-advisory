@@ -9,10 +9,14 @@ AGY2 Forward Audit Logger & OOS Verdict Tracker (G29 样本外前瞻验真独立
 
 import os
 import json
+import hashlib
+import subprocess
 from datetime import datetime, date
 from pathlib import Path
-from typing import List, Dict, Any, Optional
-from runtime_paths import get_data_dir
+from typing import List, Dict, Any, Optional, Union
+from runtime_paths import get_data_dir, get_workspace_root
+
+STRATEGY_VERSION_TAG = "2.9.0"
 
 _DEFAULT_PRIMARY_LOG_PATH = get_data_dir() / "forward_decision_audit.jsonl"
 _DEFAULT_SECONDARY_LOG_PATH = get_data_dir() / "oos_verdict_ledger.jsonl"
@@ -94,13 +98,130 @@ def load_decision_audit_log(filepath: Optional[Path] = None) -> List[Dict[str, A
     return records
 
 
+def _resolve_git_sha() -> str:
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(get_workspace_root()),
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        )
+        return out.decode("utf-8", errors="ignore").strip() or "unknown"
+    except Exception:
+        return "unknown"
+
+
+def compute_entry_sha256(record: Dict[str, Any]) -> str:
+    """对单条审计记录（排除 entry_sha256 自身）执行规范化 SHA256 哈希。"""
+    payload = {k: v for k, v in record.items() if k != "entry_sha256"}
+    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def verify_hash_chain(source: Optional[Union[Path, List[Dict[str, Any]]]] = None) -> Dict[str, Any]:
+    """
+    核验前瞻审计日志的密码学 SHA256 哈希链完整性。
+    篡改任意 1 字节（含破坏 JSON 语法）、截断链首或破坏 prev_sha256 链接即返回 valid=False 与首处损坏索引。
+    兼容早期未带 entry_sha256 字段的只读历史行（从首条带哈希记录起严格校验 GENESIS 与链式一致）。
+    """
+    if isinstance(source, list):
+        records = source
+    else:
+        target = Path(source) if source is not None else _resolve_primary_log()
+        if not target.exists():
+            if source is None and _resolve_secondary_log().exists():
+                target = _resolve_secondary_log()
+            else:
+                return {
+                    "valid": True,
+                    "total_records": 0,
+                    "hashed_count": 0,
+                    "head_sha256": None,
+                    "broken_index": None,
+                    "reason": "ok",
+                }
+        records = []
+        try:
+            with open(target, "r", encoding="utf-8") as f:
+                for line_idx, line in enumerate(f):
+                    line_str = line.strip()
+                    if not line_str:
+                        continue
+                    try:
+                        records.append(json.loads(line_str))
+                    except Exception as exc:
+                        return {
+                            "valid": False,
+                            "checked": len(records) + 1,
+                            "hashed_count": 0,
+                            "broken_index": len(records),
+                            "reason": f"malformed_json at line {line_idx + 1}: {exc}",
+                        }
+        except Exception as exc:
+            return {
+                "valid": False,
+                "checked": 0,
+                "hashed_count": 0,
+                "broken_index": 0,
+                "reason": f"read_error: {exc}",
+            }
+
+    hashed_count = 0
+    prev_hash: Optional[str] = None
+    for idx, rec in enumerate(records):
+        if not isinstance(rec, dict):
+            return {"valid": False, "checked": idx + 1, "hashed_count": hashed_count, "broken_index": idx, "reason": "non_dict_entry"}
+        if "entry_sha256" not in rec:
+            continue
+        expected_prev = prev_hash if prev_hash is not None else "GENESIS"
+        actual_prev = str(rec.get("prev_sha256") or "")
+        if actual_prev != expected_prev:
+            return {
+                "valid": False,
+                "checked": idx + 1,
+                "hashed_count": hashed_count,
+                "broken_index": idx,
+                "reason": f"prev_sha256 mismatch at index {idx}: expected {expected_prev}, got {actual_prev}",
+            }
+        calc = compute_entry_sha256(rec)
+        stored = str(rec.get("entry_sha256") or "")
+        if calc != stored:
+            return {
+                "valid": False,
+                "checked": idx + 1,
+                "hashed_count": hashed_count,
+                "broken_index": idx,
+                "reason": f"entry_sha256 tampered at index {idx}",
+            }
+        prev_hash = stored
+        hashed_count += 1
+    return {
+        "valid": True,
+        "total_records": len(records),
+        "hashed_count": hashed_count,
+        "head_sha256": prev_hash,
+        "broken_index": None,
+        "reason": "ok",
+    }
+
+
 def append_daily_decision_snapshot(record: Dict[str, Any]) -> bool:
     """
     以只读追加模式写入当日投资裁决快照。
-    严格执行同日不可篡改规则：同交易日仅写入 1 条原始快照，禁止事后修改覆盖！
+    硬拒绝 target_weights 为空或 hs300_point <= 0 的脏快照；
+    同交易日仅写入 1 条原始快照（不可篡改），并追加密码学 SHA256 哈希链字段。
     """
     _ensure_data_dir()
     t_date = str(record.get("date") or record.get("trade_date") or datetime.now().strftime("%Y-%m-%d"))
+
+    weights_clean = {
+        str(k): float(v)
+        for k, v in (record.get("target_weights") or {}).items()
+        if v is not None and float(v) > 0.0
+    }
+    hs300_val = float(record.get("c300_close") or record.get("hs300_point") or 0.0)
+    if not weights_clean or hs300_val <= 0.0:
+        return False
 
     # 查重：若当日已有记录，原样保护退出
     existing = load_decision_audit_log(_resolve_primary_log())
@@ -109,18 +230,28 @@ def append_daily_decision_snapshot(record: Dict[str, Any]) -> bool:
         if r_d == t_date:
             return False
 
+    prev_sha = "GENESIS"
+    for r in reversed(existing):
+        if isinstance(r, dict) and r.get("entry_sha256"):
+            prev_sha = str(r["entry_sha256"])
+            break
+
     clean_rec = {
         "date": t_date,
         "trade_date": t_date,
         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "strategy_version": str(record.get("strategy_version") or STRATEGY_VERSION_TAG),
+        "git_sha": str(record.get("git_sha") or _resolve_git_sha()),
         "market_regime": str(record.get("regime") or record.get("market_regime") or "NEUTRAL"),
         "verdict_action": str(record.get("verdict_action") or record.get("action") or "HOLD"),
-        "target_weights": dict(record.get("target_weights") or {}),
+        "target_weights": weights_clean,
         "fund_nav_snapshot": dict(record.get("fund_nav_snapshot") or {}),
-        "c300_close": float(record.get("c300_close") or record.get("hs300_point") or 0.0),
-        "hs300_point": float(record.get("c300_close") or record.get("hs300_point") or 0.0),
+        "c300_close": hs300_val,
+        "hs300_point": hs300_val,
         "data_health_status": record.get("data_health_status", {"all_passed": True}),
+        "prev_sha256": prev_sha,
     }
+    clean_rec["entry_sha256"] = compute_entry_sha256(clean_rec)
 
     for p in [_resolve_primary_log(), _resolve_secondary_log()]:
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -348,3 +479,7 @@ class OOSVerdictTracker:
     @staticmethod
     def evaluate(nav_map: Optional[Dict[str, float]] = None, hs300: Optional[float] = None) -> Dict[str, Any]:
         return evaluate_forward_performance(nav_map, hs300)
+
+    @staticmethod
+    def verify_chain(source: Optional[Union[Path, List[Dict[str, Any]]]] = None) -> Dict[str, Any]:
+        return verify_hash_chain(source)

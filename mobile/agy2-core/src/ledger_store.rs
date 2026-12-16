@@ -1,10 +1,11 @@
 use crate::compact_bundle::CompactLakehouse;
 use crate::live_net::{self, LiveFundQuote};
-use crate::quant_engine::{evaluate_weights_goal_analysis, round1, round2, round4};
+use crate::quant_engine::{canonical_bucket_id, evaluate_weights_goal_analysis, round1, round2, round4};
 use chrono::{Datelike, FixedOffset, Local, NaiveDate, Timelike, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -594,10 +595,24 @@ impl LocalLedgerStore {
             .unwrap_or_default()
     }
 
-    pub fn append_forward_audit(&self, entry: Value) {
+    pub fn append_forward_audit(&self, mut entry: Value) {
         let mut logs = self.load_forward_audit();
+        let prev_sha = logs
+            .first()
+            .and_then(|v| v.get("entry_sha256").and_then(|s| s.as_str()))
+            .unwrap_or("GENESIS")
+            .to_string();
+        if let Some(obj) = entry.as_object_mut() {
+            obj.insert("prev_sha256".to_string(), json!(prev_sha));
+            obj.remove("entry_sha256");
+            let canonical_payload = serde_json::to_string(&Value::Object(obj.clone())).unwrap_or_default();
+            let mut hasher = Sha256::new();
+            hasher.update(canonical_payload.as_bytes());
+            let entry_sha = format!("{:x}", hasher.finalize());
+            obj.insert("entry_sha256".to_string(), json!(entry_sha));
+        }
         logs.insert(0, entry);
-        logs.truncate(30);
+        logs.truncate(730);
         let _ = fs::write(self.audit_log_path(), serde_json::to_string_pretty(&logs).unwrap_or_default());
     }
 
@@ -607,18 +622,19 @@ impl LocalLedgerStore {
     }
 }
 
-/// 4-tier asset-class adaptive take-profit thresholds (100% parity with Python v2.5.0)
+/// 4-tier asset-class adaptive take-profit thresholds (100% parity with Python v2.9.0 canonical 13 buckets + legacy aliases)
 pub fn adaptive_take_profit_profile(fund_name: &str, bucket_10: &str) -> (f64, f64, &'static str) {
     let n = fund_name;
-    if bucket_10 == "short_bond" || bucket_10 == "bond" || n.contains("短债") || n.contains("纯债") || n.contains("国债") {
+    let canon = canonical_bucket_id(bucket_10);
+    if canon == "short_bond" || canon == "pure_bond" || n.contains("短债") || n.contains("纯债") || n.contains("国债") {
         return (6.0, 1.5, "纯债底仓");
     }
-    if bucket_10 == "bond_plus" || n.contains("固收") || n.contains("二级债") || n.contains("双债") || n.contains("裕祥") {
+    if canon == "fixed_income_plus" || n.contains("固收") || n.contains("二级债") || n.contains("双债") || n.contains("裕祥") {
         return (10.0, 3.0, "固收+增强");
     }
-    if bucket_10 == "sector_tech"
-        || bucket_10 == "tech_growth"
-        || bucket_10 == "hk_offshore"
+    if canon == "sector_theme_index"
+        || canon == "active_sector_growth"
+        || canon == "hk_offshore"
         || n.contains("科技")
         || n.contains("芯片")
         || n.contains("人工智能")

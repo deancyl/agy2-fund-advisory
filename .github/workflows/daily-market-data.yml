@@ -2,12 +2,26 @@ name: Daily Public Market Data Pipeline
 
 on:
   schedule:
-    # 工作日 13:40 UTC = 北京时间 21:40（公募收盘官方净值全量公布后）
-    - cron: '40 13 * * 1-5'
+    # 主触发窗：工作日 14:15 UTC = 北京时间 22:15（公募收盘官方净值全量公布后）
+    - cron: '15 14 * * 1-5'
+    # 补偿窗：工作日 16:30 UTC = 北京时间 00:30（抗 GitHub Actions cron 漂移与东财延迟）
+    - cron: '30 16 * * 1-5'
+    # 最终兜底窗：次日 00:30 UTC = 北京时间 08:30（次日开盘前幂等补齐）
+    - cron: '30 0 * * 2-6'
   workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: 'Force rebuild even if latest completed trade date is already published'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
+
+concurrency:
+  group: daily-market-data-pipeline
+  cancel-in-progress: false
 
 env:
   TZ: Asia/Shanghai
@@ -16,7 +30,7 @@ env:
 jobs:
   build-verify-and-publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,7 +46,37 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pytest
 
+      - name: Prepare immutable oos-ledger orphan branch worktree
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          rm -rf /tmp/oos_ledger_repo
+          mkdir -p /tmp/oos_ledger_repo
+          REMOTE_URL="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          if git ls-remote --heads "$REMOTE_URL" oos-ledger | grep -q "refs/heads/oos-ledger"; then
+            git clone --depth=50 --branch oos-ledger "$REMOTE_URL" /tmp/oos_ledger_repo
+            echo "[OK] Checked out existing oos-ledger branch."
+          else
+            git init /tmp/oos_ledger_repo
+            git -C /tmp/oos_ledger_repo checkout --orphan oos-ledger
+            git -C /tmp/oos_ledger_repo remote add origin "$REMOTE_URL"
+            echo "[INFO] Initialized fresh orphan oos-ledger branch."
+          fi
+
+      - name: Fast idempotency check (skip duplicate cron windows)
+        id: idempotent_check
+        run: |
+          if [ "${{ inputs.force_rebuild }}" = "true" ]; then
+            echo "already_up_to_date=false" >> "$GITHUB_OUTPUT"
+            echo "[INFO] force_rebuild=true; bypassing idempotency skip."
+          else
+            python scripts/run_daily_forward_tracker.py \
+              --mode check-idempotent \
+              --ledger-path /tmp/oos_ledger_repo/forward_oos_ledger.jsonl
+          fi
+
       - name: Seed rolling state from previous data-latest release (prevent trading-day gaps)
+        if: steps.idempotent_check.outputs.already_up_to_date != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -58,24 +102,68 @@ jobs:
           fi
 
       - name: Refresh public market lakehouse & build public/mobile bundles
+        if: steps.idempotent_check.outputs.already_up_to_date != 'true'
         run: |
           python scripts/build_daily_public_bundle.py --output-dir dist_bundle
 
-      - name: Run mandatory quantitative integrity & anti-leakage gate BEFORE publishing
+      - name: Append SHA256 hash-chained forward OOS ledger & embed scorecard
+        if: steps.idempotent_check.outputs.already_up_to_date != 'true'
         run: |
-          python -m pytest tests/test_phase1_quant_integrity.py tests/test_v27_three_pillars_institutional.py tests/test_akshare_compat_and_seed_bootstrap.py -v
+          python scripts/run_daily_forward_tracker.py \
+            --mode public \
+            --data-dir data \
+            --ledger-path /tmp/oos_ledger_repo/forward_oos_ledger.jsonl \
+            --scorecard-path /tmp/oos_ledger_repo/forward_scorecard.json
+          cp /tmp/oos_ledger_repo/forward_scorecard.json data/processed/forward_scorecard.json
+          cp /tmp/oos_ledger_repo/forward_scorecard.json dist_bundle/forward_scorecard.json
+          # Re-package compact mobile bundle with latest forward_scorecard.json embedded while preserving manifest.json network_report
+          python scripts/build_daily_public_bundle.py --repack-mobile-only --output-dir dist_bundle
 
-      - name: Publish verified public bundles to rolling Release data-latest
+      - name: Run mandatory quantitative integrity, honesty & permanent anti-leakage gate BEFORE publishing
+        if: steps.idempotent_check.outputs.already_up_to_date != 'true'
+        run: |
+          python -m pytest \
+            tests/test_phase1_quant_integrity.py \
+            tests/test_v27_three_pillars_institutional.py \
+            tests/test_v286_quant_mc_and_sync.py \
+            tests/test_v287_overseas_fix_and_growth_sleeve.py \
+            tests/test_v288_quant_honesty_and_integrity.py \
+            tests/test_v290_permanent_guardrails.py \
+            tests/test_akshare_compat_and_seed_bootstrap.py \
+            -v
+
+      - name: Commit & push append-only SHA256 oos-ledger orphan branch
+        if: steps.idempotent_check.outputs.already_up_to_date != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd /tmp/oos_ledger_repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add forward_oos_ledger.jsonl forward_scorecard.json
+          if [ -n "$(git status --porcelain)" ]; then
+            LATEST_TD="$(python -c "import json; print(json.load(open('forward_scorecard.json', encoding='utf-8')).get('latest_trade_date','unknown'))")"
+            HEAD_SHA="$(python -c "import json; print(str(json.load(open('forward_scorecard.json', encoding='utf-8')).get('head_sha256',''))[:12])")"
+            git commit -m "oos-ledger: append verified forward snapshot ${LATEST_TD} (sha256:${HEAD_SHA})"
+            git push origin oos-ledger
+            echo "[OK] Pushed immutable forward OOS snapshot to branch oos-ledger (${LATEST_TD})."
+          else
+            echo "[INFO] oos-ledger already contains latest trade date; nothing to commit."
+          fi
+
+      - name: Publish verified public bundles & scorecard to rolling Release data-latest
+        if: steps.idempotent_check.outputs.already_up_to_date != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="data-latest"
-          NOTES="AGY2 Daily Verified Public Market Data Bundle ($(date '+%Y-%m-%d %H:%M CST')). Pure public market data only (0 user data). Verified by Phase 1 quantitative integrity gate."
+          NOTES="AGY2 Daily Verified Public Market Data Bundle ($(date '+%Y-%m-%d %H:%M CST')). Pure public market data only (0 user data). Verified by Phase 1 + v2.86~v2.90 permanent quantitative integrity gates."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" \
               dist_bundle/agy2-market-bundle-latest.tar.gz \
               dist_bundle/agy2-mobile-compact-v1.tar.gz \
               dist_bundle/manifest.json \
+              dist_bundle/forward_scorecard.json \
               --clobber
             gh release edit "$TAG" --notes "$NOTES"
           else
@@ -83,6 +171,7 @@ jobs:
               dist_bundle/agy2-market-bundle-latest.tar.gz \
               dist_bundle/agy2-mobile-compact-v1.tar.gz \
               dist_bundle/manifest.json \
+              dist_bundle/forward_scorecard.json \
               --title "data-latest" \
               --notes "$NOTES" \
               --latest=false

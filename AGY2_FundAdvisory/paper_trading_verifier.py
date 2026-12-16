@@ -22,7 +22,8 @@ from __future__ import annotations
 import json
 import math
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
+import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -37,8 +38,35 @@ BUY_FEE_RATE = 0.0012
 SELL_FEE_RATE = 0.0050
 PENALTY_SELL_FEE_RATE = 0.0150
 DRIFT_REBALANCE_THRESHOLD = 0.08
-PROD_DRIFT_THRESHOLD = 0.03
+PROD_DRIFT_THRESHOLD = 0.08
+PROD_REBALANCE_INTERVAL_DAYS = 20
+PROD_HOLD_LOCK_CAL_DAYS = 7
+PROD_TRACK_POLICY = "v29_index_only_hysteresis"
+PROD_STRATEGY_VERSION = "2.9.0"
 DEFAULT_OOS_WINDOW_DAYS = 750
+
+
+def _resolve_git_sha_short() -> str:
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(runtime_paths.get_workspace_root()),
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        )
+        return out.decode("utf-8", errors="ignore").strip() or "unknown"
+    except Exception:
+        return "unknown"
+
+
+def _calendar_days_between(start_date_str: str, end_date_str: str) -> int:
+    """严格按中国公募 7 个自然日法规计算自然日差，非交易日索引差。"""
+    try:
+        d0 = datetime.strptime(str(start_date_str)[:10], "%Y-%m-%d").date()
+        d1 = datetime.strptime(str(end_date_str)[:10], "%Y-%m-%d").date()
+        return max(0, (d1 - d0).days)
+    except Exception:
+        return 0
 
 TIER_TARGET_SPECS: Dict[str, Dict[str, Any]] = {
     "C1": {"label": "C1 稳健保本型", "bond_target": 0.72, "gold_target": 0.08, "qdii_target": 0.04, "equity_target": 0.16},
@@ -406,32 +434,84 @@ def _execute_rebalance_at_close(
     entry_dates: Dict[str, str],
     inception_date: str,
     min_turnover: float = 0.04,
+    enforce_hold_lock: bool = False,
 ) -> Tuple[bool, float, float, Dict[str, float], List[Dict[str, Any]]]:
     """
     在收盘后执行调仓：
-      - 持有 < 7 个交易日卖出按 1.50% 惩罚费率，否则 0.50%；
-      - 买入按 0.12% 申购费率；
-      - 增量买入资金进入在途清算队列（国内 settle_days=1 -> settle_ready_idx=g_idx+2；QDII settle_days=3 -> g_idx+4）。
+      - 严格按中国公募法规：持有 < 7 个自然日（而非交易日索引差）卖出计提 1.50% 惩罚性赎回费，否则 0.50%；
+      - 必须先查 entry_dates 算清赎回费，最后再执行 entry_dates.pop(c, None)，根治清仓漏收 1.50% 惩罚费 Bug；
+      - 当 enforce_hold_lock=True（Track B production_live 防乒乓迟滞模式）：
+        1. 持有不足 7 个自然日的已确认持仓严禁反向卖出；
+        2. 尚在途（pending_buys 未交割）的买入单严禁次日反向撤单卖出；
+      - 买入按 0.12% 申购费率；增量买入资金进入在途清算队列（国内 T+1 / QDII T+3）。
     """
     effective_cur = _combine_allocated_weights(drifted_w, pending_buys)
-    all_c = set(effective_cur) | set(new_tgt)
-    buy_turn = sum(max(0.0, new_tgt.get(c, 0.0) - effective_cur.get(c, 0.0)) for c in all_c)
-    sell_turn = sum(max(0.0, effective_cur.get(c, 0.0) - new_tgt.get(c, 0.0)) for c in all_c)
+
+    # Track B 强锁仓保护：保护持有 <7 自然日或尚在途资金不被次日反向卖出撤单
+    eff_tgt: Dict[str, float] = dict(new_tgt)
+    if enforce_hold_lock:
+        pending_by_c: Dict[str, float] = {}
+        for pb in pending_buys:
+            pc = str(pb.get("code") or "")
+            pending_by_c[pc] = pending_by_c.get(pc, 0.0) + float(pb.get("weight") or 0.0)
+
+        locked_floors: Dict[str, float] = {}
+        for c in set(effective_cur) | set(eff_tgt):
+            cur_inv = float(drifted_w.get(c, 0.0))
+            cur_pend = float(pending_by_c.get(c, 0.0))
+            ent_dt = entry_dates.get(c, inception_date)
+            held_cal = _calendar_days_between(ent_dt, dt)
+            floor_w = 0.0
+            if cur_pend > 1e-6:
+                # 在途买入严禁反向撤单
+                floor_w += cur_pend
+            if cur_inv > 1e-6 and held_cal < PROD_HOLD_LOCK_CAL_DAYS:
+                # 持有不足 7 个自然日严禁触发 1.50% 惩罚费卖出
+                floor_w += cur_inv
+            if floor_w > 1e-6:
+                locked_floors[c] = floor_w
+
+        if locked_floors:
+            # 精确凸投影到 {w >= locked_floor, sum(w) == 1.0}：
+            # 无论某锁定标的的目标权重是否高于其 floor，都严禁把任何锁定持仓或在途买入压低至 floor 以下！
+            floors_sum = sum(locked_floors.values())
+            if floors_sum >= 1.0 - 1e-6:
+                eff_tgt = {c: fl / max(floors_sum, 1e-9) for c, fl in locked_floors.items() if fl > 1e-9}
+            else:
+                rem = 1.0 - floors_sum
+                extras: Dict[str, float] = {}
+                for c in set(locked_floors) | set(eff_tgt):
+                    fl = float(locked_floors.get(c, 0.0))
+                    ex = max(0.0, float(eff_tgt.get(c, 0.0)) - fl)
+                    if ex > 1e-9:
+                        extras[c] = ex
+                extra_sum = sum(extras.values())
+                projected: Dict[str, float] = {c: fl for c, fl in locked_floors.items() if fl > 1e-9}
+                if extra_sum > 1e-9:
+                    for c, ex in extras.items():
+                        projected[c] = projected.get(c, 0.0) + rem * (ex / extra_sum)
+                else:
+                    # 无任何增量目标时按原锁仓占比保底归一化
+                    projected = {c: fl / max(floors_sum, 1e-9) for c, fl in locked_floors.items() if fl > 1e-9}
+                eff_tgt = {c: v for c, v in projected.items() if v > 1e-9}
+
+    all_c = set(effective_cur) | set(eff_tgt)
+    buy_turn = sum(max(0.0, eff_tgt.get(c, 0.0) - effective_cur.get(c, 0.0)) for c in all_c)
+    sell_turn = sum(max(0.0, effective_cur.get(c, 0.0) - eff_tgt.get(c, 0.0)) for c in all_c)
     if (buy_turn + sell_turn) < min_turnover:
         return False, 0.0, 0.0, drifted_w, pending_buys
 
     sell_fee_dec = 0.0
     kept_w: Dict[str, float] = {}
     new_pending: List[Dict[str, Any]] = []
-    inc_idx = date_to_idx.get(inception_date, 0)
 
-    # First keep existing pending buys up to new_tgt
+    # First keep existing pending buys up to eff_tgt
     pending_by_code: Dict[str, List[Dict[str, Any]]] = {}
     for pb in pending_buys:
         pending_by_code.setdefault(str(pb["code"]), []).append(pb)
 
     for c in all_c:
-        tgt_val = float(new_tgt.get(c, 0.0))
+        tgt_val = float(eff_tgt.get(c, 0.0))
         cur_inv = float(drifted_w.get(c, 0.0))
         cur_p_list = pending_by_code.get(c, [])
         cur_p_sum = sum(float(x["weight"]) for x in cur_p_list)
@@ -455,16 +535,25 @@ def _execute_rebalance_at_close(
                 if c not in entry_dates:
                     entry_dates[c] = dt
         else:
-            # Reduce exposure (trim pending first, then invested)
-            sell_needed = cur_tot - tgt_val
-            if cur_inv > 1e-9 and tgt_val > 1e-9:
-                # Retain up to tgt_val from invested
+            if enforce_hold_lock and cur_p_list:
+                # 强锁仓保护：严禁撤销在途买入，全部保留 pending_buys，仅从已确认持仓 cur_inv 中减仓
+                for x in cur_p_list:
+                    new_pending.append(dict(x))
+                kept_inv = max(0.0, tgt_val - cur_p_sum)
+                if kept_inv > 1e-9:
+                    kept_w[c] = min(cur_inv, kept_inv)
+                    inv_sold = max(0.0, cur_inv - kept_w[c])
+                else:
+                    inv_sold = cur_inv
+            elif tgt_val > 1e-9:
+                # 非锁仓模式：优先缩减在途买入，再卖出已确认持仓（兼容 cur_inv == 0 场景）
                 if cur_inv >= tgt_val:
                     kept_w[c] = tgt_val
                     inv_sold = cur_inv - tgt_val
                 else:
-                    kept_w[c] = cur_inv
-                    rem = tgt_val - cur_inv
+                    if cur_inv > 1e-9:
+                        kept_w[c] = cur_inv
+                    rem = max(0.0, tgt_val - cur_inv)
                     for x in cur_p_list:
                         take = min(rem, float(x["weight"]))
                         if take > 1e-9:
@@ -473,18 +562,16 @@ def _execute_rebalance_at_close(
                     inv_sold = 0.0
             else:
                 inv_sold = cur_inv
-                if cur_inv <= 1e-9 and tgt_val <= 1e-9:
-                    pass
-                entry_dates.pop(c, None)
+
+            # 关键账务修复：必须先基于 entry_dates 计算真实持有自然日并计提 1.50%/0.50% 赎回费，最后再 pop(c)！
+            if inv_sold > 1e-9:
+                ent_dt = entry_dates.get(c, inception_date)
+                held_cal_days = _calendar_days_between(ent_dt, dt)
+                rate = PENALTY_SELL_FEE_RATE if held_cal_days < PROD_HOLD_LOCK_CAL_DAYS else SELL_FEE_RATE
+                sell_fee_dec += inv_sold * rate
 
             if tgt_val <= 1e-6:
                 entry_dates.pop(c, None)
-
-            if inv_sold > 1e-9:
-                ent_dt = entry_dates.get(c, inception_date)
-                held_days = g_idx - date_to_idx.get(ent_dt, inc_idx)
-                rate = PENALTY_SELL_FEE_RATE if held_days < 7 else SELL_FEE_RATE
-                sell_fee_dec += inv_sold * rate
 
     buy_fee_dec = buy_turn * BUY_FEE_RATE
     total_fee_dec = buy_fee_dec + sell_fee_dec
@@ -803,7 +890,58 @@ def record_production_recommendation(
             return float(le.iloc[-1])
         return float(series.iloc[0])
 
-    prod = ledger.setdefault("production_live", {"started_at": "", "tiers": {}})
+    prod = ledger.get("production_live")
+    # 决策 2：若存在旧版 v2.8 未受防乒乓护栏保护的 production_live 记录，原样封存至 production_live_legacy_v28（零涂改），以干净切点开启 v2.9 index_only 新轨
+    if (
+        isinstance(prod, dict)
+        and prod.get("tiers")
+        and prod.get("track_policy") != PROD_TRACK_POLICY
+    ):
+        if "production_live_legacy_v28" not in ledger:
+            ledger["production_live_legacy_v28"] = {
+                **prod,
+                "archived_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "archived_reason": "原样归档 v2.8 旧生产轨（受 full_market 选美波动 + C2 高频往返乒乓换手 + entry_dates.pop 漏计惩罚费污染），绝不事后涂改历史。",
+                "anomalies": [
+                    "full_market_daily_churn_ping_pong",
+                    "no_20d_rebalance_hysteresis_or_7d_hold_lock",
+                    "entry_dates_pop_before_penalty_fee_bug",
+                ],
+            }
+        prod = {
+            "started_at": "",
+            "track_policy": PROD_TRACK_POLICY,
+            "universe_mode": "index_only",
+            "strategy_version": PROD_STRATEGY_VERSION,
+            "git_sha": _resolve_git_sha_short(),
+            "rebalance_interval_trade_days": PROD_REBALANCE_INTERVAL_DAYS,
+            "drift_threshold_pp": round(PROD_DRIFT_THRESHOLD * 100.0, 1),
+            "hold_lock_calendar_days": PROD_HOLD_LOCK_CAL_DAYS,
+            "tiers": {},
+        }
+        ledger["production_live"] = prod
+    elif not isinstance(prod, dict):
+        prod = {
+            "started_at": "",
+            "track_policy": PROD_TRACK_POLICY,
+            "universe_mode": "index_only",
+            "strategy_version": PROD_STRATEGY_VERSION,
+            "git_sha": _resolve_git_sha_short(),
+            "rebalance_interval_trade_days": PROD_REBALANCE_INTERVAL_DAYS,
+            "drift_threshold_pp": round(PROD_DRIFT_THRESHOLD * 100.0, 1),
+            "hold_lock_calendar_days": PROD_HOLD_LOCK_CAL_DAYS,
+            "tiers": {},
+        }
+        ledger["production_live"] = prod
+    else:
+        prod.setdefault("track_policy", PROD_TRACK_POLICY)
+        prod.setdefault("universe_mode", "index_only")
+        prod.setdefault("strategy_version", PROD_STRATEGY_VERSION)
+        prod.setdefault("git_sha", _resolve_git_sha_short())
+        prod.setdefault("rebalance_interval_trade_days", PROD_REBALANCE_INTERVAL_DAYS)
+        prod.setdefault("drift_threshold_pp", round(PROD_DRIFT_THRESHOLD * 100.0, 1))
+        prod.setdefault("hold_lock_calendar_days", PROD_HOLD_LOCK_CAL_DAYS)
+
     prod_tiers = prod.setdefault("tiers", {})
     errors: Dict[str, str] = {}
 
@@ -826,6 +964,7 @@ def record_production_recommendation(
                     risk_level=tier_arg,
                     fund_count=6,
                     model_id="all_weather",
+                    universe_mode="index_only",
                     market_snapshot=snap,
                     investment_amount=INITIAL_CAPITAL,
                 )
@@ -876,7 +1015,11 @@ def record_production_recommendation(
                 "tier": tier,
                 "label": spec["label"],
                 "track_type": "production_live",
+                "universe_mode": "index_only",
+                "strategy_version": PROD_STRATEGY_VERSION,
+                "git_sha": str(prod.get("git_sha") or _resolve_git_sha_short()),
                 "inception_date": start_dt,
+                "last_rebalance_date": start_dt,
                 "current_weights": dict(rec_weights),
                 "invested_weights": dict(rec_weights),
                 "target_weights": dict(rec_weights),
@@ -943,17 +1086,26 @@ def record_production_recommendation(
 
                 fee_pct_today = 0.0
                 did_reb = False
-                # T+1: execute any recommendation generated prior to dt
+                # T+1 防乒乓再平衡纪律护栏：
+                #   1. 默认每 20 个交易日（月度）定期再平衡，或单资产/组合漂移 >= 8.0pp 才允许提前调仓；
+                #   2. 强锁仓保护 (enforce_hold_lock=True)：持有 <7 自然日或尚在途资金严禁次日反向卖出撤单。
+                last_reb_dt = str(t_obj.get("last_rebalance_date") or inc_dt)
+                trade_days_since_reb = max(0, g_idx - date_to_idx.get(last_reb_dt, g_idx))
                 if isinstance(pending_rec, dict) and str(pending_rec.get("generated_on", "")) < dt:
                     cand_w = {str(k): float(v) for k, v in (pending_rec.get("weights") or {}).items()}
                     if cand_w:
                         effective_cur = _combine_allocated_weights(drifted_w, pending_buys)
-                        set_changed = set(effective_cur.keys()) != set(cand_w.keys())
                         max_w_diff = max(
                             (abs(effective_cur.get(k, 0.0) - cand_w.get(k, 0.0)) for k in set(effective_cur) | set(cand_w)),
                             default=0.0,
                         )
-                        if set_changed or max_w_diff >= PROD_DRIFT_THRESHOLD:
+                        l1_half_drift = 0.5 * sum(
+                            abs(effective_cur.get(k, 0.0) - cand_w.get(k, 0.0))
+                            for k in set(effective_cur) | set(cand_w)
+                        )
+                        periodic_due = trade_days_since_reb >= PROD_REBALANCE_INTERVAL_DAYS
+                        drift_triggered = (max_w_diff >= PROD_DRIFT_THRESHOLD) or (l1_half_drift >= PROD_DRIFT_THRESHOLD)
+                        if periodic_due or drift_triggered:
                             did_reb, fee_dec, turn_pct, invested_w, pending_buys = _execute_rebalance_at_close(
                                 dt=dt,
                                 g_idx=g_idx,
@@ -964,20 +1116,22 @@ def record_production_recommendation(
                                 date_to_idx=date_to_idx,
                                 entry_dates=entry_dates,
                                 inception_date=inc_dt,
-                                min_turnover=0.02,
+                                min_turnover=0.04,
+                                enforce_hold_lock=True,
                             )
                             if did_reb:
                                 fee_pct_today = round(fee_dec * 100.0, 4)
                                 day_ret -= fee_dec
-                                tgt_w = dict(cand_w)
+                                tgt_w = _combine_allocated_weights(invested_w, pending_buys)
+                                t_obj["last_rebalance_date"] = dt
                                 t_obj["rebalance_count"] = int(t_obj.get("rebalance_count", 0)) + 1
                                 t_obj["cumulative_fee_pct"] = round(float(t_obj.get("cumulative_fee_pct", 0.0)) + fee_pct_today, 4)
                                 t_obj.setdefault("rebalance_log", []).append({
                                     "date": dt,
-                                    "reason": "PRODUCTION_SIGNAL_T1",
+                                    "reason": "PRODUCTION_MONTHLY_20D" if periodic_due else "PRODUCTION_DRIFT_8PP",
                                     "turnover_pct": round(turn_pct, 2),
                                     "fee_pct": fee_pct_today,
-                                    "weights": dict(cand_w),
+                                    "weights": dict(tgt_w),
                                 })
                             else:
                                 invested_w = drifted_w
@@ -1138,7 +1292,12 @@ def summarize_paper_trading_compact(ledger: Dict[str, Any]) -> Dict[str, Any]:
         "tiers": tiers_out,
         "production_live": {
             "started_at": str(prod_raw.get("started_at", "")),
+            "track_policy": str(prod_raw.get("track_policy", PROD_TRACK_POLICY)),
+            "universe_mode": str(prod_raw.get("universe_mode", "index_only")),
+            "strategy_version": str(prod_raw.get("strategy_version", PROD_STRATEGY_VERSION)),
+            "git_sha": str(prod_raw.get("git_sha", "")),
             "live_forward_days": prod_days,
+            "has_legacy_v28_archive": bool(ledger.get("production_live_legacy_v28")),
             "tiers": prod_tiers,
         },
     }
@@ -1210,7 +1369,8 @@ def compute_three_way_return_attribution(
         except ImportError:
             from AGY2_FundAdvisory.trading_calendar import CalendarParser as _PTCalParser
         _cal_parser = _PTCalParser()
-        if _cal_parser.total_count() <= 0:
+        _pt_tc = _cal_parser.total_count() if callable(getattr(_cal_parser, "total_count", None)) else int(getattr(_cal_parser, "total_count", 0) or 0)
+        if _pt_tc <= 0:
             _cal_parser = None
     except Exception:
         _cal_parser = None

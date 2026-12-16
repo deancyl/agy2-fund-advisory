@@ -23,13 +23,13 @@ mod tests {
     fn build_synthetic_compact_bundle() -> Vec<u8> {
         let n_dates = 600usize;
         let funds = vec![
-            ("110020", "易方达沪深300ETF联接A", "broad_index", "宽基核心", "equity", true, 0.20),
-            ("007467", "华泰柏瑞中证红利低波ETF联接A", "dividend_low_vol", "红利低波", "equity", true, 0.50),
-            ("501025", "鹏华中证香港银行投资指数(LOF)A", "hk_offshore", "港股精选", "global", true, 0.60),
-            ("000171", "易方达裕丰回报债券A", "bond", "纯债压舱石", "bond", true, 0.40),
-            ("002963", "易方达黄金ETF联接C", "gold_commodity", "黄金商品", "gold", true, 0.50),
-            ("000055", "广发纳斯达克100ETF联接A", "us_global", "美股全球", "global", true, 0.60),
-            ("011612", "华夏科创50ETF联接A", "sector_tech", "科技成长", "equity", true, 0.50),
+            ("110020", "易方达沪深300ETF联接A", "broad_index", "A股核心宽基", "equity", true, 0.20),
+            ("007467", "华泰柏瑞中证红利低波ETF联接A", "dividend_value", "红利低波价值", "equity", true, 0.50),
+            ("501025", "鹏华中证香港银行投资指数(LOF)A", "hk_offshore", "港股与沪港深", "hk_equity", true, 0.60),
+            ("000171", "易方达裕丰回报债券A", "pure_bond", "纯债固收", "bond", true, 0.40),
+            ("002963", "易方达黄金ETF联接C", "commodity_gold", "纯黄金避险", "gold", true, 0.50),
+            ("000055", "广发纳斯达克100ETF联接A", "overseas_qdii", "海外QDII跨市场", "qdii", true, 0.60),
+            ("011612", "华夏科创50ETF联接A", "sector_theme_index", "行业主题指数", "equity", true, 0.50),
         ];
         let n_funds = funds.len();
         let start = NaiveDate::from_ymd_opt(2021, 6, 1).unwrap();
@@ -227,11 +227,19 @@ mod tests {
 
     #[test]
     fn test_real_269_fund_compact_bundle_when_present() {
-        let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../src-tauri/resources/agy2-mobile-compact-v1.tar.gz");
-        if !p.is_file() {
-            return;
-        }
+        let p = std::env::var("AGY2_TEST_COMPACT_BUNDLE")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../src-tauri/resources/agy2-mobile-compact-v1.tar.gz")
+            });
+        assert!(
+            p.is_file(),
+            "Real compact bundle missing at {} (set AGY2_TEST_COMPACT_BUNDLE or run scripts/build_daily_public_bundle.py --skip-network); silent skip is prohibited.",
+            p.display()
+        );
         let raw = std::fs::read(&p).unwrap();
         let td = tempfile::tempdir().unwrap();
         let engine = Agy2Engine::from_tar_gz_bytes(&raw, td.path().to_path_buf()).unwrap().with_network(false);
@@ -990,5 +998,176 @@ mod tests {
         assert!(!dca_c.is_empty());
         assert!((dca_c[0]["fee_rate_pct"].as_f64().unwrap_or(-1.0) - 0.0).abs() < 1e-6);
         assert!((dca_c[0]["total_fees"].as_f64().unwrap_or(-1.0) - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_v290_real_compact_bundle_contract_oos_and_honesty() {
+        use crate::quant_engine::{
+            classify_style_cluster, is_canonical_bucket, solve_portfolio_and_curves, SolveRequest,
+        };
+
+        let bundle_env = std::env::var("AGY2_TEST_COMPACT_BUNDLE").ok().filter(|s| !s.trim().is_empty());
+        let require_real = std::env::var("AGY2_REQUIRE_REAL_BUNDLE").ok().as_deref() == Some("1");
+        if require_real && bundle_env.is_none() {
+            panic!("AGY2_REQUIRE_REAL_BUNDLE=1 but AGY2_TEST_COMPACT_BUNDLE is not set!");
+        }
+
+        let (lh_orig, raw_bytes, is_real) = if let Some(path_str) = bundle_env {
+            let p = std::path::Path::new(&path_str);
+            assert!(
+                p.is_file(),
+                "AGY2_TEST_COMPACT_BUNDLE points to non-existent file: {}",
+                p.display()
+            );
+            let bytes = std::fs::read(p).expect("read real compact bundle");
+            let lh = CompactLakehouse::from_tar_gz_bytes(&bytes).expect("parse real compact bundle");
+            (lh, bytes, true)
+        } else {
+            let bytes = build_synthetic_compact_bundle();
+            let lh = CompactLakehouse::from_tar_gz_bytes(&bytes).expect("parse synthetic bundle");
+            (lh, bytes, false)
+        };
+
+        // 1. 100% canonical bucket_10 hit rate (zero 77.7% fallback-to-active_quant mismatch!)
+        let mut hit_cnt = 0usize;
+        for f in &lh_orig.meta.funds {
+            assert!(
+                is_canonical_bucket(&f.bucket_10),
+                "Non-canonical bucket_10 '{}' on fund {} {}",
+                f.bucket_10,
+                f.code,
+                f.name
+            );
+            hit_cnt += 1;
+            let cl = classify_style_cluster(f);
+            match f.bucket_10.as_str() {
+                "short_bond" | "pure_bond" | "fixed_income_plus" => {
+                    assert_eq!(cl, "rates_bond", "Bond fund {} misclassified as {}", f.code, cl);
+                }
+                "commodity_gold" => {
+                    assert_eq!(cl, "gold_commodity", "Gold fund {} misclassified as {}", f.code, cl);
+                }
+                "overseas_qdii" => {
+                    assert_eq!(cl, "us_global", "QDII fund {} misclassified as {}", f.code, cl);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(hit_cnt, lh_orig.meta.n_funds, "Expected 100% canonical bucket hit rate");
+        if is_real {
+            assert!(lh_orig.meta.n_funds >= 200, "Real compact bundle should have >= 200 funds, got {}", lh_orig.meta.n_funds);
+        }
+
+        // 2. C1 conservative bond floor >= 60%
+        let req_c1 = SolveRequest {
+            risk_level: "C1".to_string(),
+            model_id: "risk_parity".to_string(),
+            fund_count: 6.min(lh_orig.meta.n_funds),
+            universe_mode: "index_only".to_string(),
+            ..SolveRequest::default()
+        };
+        let (bp_c1, _) = solve_portfolio_and_curves(&lh_orig, &req_c1);
+        let c1_bond_pct: f64 = bp_c1["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|it| it["style_cluster"].as_str() == Some("rates_bond"))
+            .map(|it| it["weight_pct"].as_f64().unwrap_or(0.0))
+            .sum();
+        assert!(
+            c1_bond_pct >= 60.0,
+            "C1 bond floor violated! Expected >= 60.0%, got {:.2}% (items={})",
+            c1_bond_pct,
+            bp_c1["items"]
+        );
+
+        // 3. Violent tail-30% perturbation MUST yield BIT-IDENTICAL selected codes & weights (zero future leakage!)
+        let req_c3 = SolveRequest {
+            risk_level: "C3".to_string(),
+            model_id: "all_weather".to_string(),
+            fund_count: 6.min(lh_orig.meta.n_funds),
+            universe_mode: "index_only".to_string(),
+            ..SolveRequest::default()
+        };
+        let (bp_clean, curves_clean) = solve_portfolio_and_curves(&lh_orig, &req_c3);
+
+        let mut lh_perturbed = lh_orig.clone();
+        let split_idx = ((lh_perturbed.meta.n_dates as f64) * 0.70).floor() as usize;
+        let nf = lh_perturbed.meta.n_funds;
+        for d in split_idx..lh_perturbed.meta.n_dates {
+            for f_i in 0..nf {
+                let pos = d * nf + f_i;
+                let mult: f32 = if f_i % 2 == 0 { 10.0 } else { 0.1 };
+                if lh_perturbed.nav_f32[pos].is_finite() && lh_perturbed.nav_f32[pos] > 0.0 {
+                    lh_perturbed.nav_f32[pos] *= mult;
+                }
+            }
+        }
+        let (bp_pert, _) = solve_portfolio_and_curves(&lh_perturbed, &req_c3);
+        assert_eq!(
+            bp_clean["portfolio_weights"], bp_pert["portfolio_weights"],
+            "Rust 70/30 future leakage! Tail-30% perturbation changed portfolio_weights!"
+        );
+
+        // 4. Dynamic MC path count (2000, not hardcoded 1000/50) & dynamic monthly_win_rate_pct (not hardcoded 62.5)
+        assert_eq!(bp_clean["solver_audit"]["monte_carlo_paths"].as_u64(), Some(2000));
+        assert_eq!(
+            curves_clean["extreme_cycle_analysis"]["expected_recovery"]["n_simulations"].as_u64(),
+            Some(2000)
+        );
+        assert_eq!(
+            curves_clean["extreme_cycle_analysis"]["expected_recovery"]["tail_paths_count"].as_u64(),
+            Some(100)
+        );
+
+        let td = tempfile::tempdir().unwrap();
+        let engine = Agy2Engine::from_tar_gz_bytes(&raw_bytes, td.path().to_path_buf())
+            .unwrap()
+            .with_network(false);
+        let summary = engine.dispatch("GET", "/api/v1/backtest/summary", None).unwrap();
+        let mwr = summary["monthly_win_rate_pct"].as_f64();
+        assert!(mwr.is_some(), "monthly_win_rate_pct should be computed dynamically on multi-year history");
+        assert_eq!(
+            summary["monthly_win_rate_pct"],
+            curves_clean["metrics"]["monthly_win_rate_pct"]
+        );
+
+        // 4b. full_market mode remains supported & carries honest survivorship_bias_warning + 30% haircut
+        let req_fm = SolveRequest {
+            risk_level: "C3".to_string(),
+            model_id: "all_weather".to_string(),
+            fund_count: 6.min(lh_orig.meta.n_funds),
+            universe_mode: "full_market".to_string(),
+            ..SolveRequest::default()
+        };
+        let (bp_fm, _) = solve_portfolio_and_curves(&lh_orig, &req_fm);
+        assert_eq!(bp_fm["universe_mode"].as_str(), Some("full_market"));
+        assert_eq!(bp_fm["selection_bias_haircut_pct"].as_f64(), Some(30.0));
+        assert!(
+            bp_fm["survivorship_bias_warning"]
+                .as_str()
+                .map(|s| s.contains("幸存者偏差"))
+                .unwrap_or(false),
+            "Rust full_market blueprint must emit survivorship_bias_warning"
+        );
+
+        // 5. Forward audit store retains > 30 entries & maintains SHA256 hash chain
+        let store = crate::ledger_store::LocalLedgerStore::new(td.path().to_path_buf()).unwrap();
+        for i in 0..35 {
+            store.append_forward_audit(json!({"date": format!("2026-01-{:02}", (i % 28) + 1), "seq": i}));
+        }
+        let logs = store.load_forward_audit();
+        assert_eq!(logs.len(), 35, "Expected >=35 retained forward audit entries (truncate raised to 730)");
+        assert!(logs[0]["entry_sha256"].as_str().map(|s| s.len() == 64).unwrap_or(false));
+        assert_eq!(
+            logs[0]["prev_sha256"].as_str(),
+            logs[1]["entry_sha256"].as_str(),
+            "SHA256 hash chain broken in Rust ledger_store"
+        );
+
+        println!(
+            "[v2.9.0 RUST GATE PASS] real_bundle={} funds={} hit={}/{} c1_bond={:.1}% monthly_wr={:?}%",
+            is_real, lh_orig.meta.n_funds, hit_cnt, lh_orig.meta.n_funds, c1_bond_pct, mwr
+        );
     }
 }

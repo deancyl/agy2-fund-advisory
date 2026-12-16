@@ -202,7 +202,7 @@ impl Agy2Engine {
         match (m.as_str(), path) {
             ("GET", "/api/v1/health") => Ok(json!({
                 "status": "ok",
-                "version": "2.8.8",
+                "version": "2.9.0",
                 "engine": "rust_full_quant_core",
                 "fund_count": lh.meta.n_funds,
                 "latest_date": lh.meta.end_date,
@@ -687,7 +687,7 @@ impl Agy2Engine {
                     "max_drawdown_pct": all["max_drawdown_pct"],
                     "sharpe_ratio": all["sharpe_ratio"],
                     "win_rate_pct": curves["metrics"]["win_rate_pct"],
-                    "monthly_win_rate_pct": 62.5,
+                    "monthly_win_rate_pct": curves["metrics"]["monthly_win_rate_pct"],
                     "oos_sample_count": all["trading_days"],
                     "oos_excess_alpha_pct": curves["metrics"]["excess_return_pct"]
                 }))
@@ -2140,12 +2140,17 @@ impl Agy2Engine {
 
     /// Compute 10 real quantitative macro & market dimensions dynamically from nav_f32.bin + macro_snapshot
     fn compute_ten_dim_votes(&self, lh: &CompactLakehouse) -> (Vec<Value>, usize, usize, usize, usize, f64) {
-        let avg_bucket = |bucket: &str, kw: &str| -> (f64, f64, usize) {
+        let avg_bucket = |target_canon: &str, kw: &str| -> (f64, f64, usize) {
             let mut sum_ret = 0.0_f64;
             let mut sum_bias = 0.0_f64;
             let mut cnt = 0usize;
             for (i, f) in lh.meta.funds.iter().enumerate() {
-                if f.bucket_10 == bucket || (!kw.is_empty() && f.name.contains(kw)) {
+                let canon = crate::quant_engine::canonical_bucket_id(&f.bucket_10);
+                let matched = canon == target_canon
+                    || (target_canon == "pure_bond" && canon == "short_bond")
+                    || (target_canon == "sector_theme_index" && (canon == "active_sector_growth" || canon == "quant_mid_small"))
+                    || (!kw.is_empty() && f.name.contains(kw));
+                if matched {
                     let st = compute_fund_stats(lh, i);
                     sum_ret += st.ret_20d_pct;
                     sum_bias += st.bias_20_pct;
@@ -2160,11 +2165,11 @@ impl Agy2Engine {
         };
 
         let (r_broad, b_broad, c_broad) = avg_bucket("broad_index", "沪深300");
-        let (r_tech, b_tech, c_tech) = avg_bucket("sector_tech", "科创");
-        let (r_div, _, c_div) = avg_bucket("dividend_low_vol", "红利");
-        let (r_bond, b_bond, c_bond) = avg_bucket("bond", "纯债");
-        let (r_gold, b_gold, c_gold) = avg_bucket("gold_commodity", "黄金");
-        let (r_us, b_us, c_us) = avg_bucket("us_global", "纳斯达克");
+        let (r_tech, b_tech, c_tech) = avg_bucket("sector_theme_index", "科创");
+        let (r_div, _, c_div) = avg_bucket("dividend_value", "红利");
+        let (r_bond, b_bond, c_bond) = avg_bucket("pure_bond", "纯债");
+        let (r_gold, b_gold, c_gold) = avg_bucket("commodity_gold", "黄金");
+        let (r_us, b_us, c_us) = avg_bucket("overseas_qdii", "纳斯达克");
         let (r_hk, _, c_hk) = avg_bucket("hk_offshore", "恒生");
 
         // Real market breadth & overheating across full lakehouse

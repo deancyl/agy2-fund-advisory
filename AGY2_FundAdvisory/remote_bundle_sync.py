@@ -3,7 +3,7 @@
 AGY2 国内免代理多源公共数据包同步模块 (remote_bundle_sync.py)
 =================================================================
 核心设计原则（面向中国大陆无代理用户，零隐私外泄、零死等超时）：
-  1. 严格白名单防火墙：仅允许解压 6 个纯公开市场文件，严禁触碰任何用户账本/备份/审计日志；
+  1. 严格白名单防火墙：仅允许解压 13 个纯公开市场与宏观/估值副表文件，严禁触碰任何用户账本/备份/审计日志；
   2. SHA256 完整性校验 + .tmp 原子替换，绝不损坏本地已有数据；
   3. 三级国内优先免代理回退链：
      - 优先级 1：国内加速镜像 / 用户自定义 AGY2_BUNDLE_URL（5s 短超时）；
@@ -35,6 +35,9 @@ PUBLIC_BUNDLE_WHITELIST: Tuple[str, ...] = (
     "processed/fund_fundamental_snapshot.json",
     "processed/public_paper_trading_nav.json",
     "macro/macro_credit_fx_snapshot.json",
+    "macro/bond_zh_us_rate.parquet",
+    "macro/interbank_rates.parquet",
+    "mart/index_valuations.parquet",
     "master/fund_trading_rules.parquet",
     "master/fund_catalog.parquet",
     "cache/cn_trade_dates.json",
@@ -196,6 +199,33 @@ def _candidate_base_urls() -> List[str]:
     return urls
 
 
+def get_bundle_release_bases() -> List[str]:
+    """返回国内免代理镜像优先 + GitHub Release 兜底的公共数据包基址列表。"""
+    return _candidate_base_urls()
+
+
+def _resolve_latest_completed_trade_date() -> str:
+    try:
+        from trading_calendar import CalendarParser
+        cp = CalendarParser()
+        if hasattr(cp, "get_latest_completed_trade_date"):
+            d = cp.get_latest_completed_trade_date()
+            if d:
+                return str(d)[:10]
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+        now = _dt.now(_tz(_td(hours=8)))
+        today_s = now.strftime("%Y-%m-%d")
+        tds = cp.get_trade_days("2024-01-01", today_s)
+        if tds:
+            iso_days = [f"{x[:4]}-{x[4:6]}-{x[6:8]}" for x in tds]
+            if iso_days[-1] == today_s and (now.hour < 15):
+                return iso_days[-2] if len(iso_days) >= 2 else iso_days[-1]
+            return iso_days[-1]
+    except Exception:
+        pass
+    return ""
+
+
 def sync_public_bundle_with_fallback(
     data_dir: Optional[Path] = None,
     timeout_sec: float = 5.0,
@@ -207,12 +237,15 @@ def sync_public_bundle_with_fallback(
     三级免代理同步公共市场数据包：
       1. 国内加速镜像 / AGY2_BUNDLE_URL（<=5s 短超时）；
       2. GitHub Release `data-latest`（<=5s 短超时）；
-      3. 无缝回退至本机直连国内东方财富增量日更。
+      3. 若远端不可达或已落后本地交易日历 >=1 交易日（Actions 漂移/停更），自动标记 remote_stale=True
+         并无缝回退至本机直连国内东方财富增量日更。
     """
     target_dir = Path(data_dir).resolve() if data_dir is not None else runtime_paths.get_data_dir()
     http_get = fetcher or _default_http_fetch
     eff_timeout = max(1.0, min(5.0, float(timeout_sec)))
     local_latest = _read_local_latest_date(target_dir)
+    expected_trade_date = _resolve_latest_completed_trade_date()
+    remote_stale_detected = False
     errors: List[str] = []
 
     for base_url in _candidate_base_urls():
@@ -221,15 +254,28 @@ def sync_public_bundle_with_fallback(
             raw_manifest = http_get(manifest_url, eff_timeout)
             manifest = json.loads(raw_manifest.decode("utf-8"))
             remote_date = str(manifest.get("latest_trade_date") or "")[:10]
+            remote_is_stale = bool(remote_date and expected_trade_date and remote_date < expected_trade_date)
+            if remote_is_stale:
+                remote_stale_detected = True
+
             if local_latest and remote_date and local_latest >= remote_date:
-                return {
-                    "status": "up_to_date",
-                    "sync_channel": "remote_bundle_manifest",
-                    "source": base_url,
-                    "latest_date": local_latest,
-                    "updated_dates": 0,
-                    "message": f"本地公共湖仓已是最新交易日（{local_latest}）",
-                }
+                # 若本地已追平最近已完成交易日（或无日历基准），直接返回 up_to_date；
+                # 若云端与本地同时落后于最近已完成交易日，标记 remote_stale=True 并交由本机直连东财补齐！
+                if (not expected_trade_date) or (local_latest >= expected_trade_date):
+                    return {
+                        "status": "up_to_date",
+                        "sync_channel": "remote_bundle_manifest",
+                        "source": base_url,
+                        "latest_date": local_latest,
+                        "remote_date": remote_date,
+                        "expected_trade_date": expected_trade_date,
+                        "remote_stale": remote_is_stale,
+                        "updated_dates": 0,
+                        "message": f"本地公共湖仓已是最新交易日（{local_latest}）",
+                    }
+                errors.append(f"{base_url}: remote_stale({remote_date} < {expected_trade_date})")
+                logger.info("云端数据包落后最新已完成交易日 (%s < %s)，切换本地直连东财补齐", remote_date, expected_trade_date)
+                break
 
             bundle_name = str(manifest.get("bundle_file") or DEFAULT_BUNDLE_FILENAME)
             bundle_url = f"{base_url}/{bundle_name}"
@@ -260,6 +306,9 @@ def sync_public_bundle_with_fallback(
                 "sync_channel": "remote_bundle",
                 "source": base_url,
                 "latest_date": remote_date or _read_local_latest_date(target_dir),
+                "remote_date": remote_date,
+                "expected_trade_date": expected_trade_date,
+                "remote_stale": remote_is_stale,
                 "updated_dates": 1,
                 "requests_used": 2,
                 "files_updated": ext["files_updated"],
@@ -286,5 +335,7 @@ def sync_public_bundle_with_fallback(
     if fb_res.get("status") == "ok":
         fb_res["status"] = "updated" if appended > 0 else "up_to_date"
     fb_res["sync_channel"] = "direct_eastmoney_fallback"
+    fb_res["remote_stale"] = bool(remote_stale_detected)
+    fb_res["expected_trade_date"] = expected_trade_date
     fb_res["remote_errors"] = errors
     return fb_res

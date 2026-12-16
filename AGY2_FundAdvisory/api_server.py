@@ -143,22 +143,48 @@ def _lookup_c_share_sibling(code: str, fund_name: str) -> Optional[Dict[str, str
 
 
 def _record_daily_forward_audit_snapshot(pm: Any = None, snap: Optional[Dict[str, Any]] = None) -> bool:
-    """每日幂等冻结一次前瞻实盘裁决快照（同交易日最多落盘 1 条，耗时 <10ms，绝不阻塞主线程）。"""
+    """每日幂等冻结一次前瞻实盘裁决快照（仅在 A 股交易日落盘，同日最多 1 条，严禁空权重/0点位脏行）。"""
     try:
         import forward_audit_logger
         from market_lakehouse import load_elite_lakehouse
 
+        # 接入真实交易日历：非交易日（周末/法定节假日）直接跳过，杜绝节假日写入脏行
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        try:
+            from trading_calendar import CalendarParser
+            cp = CalendarParser()
+            tc = cp.total_count() if callable(getattr(cp, "total_count", None)) else int(getattr(cp, "total_count", 0) or 0)
+            if tc > 0:
+                td_today = cp.get_trade_days(today_str, today_str)
+                if not td_today:
+                    return False
+        except Exception:
+            if datetime.now().weekday() >= 5:
+                return False
+
         cur_snap = snap if snap is not None else StrategyBridge.get_latest_market_snapshot(force_reload=False)
         regime = str((cur_snap or {}).get("market_state_code") or (cur_snap or {}).get("market_state") or "NEUTRAL")
-        hs300_pt = float((cur_snap or {}).get("hs300_close") or (cur_snap or {}).get("hs300_point") or 0.0)
+        hs300_pt = float(
+            (cur_snap or {}).get("c300_price")
+            or (cur_snap or {}).get("point")
+            or (cur_snap or {}).get("hs300_close")
+            or (cur_snap or {}).get("hs300_point")
+            or 0.0
+        )
         if hs300_pt <= 0.0:
             try:
                 q_300 = fetch_realtime_index_quote("sh000300", use_cache=True) or {}
-                hs300_pt = float(q_300.get("price") or q_300.get("close") or 0.0)
+                hs300_pt = float(
+                    q_300.get("point")
+                    or q_300.get("c300_price")
+                    or q_300.get("price")
+                    or q_300.get("close")
+                    or 0.0
+                )
             except Exception:
                 hs300_pt = 0.0
 
-        # 优先采用最近一次已缓存求解权重，其次取当前活跃账本持仓权重，不触发重求解阻塞启动
+        # 优先采用最近一次已缓存求解权重，其次取当前活跃账本持仓权重（同时兼容 FundHolding 对象与 dict 结构）
         target_w: Dict[str, float] = {}
         try:
             from goal_driven_selector import _SOLVER_CACHE, _SOLVER_CACHE_LOCK
@@ -170,26 +196,31 @@ def _record_daily_forward_audit_snapshot(pm: Any = None, snap: Optional[Dict[str
             pass
         if not target_w and pm is not None:
             holdings = getattr(pm, "holdings", {}) or {}
-            tot_mv = sum(float(v.get("market_value", 0.0) or 0.0) for v in holdings.values() if isinstance(v, dict))
-            if tot_mv > 0:
-                target_w = {
-                    str(k).zfill(6): round(float(v.get("market_value", 0.0) or 0.0) / tot_mv, 4)
-                    for k, v in holdings.items()
-                    if isinstance(v, dict) and float(v.get("market_value", 0.0) or 0.0) > 0
-                }
+            mv_map: Dict[str, float] = {}
+            for k, v in holdings.items():
+                mv_val = float(
+                    v.get("market_value", 0.0) if isinstance(v, dict) else getattr(v, "market_value", 0.0)
+                )
+                if mv_val > 0.0:
+                    mv_map[str(k).strip().zfill(6)] = mv_val
+            tot_mv = sum(mv_map.values())
+            if tot_mv > 0.0:
+                target_w = {c: round(mv / tot_mv, 4) for c, mv in mv_map.items()}
+
+        if not target_w or hs300_pt <= 0.0:
+            return False
 
         nav_map: Dict[str, float] = {}
-        if target_w:
-            try:
-                nav_df, _, _ = load_elite_lakehouse()
-                if nav_df is not None and not nav_df.empty:
-                    for c in target_w:
-                        if c in nav_df.columns:
-                            s = nav_df[c].dropna()
-                            if not s.empty:
-                                nav_map[c] = round(float(s.iloc[-1]), 4)
-            except Exception:
-                pass
+        try:
+            nav_df, _, _ = load_elite_lakehouse()
+            if nav_df is not None and not nav_df.empty:
+                for c in target_w:
+                    if c in nav_df.columns:
+                        s = nav_df[c].dropna()
+                        if not s.empty:
+                            nav_map[c] = round(float(s.iloc[-1]), 4)
+        except Exception:
+            pass
 
         action_txt = _arbitrate_market_verdict(cur_snap or {}).get("short_label", "NORMAL")
         return bool(
@@ -370,7 +401,7 @@ except Exception:
     pass
 
 
-app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.8.8", lifespan=_lifespan)
+app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.9.0", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_ALLOWED_CORS_ORIGINS,
@@ -774,7 +805,7 @@ class RebalanceExecuteRequest(BaseModel):
 @app.get("/api/health", deprecated=True)
 def api_health() -> Dict[str, Any]:
     health = data_resilience_guard.DataSourceHealthRegistry.get_health_summary()
-    return {"status": "ok", "version": "2.8.8", "data_sources": health}
+    return {"status": "ok", "version": "2.9.0", "data_sources": health}
 
 
 @app.get("/api/v1/health")
@@ -782,7 +813,7 @@ async def api_v1_health() -> Dict[str, Any]:
     """轻量级本地探针（供 Tauri 2 桌面客户端 Sidecar 启动检测，< 2ms 响应）。"""
     return {
         "status": "ok",
-        "version": "2.8.8",
+        "version": "2.9.0",
         "pid": os.getpid(),
         "data_dir": str(runtime_paths.get_data_dir()),
         "web_dist_ready": bool((_WEB_DIST_DIR / "index.html").exists()),
@@ -1226,7 +1257,7 @@ def api_v1_rebalance(
     target_source: str = "ledger_smooth",
     model: str = "all_weather",
     fund_count: int = 6,
-    universe_mode: str = "full_market",
+    universe_mode: str = "index_only",
     exclude_codes: Optional[str] = None,
     include_codes: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -1240,9 +1271,9 @@ def api_v1_rebalance(
     clean_model = str(model or "all_weather").strip().lower()
     if clean_model not in _QUANT_MODELS_META:
         clean_model = "all_weather"
-    u_mode = str(universe_mode or "full_market").strip().lower()
+    u_mode = str(universe_mode or "index_only").strip().lower()
     if u_mode not in ("full_market", "index_only"):
-        u_mode = "full_market"
+        u_mode = "index_only"
     n_funds = max(3, min(8, int(fund_count or 6)))
     ex_list = _parse_code_list(exclude_codes)
     in_list = _parse_code_list(include_codes)
@@ -3005,7 +3036,7 @@ class QuantSolveRequest(BaseModel):
     model: str = "all_weather"
     target_return_pct: float = 10.0
     horizon_months: int = 12
-    universe_mode: str = "full_market"
+    universe_mode: str = "index_only"
     period: str = "1y"
     force: bool = False
     exclude_codes: Optional[List[str]] = None
@@ -3186,6 +3217,9 @@ def _build_blueprint_payload(
         "solver_audit": solver_audit,
         "walk_forward_audit": solved.get("walk_forward_audit") or {},
         "survivorship_bias_disclaimer": str(solver_audit.get("survivorship_bias_disclaimer") or ""),
+        "survivorship_bias_warning": str(solved.get("survivorship_bias_warning") or solver_audit.get("survivorship_bias_warning") or ""),
+        "conservative_expected_cagr_range": solved.get("conservative_expected_cagr_range") or solver_audit.get("conservative_expected_cagr_range"),
+        "selection_bias_haircut_pct": solved.get("selection_bias_haircut_pct") or solver_audit.get("selection_bias_haircut_pct"),
         "constraint_audit": solved.get("constraint_audit") or {"exclude_codes": [], "include_codes": [], "warnings": []},
         "funnel_audit": funnel_audit,
         "real_bt_info": real_bt_info,
@@ -3590,9 +3624,9 @@ def api_v1_quant_solve_start(req: QuantSolveRequest) -> Dict[str, Any]:
     model_id = str(req.model or "all_weather").strip().lower()
     if model_id not in _QUANT_MODELS_META:
         model_id = "all_weather"
-    u_mode = str(req.universe_mode or "full_market").strip().lower()
+    u_mode = str(req.universe_mode or "index_only").strip().lower()
     if u_mode not in ("full_market", "index_only"):
-        u_mode = "full_market"
+        u_mode = "index_only"
     n_funds = max(3, min(8, int(req.fund_count or 6)))
     cap = max(1000.0, float(req.amount or 50000.0))
     t_ret = max(2.0, min(60.0, float(req.target_return_pct or 10.0)))
@@ -3742,7 +3776,7 @@ def api_v1_recommend_blueprint(
     model: str = "all_weather",
     target_return_pct: float = 10.0,
     horizon_months: int = 12,
-    universe_mode: str = "full_market",
+    universe_mode: str = "index_only",
     force: bool = False,
     exclude_codes: Optional[str] = None,
     include_codes: Optional[str] = None,
@@ -3755,9 +3789,9 @@ def api_v1_recommend_blueprint(
     model_id = str(model or "all_weather").strip().lower()
     if model_id not in _QUANT_MODELS_META:
         model_id = "all_weather"
-    u_mode = str(universe_mode or "full_market").strip().lower()
+    u_mode = str(universe_mode or "index_only").strip().lower()
     if u_mode not in ("full_market", "index_only"):
-        u_mode = "full_market"
+        u_mode = "index_only"
     n_funds = max(3, min(8, int(fund_count or 6)))
     cap = max(1000.0, float(amount or 50000.0))
     t_ret = max(2.0, min(60.0, float(target_return_pct or 10.0)))
@@ -3802,7 +3836,7 @@ def api_v1_charts_backtest_curves(
     period: str = "1y",
     target_return_pct: float = 10.0,
     horizon_months: int = 12,
-    universe_mode: str = "full_market",
+    universe_mode: str = "index_only",
     force: bool = False,
     exclude_codes: Optional[str] = None,
     include_codes: Optional[str] = None,
@@ -3813,9 +3847,9 @@ def api_v1_charts_backtest_curves(
     clean_model = str(model or "all_weather").strip().lower()
     if clean_model not in _QUANT_MODELS_META:
         clean_model = "all_weather"
-    u_mode = str(universe_mode or "full_market").strip().lower()
+    u_mode = str(universe_mode or "index_only").strip().lower()
     if u_mode not in ("full_market", "index_only"):
-        u_mode = "full_market"
+        u_mode = "index_only"
     n_funds = max(3, min(8, int(fund_count or 6)))
     t_ret = max(2.0, min(60.0, float(target_return_pct or 10.0)))
     h_mon = max(3, min(60, int(horizon_months or 12)))
@@ -3914,7 +3948,7 @@ def api_v1_charts_scenario_backtest(
     fund_count: Optional[int] = None,
     target_return_pct: Optional[float] = None,
     horizon_months: Optional[int] = None,
-    universe_mode: str = "full_market",
+    universe_mode: str = "index_only",
     exclude_codes: Optional[str] = None,
     include_codes: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -3935,9 +3969,9 @@ def api_v1_charts_scenario_backtest(
         clean_model = str(model or "all_weather").strip().lower()
         if clean_model not in _QUANT_MODELS_META:
             clean_model = "all_weather"
-        u_mode = str(universe_mode or "full_market").strip().lower()
+        u_mode = str(universe_mode or "index_only").strip().lower()
         if u_mode not in ("full_market", "index_only"):
-            u_mode = "full_market"
+            u_mode = "index_only"
         n_funds = max(3, min(8, int(fund_count or 6)))
         t_ret = max(2.0, min(60.0, float(target_return_pct if target_return_pct is not None else 10.0)))
         h_mon = max(3, min(60, int(horizon_months if horizon_months is not None else 12)))

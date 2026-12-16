@@ -210,6 +210,12 @@ export interface SolverAudit {
   wf_avg_return_pct?: number;
   wf_worst_mdd_pct?: number;
   survivorship_bias_disclaimer?: string;
+  survivorship_bias_warning?: string;
+  conservative_expected_cagr_range?: [number, number];
+  selection_bias_haircut_pct?: number;
+  strict_oos_cagr_pct?: number | null;
+  strict_oos_mdd_pct?: number | null;
+  oos_is_fallback?: boolean;
   monte_carlo_paths: number;
   monte_carlo_prob_pct: number;
   portfolio_vol_annual_pct: number;
@@ -296,6 +302,9 @@ export interface BlueprintResponse {
   solver_audit?: SolverAudit;
   walk_forward_audit?: WalkForwardAudit;
   survivorship_bias_disclaimer?: string;
+  survivorship_bias_warning?: string;
+  conservative_expected_cagr_range?: [number, number];
+  selection_bias_haircut_pct?: number;
   constraint_audit?: ConstraintAudit;
   funnel_audit?: FunnelAudit;
   real_bt_info?: RealBacktestInfo;
@@ -1432,7 +1441,7 @@ export const api = {
     targetReturnPct = 10,
     horizonMonths = 12,
     force = false,
-    universeMode: UniverseMode = 'full_market',
+    universeMode: UniverseMode = 'index_only',
     excludeCodes?: string[],
     includeCodes?: string[]
   ) => {
@@ -1494,7 +1503,7 @@ export const api = {
     targetReturnPct = 10,
     horizonMonths = 12,
     force = false,
-    universeMode: UniverseMode = 'full_market',
+    universeMode: UniverseMode = 'index_only',
     excludeCodes?: string[],
     includeCodes?: string[]
   ) => {
