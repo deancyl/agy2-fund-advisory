@@ -529,7 +529,9 @@ def get_fund_full_detail(fund_code: str, dca_monthly: float = 1000.0) -> Dict[st
         top_stocks: List[Dict[str, Any]] = []
         fees_prof: Dict[str, Any] = {}
 
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        pool = ThreadPoolExecutor(max_workers=6)
+        deadline = time.monotonic() + 9.0
+        try:
             f_pz = pool.submit(_parse_pingzhongdata, code)
             f_base = pool.submit(_fetch_base_info, code)
             f_mgr = pool.submit(_fetch_manager_list, code)
@@ -542,7 +544,8 @@ def get_fund_full_detail(fund_code: str, dca_monthly: float = 1000.0) -> Dict[st
                 (f_not, "not"), (f_stk, "stk"), (f_fee, "fee"),
             ):
                 try:
-                    val = fn.result(timeout=9.0)
+                    rem = max(0.05, deadline - time.monotonic())
+                    val = fn.result(timeout=rem)
                     if target == "pz":
                         pz = val or {}
                     elif target == "base":
@@ -557,6 +560,8 @@ def get_fund_full_detail(fund_code: str, dca_monthly: float = 1000.0) -> Dict[st
                         fees_prof = val or {}
                 except Exception:
                     pass
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
         dates, unit_navs, ac_navs, day_rets, dividends = _build_nav_series(pz)
         adj_navs = _build_reinvested_adj_navs(unit_navs, ac_navs, day_rets)

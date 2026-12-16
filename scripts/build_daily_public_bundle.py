@@ -218,8 +218,8 @@ def _refresh_macro_and_valuation_subtables(data_dir: Path, skip_network: bool = 
 
         # 3. 银行间回购利率 DR007 / SHIBOR（interbank_rates.parquet）
         try:
-            import akshare as _ak
-            df_repo = _ak.repo_rate_hist(
+            import akshare_compat as _akc
+            df_repo = _akc.repo_rate_hist(
                 start_date=(datetime.date.today() - datetime.timedelta(days=30)).strftime("%Y%m%d"),
                 end_date=datetime.date.today().strftime("%Y%m%d"),
             )

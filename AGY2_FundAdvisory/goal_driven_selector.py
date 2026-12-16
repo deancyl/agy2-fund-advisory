@@ -470,11 +470,14 @@ def score_and_tilt_weights_with_details(
         return {}, {}
 
     profiles: Dict[str, Dict[str, Any]] = {}
-    with ThreadPoolExecutor(max_workers=min(4, len(codes))) as pool:
+    pool = ThreadPoolExecutor(max_workers=min(4, len(codes)))
+    deadline = time.monotonic() + 8.0
+    try:
         futs = {pool.submit(get_fund_full_detail, c, 1000.0): c for c in codes}
         for fut, c in futs.items():
             try:
-                det = fut.result(timeout=6.0) or {}
+                rem = max(0.05, deadline - time.monotonic())
+                det = fut.result(timeout=min(6.0, rem)) or {}
                 profiles[c] = _extract_fund_factor_profile(c, det, tier, req_cagr)
             except Exception:
                 profiles[c] = {
@@ -494,6 +497,9 @@ def score_and_tilt_weights_with_details(
                     "scale_yi": None,
                     "mgr_days": None,
                 }
+    finally:
+        # 绝不使用 with 上下文默认的 shutdown(wait=True)，防止东财 TCP 挂起导致主线程/CI 永久死锁
+        pool.shutdown(wait=False, cancel_futures=True)
 
     valid_scores = [float(p["quant_score"]) for p in profiles.values() if p.get("quant_score") is not None and not p.get("is_fallback")]
     avg_score = sum(valid_scores) / len(valid_scores) if valid_scores else 0.0

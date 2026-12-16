@@ -290,7 +290,12 @@ impl Agy2Engine {
                     .to_string();
                 let cash = round2(body["initial_cash"].as_f64().unwrap_or(0.0).max(0.0));
                 let mut book = self.store.load_book();
-                let id = format!("ledger_{}", Local::now().timestamp_millis());
+                let mut ts = Local::now().timestamp_millis();
+                let mut id = format!("ledger_{ts}");
+                while book.ledgers.iter().any(|l| l.id == id) {
+                    ts += 1;
+                    id = format!("ledger_{ts}");
+                }
                 book.ledgers.push(LedgerRecord {
                     id: id.clone(),
                     name: name.clone(),
@@ -382,7 +387,12 @@ impl Agy2Engine {
                     .filter(|s| !s.is_empty())
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| format!("{} (副本)", src.name));
-                let new_id = format!("ledger_{}", Local::now().timestamp_millis());
+                let mut ts = Local::now().timestamp_millis();
+                let mut new_id = format!("ledger_{ts}");
+                while book.ledgers.iter().any(|l| l.id == new_id) {
+                    ts += 1;
+                    new_id = format!("ledger_{ts}");
+                }
                 book.ledgers.push(LedgerRecord {
                     id: new_id.clone(),
                     name: target_name.clone(),

@@ -175,3 +175,18 @@ def fund_purchase_em(ak_module: Any = None) -> pd.DataFrame:
         ak = _get_ak(ak_module)
         fn = _resolve_callable(ak, ("fund_purchase_em",))
         return fn()
+
+
+def repo_rate_hist(
+    start_date: str,
+    end_date: str,
+    ak_module: Any = None,
+) -> pd.DataFrame:
+    """获取银行间回购定盘利率历史（兼容 AkShare >=1.20.45 更名 interest_rate_repo_hist_cm 与旧 repo_rate_hist）。"""
+    with _AKSHARE_V8_LOCK:
+        ak = _get_ak(ak_module)
+        fn = _resolve_callable(ak, ("interest_rate_repo_hist_cm", "repo_rate_hist"))
+        try:
+            return fn(start_date=start_date, end_date=end_date)
+        except TypeError:
+            return fn()
