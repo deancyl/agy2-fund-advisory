@@ -2198,15 +2198,15 @@ def solve_goal_driven_portfolio(
             "quota_relaxed": bool(m_info.get("quota_relaxed", False)),
             "inception_date": str(m_info.get("inception_date", ""))[:10],
         }
-        tilt_desc = (
-            f"多因子高分({fp.get('quant_score', 65)}分)上调 {delta_pct:+.1f}%"
-            if delta_pct > 0.15
-            else (
-                f"多因子相对偏弱({fp.get('quant_score', 65)}分)微调 {delta_pct:+.1f}%"
-                if delta_pct < -0.15
-                else f"多因子({fp.get('quant_score', 65)}分)校验维持均衡"
-            )
-        )
+        _fp_qs = fp.get("quant_score")
+        if _fp_qs is None or fp.get("is_fallback"):
+            tilt_desc = "详情缺失/离线兜底（零主观倾斜，维持量化求解权重）"
+        elif delta_pct > 0.15:
+            tilt_desc = f"多因子高分({_fp_qs}分)上调 {delta_pct:+.1f}%"
+        elif delta_pct < -0.15:
+            tilt_desc = f"多因子相对偏弱({_fp_qs}分)微调 {delta_pct:+.1f}%"
+        else:
+            tilt_desc = f"多因子({_fp_qs}分)校验维持均衡"
         allocation_breakdown[c] = {
             "fund_code": c,
             "bucket": str(m_info.get("bucket_label") or "核心配置"),

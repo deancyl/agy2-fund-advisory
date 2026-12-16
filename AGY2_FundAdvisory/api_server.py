@@ -3115,14 +3115,24 @@ def _build_blueprint_payload(
 
         role_text = str(cm.get("role") or meta.get("role") or opt_m.get("role") or pool_m.get("asset_class") or "核心配置")
         base_why = str(cm.get("why") or meta.get("why") or "符合当前量化风险预算与资产分散目标")
-        q_score = int(fp.get("quant_score", 68))
+        raw_qs = fp.get("quant_score")
+        q_score = int(round(float(raw_qs))) if raw_qs is not None else None
         pcr_pct = float(ab.get("risk_contribution_pcr_pct", w_pct))
         solver_w_pct = float(ab.get("solver_weight_pct", w_pct))
         tilt_delta_pct = float(ab.get("factor_tilt_delta_pct", 0.0))
+        if q_score is not None and not fp.get("is_fallback"):
+            _sh_txt = f"{float(fp['sharpe']):.2f}" if fp.get("sharpe") is not None else "--"
+            _dd_txt = f"-{float(fp['max_dd_pct']):.1f}%" if fp.get("max_dd_pct") is not None else "--"
+            _fee_txt = f"{float(fp['total_fee_pct']):.2f}%" if fp.get("total_fee_pct") is not None else "--"
+            _factor_txt = (
+                f"叠加详情多因子 {q_score} 分（夏普 {_sh_txt} / "
+                f"最大回撤 {_dd_txt} / 费率 {_fee_txt}）"
+                f"调整 {tilt_delta_pct:+.1f}%"
+            )
+        else:
+            _factor_txt = "详情离线/超时兜底（零主观倾斜，维持量化原始权重）"
         quant_reason = (
-            f"模型原始求解 {solver_w_pct:.1f}%，叠加详情多因子 {q_score} 分（夏普 {fp.get('sharpe', 0):.2f} / "
-            f"最大回撤 -{fp.get('max_dd_pct', 0):.1f}% / 费率 {fp.get('total_fee_pct', 0.6):.2f}%）"
-            f"调整 {tilt_delta_pct:+.1f}% → 终值 {w_pct:.1f}%（风险贡献 PCR {pcr_pct:.1f}%）；{quant_signal}"
+            f"模型原始求解 {solver_w_pct:.1f}%，{_factor_txt} → 终值 {w_pct:.1f}%（风险贡献 PCR {pcr_pct:.1f}%）；{quant_signal}"
             f"围绕 {h_mon} 个月 +{t_ret:.0f}% 目标与 {tier} 回撤护栏生成。"
         )
         is_c_share = fname.endswith(("C", "C类")) or str(opt_m.get("share_class", "A")) == "C"
