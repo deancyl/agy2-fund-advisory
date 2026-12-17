@@ -114,6 +114,11 @@ jobs:
             --data-dir data \
             --ledger-path /tmp/oos_ledger_repo/forward_oos_ledger.jsonl \
             --scorecard-path /tmp/oos_ledger_repo/forward_scorecard.json
+          python scripts/generate_live_verdict_report.py \
+            --data-dir data \
+            --ledger-path /tmp/oos_ledger_repo/forward_oos_ledger.jsonl \
+            --output-md /tmp/oos_ledger_repo/live_verdict_report.md \
+            --output-json /tmp/oos_ledger_repo/live_verdict_report.json
           cp /tmp/oos_ledger_repo/forward_scorecard.json data/processed/forward_scorecard.json
           cp /tmp/oos_ledger_repo/forward_scorecard.json dist_bundle/forward_scorecard.json
           # Re-package compact mobile bundle with latest forward_scorecard.json embedded while preserving manifest.json network_report
@@ -129,6 +134,7 @@ jobs:
             tests/test_v287_overseas_fix_and_growth_sleeve.py \
             tests/test_v288_quant_honesty_and_integrity.py \
             tests/test_v290_permanent_guardrails.py \
+            tests/test_v291_tier_duty_and_live_verdict.py \
             tests/test_akshare_compat_and_seed_bootstrap.py \
             -v
 
@@ -140,7 +146,7 @@ jobs:
           cd /tmp/oos_ledger_repo
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add forward_oos_ledger.jsonl forward_scorecard.json
+          git add forward_oos_ledger.jsonl forward_scorecard.json live_verdict_report.md live_verdict_report.json
           if [ -n "$(git status --porcelain)" ]; then
             LATEST_TD="$(python -c "import json; print(json.load(open('forward_scorecard.json', encoding='utf-8')).get('latest_trade_date','unknown'))")"
             HEAD_SHA="$(python -c "import json; print(str(json.load(open('forward_scorecard.json', encoding='utf-8')).get('head_sha256',''))[:12])")"

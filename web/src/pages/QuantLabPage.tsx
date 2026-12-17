@@ -355,6 +355,11 @@ export function QuantLabPage() {
                   );
                 })}
               </div>
+              {(riskLevel === 'C4' || riskLevel === 'C5') && modelId === 'all_weather' && (
+                <p className="text-[10px] leading-snug text-amber-700 bg-amber-50/80 border border-amber-200/70 rounded px-2 py-1">
+                  提示：全天候模型侧重跨资产风险均衡；若在 {riskLevel} 追求更高向上进攻弹性，可切至「哑铃增强进取模型」。
+                </p>
+              )}
             </div>
 
             {/* 投资目标：周期 × 期望收益 */}

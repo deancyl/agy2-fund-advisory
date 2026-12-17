@@ -8,11 +8,13 @@ RUN npm run build
 
 # Stage 2: Pure cross-platform FastAPI quantitative workbench runtime
 FROM python:3.11-slim
+ARG AGY2_GIT_SHA=unknown
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     TZ=Asia/Shanghai \
     PORT=8000 \
+    AGY2_GIT_SHA=${AGY2_GIT_SHA} \
     AGY2_DATA_DIR=/app/data \
     AGY2_SEED_DIR=/app/seed_data \
     PYTHONPATH=/app:/app/AGY2_FundAdvisory
@@ -24,8 +26,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements-api.txt ./
 RUN pip install --no-cache-dir -r requirements-api.txt
 
-# Copy backend code, docs, and built frontend assets
+# Copy backend code, scripts, docs, and built frontend assets
 COPY AGY2_FundAdvisory/ ./AGY2_FundAdvisory/
+COPY scripts/ ./scripts/
 COPY docs/ ./docs/
 COPY --from=frontend-builder /app/web/dist ./web/dist
 

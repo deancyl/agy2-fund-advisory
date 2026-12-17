@@ -1,9 +1,13 @@
 # Wind 量化投顾系统持续进化日志 (PROGRESS_LOG.md)
 
 ## 世代版本概览
-- 当前版本：**v5.13-G33 (去废话统一主视图与跨端 REST API v1 完整底座)**
-- 核心主题：遵从 `agy2_g32_crossplatform_and_8topics_audit.md` 实施“去废话运动”，全界面 46 处 `st.button` 严格缩减为 2~4 字短标签（0 括号、最大 4 汉字），解释文案全部收进 `st.popover("i")` 与 `help`；废弃割裂的「每日极简投顾 / 专家量化实验室」开关，重塑为「总资产 + 今日盈亏 + 市场定调」紧凑大字看板 + 统一 `["持仓", "调仓", "复盘", "工具"]` 4 大主标签页；升级 `api_server.py` 补全全部 7 组纯结构化、零 HTML 与零 Emoji 污染的 `/api/v1/*` 跨端 REST JSON 接口；固化 `verify_g33_concise_ui_and_api_gate.py`。
-- 演进基线：G25~G29、G31~G33 全量门禁与 `tests/test_infra.py`、`tests/test_streamlit_apptest_run.py` 100% 绿灯，4 大只读裁判文件 SHA256 绝对吻合，Streamlit 8501 服务平滑托管。
+- 当前版本：**v2.9.1 (C1~C5 五档各司其职校准 × 长期实盘赚钱能力自动跟踪与验真报告)**
+- 最新进展（2026-12-17）：
+  - **C1~C5 全档位职责履约修复**：补齐 `portfolio_optimizer.py` 权益上限 `eq_max` 实际执行与 ERP 加分方向纠偏，拆出 `cyclical_resource` 独立风格簇（Python + Rust 同步），为 C1/C2 封堵高回撤权益基偷渡（全市场 MDD 降至 C1 `-2.65%` / C2 `-9.47%`），为 C4/C5 配齐成长/中小盘指增进攻引擎（`index_only` 严格 OOS 年化恢复 `4.06% -> 5.34% -> 9.45% -> 10.96% -> 13.91%` 单调阶梯）。
+  - **长期实盘盈利自动验证闭环**：`paper_trading_verifier.py` 升级为五档专属实盘画像 `TIER_LIVE_PROFILE` + `live_forward_only=True` 因果 5 年窗 + 真实 20 交易日冷却不绕过；`market_lakehouse.py` 零额外请求解析东财 `ISBUY` 限购态；新增只读报告生成器 `scripts/generate_live_verdict_report.py`，由 GitHub Actions `oos-ledger` 与 NAS 22:00 cron 每日自动产出带 SHA256 链校验、同风险基准对比、Buy-and-Hold 反事实归因与 90% Block-Bootstrap 置信区间的 `live_verdict_report.md/.json`；新增 `tests/test_v291_tier_duty_and_live_verdict.py` 合入 CI 门禁。
+- 历史版本基线：
+  - **v2.9.0**（2026-12-16）：数据洁净安检门（`data_hygiene_gate.py`）、零前视客观湖仓池、退役过拟合遗传/动态专家算子、Android Rust `bucket_contract.json` 100% 分类对齐、双轨 SHA256 哈希链前向黑匣子（GitHub `oos-ledger` + NAS 22:00 cron）。
+  - **v5.13-G33**：去废话统一主视图与跨端 REST API v1 完整底座；G25~G33、v2.5~v2.9.1 门禁与 4 大只读裁判文件 SHA256 100% 绿灯。
 
 ---
 

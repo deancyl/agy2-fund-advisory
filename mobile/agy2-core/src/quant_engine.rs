@@ -152,6 +152,19 @@ pub fn classify_style_cluster(meta: &FundMeta) -> String {
     if b == "hk_offshore" {
         return "hk_offshore".to_string();
     }
+    if n.contains("自然资源")
+        || n.contains("煤炭")
+        || n.contains("有色")
+        || n.contains("稀土")
+        || n.contains("石油")
+        || n.contains("油气")
+        || n.contains("钢铁")
+        || n.contains("化工")
+        || n.contains("基建")
+        || n.contains("一带一路")
+    {
+        return "cyclical_resource".to_string();
+    }
     if b == "broad_index" {
         return "broad_index".to_string();
     }
@@ -1724,7 +1737,7 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
         .unwrap_or_else(|| models[0].clone());
 
     let solver_audit = json!({
-        "engine_version": format!("AGY2 Rust Quant Core v2.9.0 (ERC + {}-Path Hybrid CBB+t5 MC)", mc_stats.n_paths),
+        "engine_version": format!("AGY2 Rust Quant Core v2.9.1 (ERC + {}-Path Hybrid CBB+t5 MC)", mc_stats.n_paths),
         "universe_mode": universe,
         "lakehouse_enabled": true,
         "solver_algorithm": match model {

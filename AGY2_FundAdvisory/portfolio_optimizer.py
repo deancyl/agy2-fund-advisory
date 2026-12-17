@@ -87,12 +87,12 @@ def apply_asset_class_constitutional_limits(
 
     # 宪法上下限字典 (qdii_max, gold_max, hk_max, comm_max, bond_min, bond_max, eq_max)
     caps = {
-        "C1": {"qdii_max": 0.05, "gold_max": 0.10, "hk_max": 0.08, "comm_max": 0.05, "bond_min": 0.60, "bond_max": 0.85, "eq_max": 0.25},
-        "C2": {"qdii_max": 0.08, "gold_max": 0.12, "hk_max": 0.12, "comm_max": 0.06, "bond_min": 0.35, "bond_max": 0.55, "eq_max": 0.50},
-        "C3": {"qdii_max": 0.12, "gold_max": 0.15, "hk_max": 0.15, "comm_max": 0.08, "bond_min": 0.15, "bond_max": 0.30, "eq_max": 0.65},
-        "C4": {"qdii_max": 0.15, "gold_max": 0.12, "hk_max": 0.15, "comm_max": 0.08, "bond_min": 0.05, "bond_max": 0.15, "eq_max": 0.78},
-        "C5": {"qdii_max": 0.15, "gold_max": 0.10, "hk_max": 0.15, "comm_max": 0.08, "bond_min": 0.00, "bond_max": 0.10, "eq_max": 0.90},
-    }.get(tier_u, {"qdii_max": 0.12, "gold_max": 0.15, "hk_max": 0.15, "comm_max": 0.08, "bond_min": 0.15, "bond_max": 0.30, "eq_max": 0.65}).copy()
+        "C1": {"qdii_max": 0.05, "gold_max": 0.08, "hk_max": 0.00, "comm_max": 0.00, "bond_min": 0.76, "bond_max": 0.92, "eq_max": 0.18},
+        "C2": {"qdii_max": 0.08, "gold_max": 0.12, "hk_max": 0.08, "comm_max": 0.05, "bond_min": 0.44, "bond_max": 0.68, "eq_max": 0.35},
+        "C3": {"qdii_max": 0.15, "gold_max": 0.15, "hk_max": 0.15, "comm_max": 0.08, "bond_min": 0.24, "bond_max": 0.36, "eq_max": 0.56},
+        "C4": {"qdii_max": 0.22, "gold_max": 0.14, "hk_max": 0.18, "comm_max": 0.08, "bond_min": 0.14, "bond_max": 0.22, "eq_max": 0.72},
+        "C5": {"qdii_max": 0.30, "gold_max": 0.15, "hk_max": 0.22, "comm_max": 0.08, "bond_min": 0.08, "bond_max": 0.14, "eq_max": 0.88},
+    }.get(tier_u, {"qdii_max": 0.15, "gold_max": 0.15, "hk_max": 0.15, "comm_max": 0.08, "bond_min": 0.24, "bond_max": 0.36, "eq_max": 0.56}).copy()
 
     orig_bond_min = caps["bond_min"]
     # 宏观十维投票动态调节权益上限与固收下限，同时硬锁纯债安全底线 >= 0.6 * tier_bond_min（绝不被砸成 0%）
@@ -196,13 +196,24 @@ def apply_asset_class_constitutional_limits(
             for c in bond_codes:
                 w_res[c] *= ratio
 
-    # 3. 重新严格归一化 (剩余权重由 A 股权益吸收，若无 A 股权益则全资产等比平分)
+    # 3. 重新严格归一化，并真实执行 eq_max 硬封顶（超出部分由固收安全垫吸收，严防 C1/C2 权益溢出破回撤红线）
     tot_non_eq = sum(w_res[c] for c in (qdii_codes + gold_codes + hk_codes + comm_codes + bond_codes))
     rem_for_eq = max(0.0, 1.0 - tot_non_eq)
     tot_eq = sum(w_res[c] for c in eq_codes)
     if eq_codes and tot_eq > 0:
+        eff_eq = min(rem_for_eq, caps["eq_max"]) if bond_codes else rem_for_eq
+        overflow_to_bond = max(0.0, rem_for_eq - eff_eq)
         for c in eq_codes:
-            w_res[c] = (w_res[c] / tot_eq) * rem_for_eq
+            w_res[c] = (w_res[c] / tot_eq) * eff_eq
+        if overflow_to_bond > 1e-8 and bond_codes:
+            cur_b = sum(w_res[c] for c in bond_codes)
+            if cur_b > 0:
+                for c in bond_codes:
+                    w_res[c] += overflow_to_bond * (w_res[c] / cur_b)
+            else:
+                per_b = overflow_to_bond / len(bond_codes)
+                for c in bond_codes:
+                    w_res[c] += per_b
     else:
         s_all = sum(w_res.values())
         if s_all > 0:
@@ -511,11 +522,16 @@ class WinRateOptimizer:
                 ann_ret = max(-0.5, ann_ret - 0.05)
                 cond_wr = max(0.01, cond_wr - 0.08)
 
-            # 估值底部高性价比安全垫奖励（对齐 BUCKET_10_CONFIG 规范桶名）
+            # 估值分位逆向性价比修正（ERP 高分位=股权极便宜，奖励权益；ERP 低分位=股权偏贵，奖励纯债/黄金防御）
             erp_now = float((self.market_snapshot or {}).get("erp_percentile", 50.0))
+            is_bond_bkt = bucket in ("fixed_income_plus", "pure_bond", "short_bond")
+            is_gold_bkt = bucket in ("commodity_gold", "gold")
             if erp_now >= 75.0:
-                if bucket in ("fixed_income_plus", "pure_bond", "short_bond", "dividend_value") or "红利" in fund_name or "价值" in fund_name:
-                    cond_wr = min(0.99, cond_wr + 0.05)
+                if not is_bond_bkt and not is_gold_bkt:
+                    cond_wr = min(0.99, cond_wr + 0.04)
+            elif erp_now <= 25.0:
+                if is_bond_bkt or is_gold_bkt:
+                    cond_wr = min(0.99, cond_wr + 0.04)
 
             metrics.append({
                 "fund_code": code,
@@ -842,11 +858,19 @@ class WinRateOptimizer:
                 0.50 * sub_m["win_rate"] + 0.50 * np.clip(sub_m["sharpe"] / 1.5, 0.0, 1.5),
             )
         elif m_t in ("all_weather",):
-            sub_m["_model_rank_score"] = (
-                0.40 * np.clip(sub_m["sharpe"] / 2.0, 0.0, 1.5)
-                + 0.35 * sub_m["no_loss_rate"]
-                + 0.25 * sub_m["win_rate"]
-            )
+            if str(self.tier).upper() in ("C4", "C5"):
+                sub_m["_model_rank_score"] = (
+                    0.34 * sub_m["win_rate"]
+                    + 0.30 * np.clip(sub_m["annual_return"] / max(self.target_return, 0.08), 0.0, 1.8)
+                    + 0.26 * np.clip(sub_m["sharpe"] / 1.8, 0.0, 1.5)
+                    + 0.10 * sub_m["no_loss_rate"]
+                )
+            else:
+                sub_m["_model_rank_score"] = (
+                    0.40 * np.clip(sub_m["sharpe"] / 2.0, 0.0, 1.5)
+                    + 0.35 * sub_m["no_loss_rate"]
+                    + 0.25 * sub_m["win_rate"]
+                )
         elif m_t in ("black_litterman",):
             sub_m["_model_rank_score"] = (
                 0.45 * sub_m["win_rate"]
@@ -892,12 +916,21 @@ class WinRateOptimizer:
                 if metrics[metrics["fund_code"] == c].iloc[0]["bucket"] == bucket
             ) if initial_codes else 0
 
-            # 粗略检查同桶不超过比例限制允许的数量
-            if same_bucket_count >= max(2, int(n_funds * max_sector)):
+            # 同桶数量检查（C1/C2 允许固收压舱桶占多席，避免因债桶满 2 只被迫跌入无约束股票补位）
+            tier_u_loc = str(self.tier or "C3").upper()
+            is_safe_bond_bkt = bucket in ("pure_bond", "short_bond")
+            if tier_u_loc in ("C1", "C2") and is_safe_bond_bkt:
+                bucket_slot_cap = max(3, n_funds - 2)
+            else:
+                bucket_slot_cap = max(2, int(n_funds * max_sector))
+            if same_bucket_count >= bucket_slot_cap:
                 continue
 
-            # 回撤约束
-            if abs(row["max_dd"]) > self.max_dd * 1.5:  # 个体允许 1.5 倍组合约束
+            # 分档位个体历史最大回撤门槛（C1/C2 严防高波股基越界，C4/C5 放开高弹性进攻引擎由组合层控回撤）
+            indiv_dd_limit_map = {"C1": 0.18, "C2": 0.28, "C3": 0.42, "C4": 0.58, "C5": 0.68}
+            indiv_dd_lim = indiv_dd_limit_map.get(tier_u_loc, self.max_dd * 1.75)
+            eff_dd_lim = max(indiv_dd_lim, 0.42) if bucket in ("commodity_gold", "gold") else indiv_dd_lim
+            if abs(row["max_dd"]) > eff_dd_lim:
                 continue
 
             initial_codes.append(code)
@@ -907,7 +940,22 @@ class WinRateOptimizer:
                 break
 
         if len(initial_codes) < n_funds:
-            # 放松约束补充 (同样严守同质化基准去重防线)
+            # 放松同桶数量约束补充，但 C1/C2 依然严守个体回撤硬红线（绝不允许 -35% 主动股基混入保守档）
+            tier_u_fb = str(self.tier or "C3").upper()
+            fb_dd_lim = {"C1": 0.22, "C2": 0.30}.get(tier_u_fb, 0.95)
+            for _, row in sorted_by_wr.iterrows():
+                f_cand = row["fund_code"]
+                if f_cand not in initial_codes:
+                    if any(_get_benchmark_family(c) == _get_benchmark_family(f_cand) for c in initial_codes):
+                        continue
+                    b_fb = str(row.get("bucket", ""))
+                    lim_fb = max(fb_dd_lim, 0.42) if b_fb in ("commodity_gold", "gold") else fb_dd_lim
+                    if abs(row["max_dd"]) > lim_fb:
+                        continue
+                    initial_codes.append(f_cand)
+                    if len(initial_codes) >= n_funds:
+                        break
+        if len(initial_codes) < n_funds:
             for _, row in sorted_by_wr.iterrows():
                 f_cand = row["fund_code"]
                 if f_cand not in initial_codes:

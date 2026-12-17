@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional, Union
 from runtime_paths import get_data_dir, get_workspace_root
 
-STRATEGY_VERSION_TAG = "2.9.0"
+STRATEGY_VERSION_TAG = "2.9.1"
 
 _DEFAULT_PRIMARY_LOG_PATH = get_data_dir() / "forward_decision_audit.jsonl"
 _DEFAULT_SECONDARY_LOG_PATH = get_data_dir() / "oos_verdict_ledger.jsonl"
@@ -99,6 +99,9 @@ def load_decision_audit_log(filepath: Optional[Path] = None) -> List[Dict[str, A
 
 
 def _resolve_git_sha() -> str:
+    env_sha = str(os.environ.get("AGY2_GIT_SHA") or os.environ.get("GITHUB_SHA") or "").strip()
+    if env_sha and env_sha.lower() != "unknown":
+        return env_sha[:7]
     try:
         out = subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"],
@@ -236,7 +239,7 @@ def append_daily_decision_snapshot(record: Dict[str, Any]) -> bool:
             prev_sha = str(r["entry_sha256"])
             break
 
-    clean_rec = {
+    clean_rec: Dict[str, Any] = {
         "date": t_date,
         "trade_date": t_date,
         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -251,6 +254,10 @@ def append_daily_decision_snapshot(record: Dict[str, Any]) -> bool:
         "data_health_status": record.get("data_health_status", {"all_passed": True}),
         "prev_sha256": prev_sha,
     }
+    if isinstance(record.get("tiers_weights"), dict) and record.get("tiers_weights"):
+        clean_rec["tiers_weights"] = dict(record["tiers_weights"])
+    if isinstance(record.get("market_signal"), dict) and record.get("market_signal"):
+        clean_rec["market_signal"] = dict(record["market_signal"])
     clean_rec["entry_sha256"] = compute_entry_sha256(clean_rec)
 
     for p in [_resolve_primary_log(), _resolve_secondary_log()]:

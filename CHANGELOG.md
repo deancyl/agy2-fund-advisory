@@ -1,5 +1,23 @@
 # Changelog
 
+## [v2.9.1] - 2026-12-17
+
+### 大白话一句话总结：让 C1～C5 每一档都各司其职（低风险守死回撤、高风险不再满仓红利和资源），并上线“长期实盘到底帮没帮用户赚钱”的自动验真报告系统
+- **1. 彻底治好“选了高风险 C5，却给你配一堆红利和煤炭自然资源”的跑偏问题**：
+  - 以前在 C4/C5 高风险档下，算法既没有把“有色/煤炭/自然资源”从科技成长里分出来，又在股债性价比（ERP）加分里把正负号写反了，导致 C3～C5 的样本外年化收益全部卡在 10% 附近拉不开差距，甚至 C5 满屏红利低波和自然资源。
+  - 现在把周期资源单拆为 `cyclical_resource` 独立风格簇（Python 与手机端 Rust 同步对齐），纠正了 ERP 宏观加分方向，并给 C4/C5 配齐成长/中小盘指增进攻引擎、限制单只红利/周期与低限额 QDII 占比。实测全市场低费指数池（`index_only`）严格样本外年化收益重新恢复单调阶梯：**C1 4.06% → C2 5.34% → C3 9.45% → C4 10.96% → C5 13.91%**（原 C5 截图场景已自动切换为沪深300/中证500/中证1000 指增 + 纯债，0% 红利、0% 自然资源）。
+- **2. 补齐 C1/C2 稳健档的“真实防线”，不再被高波动股票基偷渡击穿回撤红线**：
+  - 以前权重归一化里定义了股票上限 `eq_max` 却没真正执行，且单基回撤兜底循环里没有拦住高波动主动股基，导致全市场模式下 C1 最大回撤冲到 `-6.78%`（超 `-5%` 红线）、C2 冲到 `-16.06%`（超 `-10%` 红线）。
+  - 现在强制落地五档权益上限与纯债底仓下限，并在主循环与兜底循环双重封堵高回撤权益基进入 C1/C2。实测全市场回撤全面回落红线以内：**C1 `-2.65%`、C2 `-9.47%`、C3 `-17.95%`、C5 `-33.70%`**。
+- **3. 上线“长期实盘到底帮没帮用户赚钱”的自动收集与独立评估报告系统**：
+  - 以前每日自动跟踪时 C1～C5 全用同一个 10%/1 年默认参数，且 20 个交易日冷却期会被新建议漂移直接绕过，也没有把每日执行情况汇总成能看懂的“赚钱体检报告”。
+  - 现在云端 GitHub Actions 与 NAS 每日定时任务会按 **C1～C5 五档专属目标与模型**（使用实时因果 5 年窗口 `live_forward_only=True`、严格不泄漏测试隔离）、真实 20 日冷却与 7 天锁仓扣费规则记录前向净值，并自动记录风险匹配基准、实时申购限额可执行性、回撤水下天数与大脑择时信号；同时由独立脚本 `scripts/generate_live_verdict_report.py` 每日自动生成带 SHA256 链核验的 **`live_verdict_report.md` / `.json`**，直接回答：有没有跑赢同风险基准、调仓动作相比“躺平不动（Buy-and-Hold）”是正贡献还是白交手续费、有没有击穿回撤红线、样本天数是否足够下结论。
+
+#### 工程改动索引
+- 五档各司其职与算法校准：`AGY2_FundAdvisory/portfolio_optimizer.py`、`AGY2_FundAdvisory/goal_driven_selector.py`、`mobile/agy2-core/src/quant_engine.rs`、`web/src/pages/QuantLabPage.tsx`
+- 长期实盘跟踪与盈利验真：`AGY2_FundAdvisory/paper_trading_verifier.py`、`AGY2_FundAdvisory/market_lakehouse.py`、`AGY2_FundAdvisory/forward_audit_logger.py`、`scripts/run_daily_forward_tracker.py`、`scripts/generate_live_verdict_report.py`、`Dockerfile`
+- CI 与自动化工作流：`.github/workflows/daily-market-data.yml`、`.github/workflows/ci-quality-gate.yml`、`tests/test_v291_tier_duty_and_live_verdict.py`
+
 ## [v2.9.0] - 2026-12-16
 
 ### 大白话一句话总结：挤干所有“事后选美”和脏数据水分、修好手机端 77.7% 分类错位，并装上关机也能自己记账的“不可篡改前向黑匣子”

@@ -42,11 +42,23 @@ PROD_DRIFT_THRESHOLD = 0.08
 PROD_REBALANCE_INTERVAL_DAYS = 20
 PROD_HOLD_LOCK_CAL_DAYS = 7
 PROD_TRACK_POLICY = "v29_index_only_hysteresis"
-PROD_STRATEGY_VERSION = "2.9.0"
+PROD_STRATEGY_VERSION = "2.9.1"
 DEFAULT_OOS_WINDOW_DAYS = 750
+
+# 各风险档位在长期实盘跟踪轨中的真实岗位职责画像（3 年期现实目标与代表模型，告别全档套用同一 10%/12m）
+TIER_LIVE_PROFILE: Dict[str, Dict[str, Any]] = {
+    "C1": {"model_id": "risk_parity", "target_return_pct": 12.0, "horizon_months": 36},
+    "C2": {"model_id": "all_weather", "target_return_pct": 20.0, "horizon_months": 36},
+    "C3": {"model_id": "all_weather", "target_return_pct": 30.0, "horizon_months": 36},
+    "C4": {"model_id": "all_weather", "target_return_pct": 42.0, "horizon_months": 36},
+    "C5": {"model_id": "barbell_growth", "target_return_pct": 55.0, "horizon_months": 36},
+}
 
 
 def _resolve_git_sha_short() -> str:
+    env_sha = str(os.environ.get("AGY2_GIT_SHA") or os.environ.get("GITHUB_SHA") or "").strip()
+    if env_sha and env_sha.lower() != "unknown":
+        return env_sha[:7]
     try:
         out = subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"],
@@ -936,8 +948,10 @@ def record_production_recommendation(
     else:
         prod.setdefault("track_policy", PROD_TRACK_POLICY)
         prod.setdefault("universe_mode", "index_only")
-        prod.setdefault("strategy_version", PROD_STRATEGY_VERSION)
-        prod.setdefault("git_sha", _resolve_git_sha_short())
+        prod["strategy_version"] = PROD_STRATEGY_VERSION
+        cur_sha = _resolve_git_sha_short()
+        if cur_sha != "unknown" or not prod.get("git_sha"):
+            prod["git_sha"] = cur_sha
         prod.setdefault("rebalance_interval_trade_days", PROD_REBALANCE_INTERVAL_DAYS)
         prod.setdefault("drift_threshold_pp", round(PROD_DRIFT_THRESHOLD * 100.0, 1))
         prod.setdefault("hold_lock_calendar_days", PROD_HOLD_LOCK_CAL_DAYS)
@@ -960,13 +974,21 @@ def record_production_recommendation(
             snap = StrategyBridge.get_latest_market_snapshot(force_reload=False)
 
             def _default_solver(tier_arg: str) -> Dict[str, Any]:
+                prof = TIER_LIVE_PROFILE.get(
+                    tier_arg,
+                    {"model_id": "all_weather", "target_return_pct": 30.0, "horizon_months": 36},
+                )
                 return solve_goal_driven_portfolio(
                     risk_level=tier_arg,
                     fund_count=6,
-                    model_id="all_weather",
+                    model_id=str(prof["model_id"]),
+                    target_return_pct=float(prof["target_return_pct"]),
+                    horizon_months=int(prof["horizon_months"]),
                     universe_mode="index_only",
                     market_snapshot=snap,
                     investment_amount=INITIAL_CAPITAL,
+                    skip_external_detail=True,
+                    live_forward_only=True,
                 )
 
             lazy_solver = _default_solver
@@ -1095,16 +1117,18 @@ def record_production_recommendation(
                     cand_w = {str(k): float(v) for k, v in (pending_rec.get("weights") or {}).items()}
                     if cand_w:
                         effective_cur = _combine_allocated_weights(drifted_w, pending_buys)
-                        max_w_diff = max(
-                            (abs(effective_cur.get(k, 0.0) - cand_w.get(k, 0.0)) for k in set(effective_cur) | set(cand_w)),
+                        # 区分“已持仓相对原锁定目标 tgt_w 的自然行情漂移”与“模型换基新推荐”：
+                        # 提前再平衡仅由自然涨跌漂移 >= 8pp 触发；模型新推荐换基须等满 20 个交易日定期窗口（严防绕过冷却期）
+                        nat_max_diff = max(
+                            (abs(effective_cur.get(k, 0.0) - tgt_w.get(k, 0.0)) for k in set(effective_cur) | set(tgt_w)),
                             default=0.0,
                         )
-                        l1_half_drift = 0.5 * sum(
-                            abs(effective_cur.get(k, 0.0) - cand_w.get(k, 0.0))
-                            for k in set(effective_cur) | set(cand_w)
+                        nat_l1_half = 0.5 * sum(
+                            abs(effective_cur.get(k, 0.0) - tgt_w.get(k, 0.0))
+                            for k in set(effective_cur) | set(tgt_w)
                         )
                         periodic_due = trade_days_since_reb >= PROD_REBALANCE_INTERVAL_DAYS
-                        drift_triggered = (max_w_diff >= PROD_DRIFT_THRESHOLD) or (l1_half_drift >= PROD_DRIFT_THRESHOLD)
+                        drift_triggered = (nat_max_diff >= PROD_DRIFT_THRESHOLD) or (nat_l1_half >= PROD_DRIFT_THRESHOLD)
                         if periodic_due or drift_triggered:
                             did_reb, fee_dec, turn_pct, invested_w, pending_buys = _execute_rebalance_at_close(
                                 dt=dt,

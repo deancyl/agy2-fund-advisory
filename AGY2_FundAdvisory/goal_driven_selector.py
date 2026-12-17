@@ -178,23 +178,33 @@ def classify_style_cluster(code: str, meta: Optional[Dict[str, Any]] = None) -> 
         return "ai_semi_tech"
 
     if b10 == "dividend_value" or any(
-        k in fn for k in ("红利", "股息", "低波", "银行", "价值", "煤炭", "公用事业", "央企", "国企")
+        k in fn for k in ("红利", "股息", "低波", "银行", "价值", "公用事业", "央企", "国企")
     ):
         return "dividend_bank"
 
-    if b10 == "broad_index":
-        return "cn_broad"
+    if any(
+        k in fn
+        for k in (
+            "自然资源", "有色", "稀土", "黄金股", "煤炭", "石油", "油气",
+            "钢铁", "化工", "基建", "一带一路", "能源",
+        )
+    ):
+        return "cyclical_resource"
 
-    if b10 == "quant_mid_small" or any(
-        k in fn for k in ("中证500", "中证1000", "中证2000", "小盘", "微盘", "量化", "国证2000")
+    if b10 == "quant_mid_small" or (
+        any(k in fn for k in ("中证500", "中证1000", "中证2000", "小盘", "微盘", "量化", "国证2000"))
+        and not any(k in fn for k in ("沪深300", "A500", "上证50"))
     ):
         return "cn_mid_small"
+
+    if b10 == "broad_index":
+        return "cn_broad"
 
     if b10 == "sector_theme_index" or any(
         k in fn
         for k in (
             "医药", "医疗", "生物", "创新药", "消费", "白酒", "食品", "新能源",
-            "光伏", "军工", "有色", "化工", "券商", "金融", "传媒", "汽车", "地产",
+            "光伏", "军工", "券商", "金融", "传媒", "汽车", "地产",
         )
     ):
         return "other_sector"
@@ -244,17 +254,22 @@ def _enforce_exact_fund_bounds(
     tier_u = str(tier or "C3").upper().strip()
     m_u = str(model_id or "all_weather").lower().strip()
     class_caps_by_tier = {
-        "C1": {"qdii": 0.06, "gold": 0.10, "hk_equity": 0.08, "commodity": 0.05, "bond": 0.50, "equity": 0.22},
-        "C2": {"qdii": 0.10, "gold": 0.12, "hk_equity": 0.12, "commodity": 0.06, "bond": 0.42, "equity": 0.28},
-        "C3": {"qdii": 0.15, "gold": 0.15, "hk_equity": 0.15, "commodity": 0.08, "bond": 0.30, "equity": 0.28},
-        "C4": {"qdii": 0.15, "gold": 0.12, "hk_equity": 0.15, "commodity": 0.08, "bond": 0.18, "equity": 0.32},
-        "C5": {"qdii": 0.15, "gold": 0.10, "hk_equity": 0.15, "commodity": 0.08, "bond": 0.12, "equity": 0.34},
-    }.get(tier_u, {"qdii": 0.15, "gold": 0.15, "hk_equity": 0.15, "commodity": 0.08, "bond": 0.30, "equity": 0.28})
+        "C1": {"qdii": 0.05, "gold": 0.08, "hk_equity": 0.00, "commodity": 0.00, "bond": 0.50, "equity": 0.16},
+        "C2": {"qdii": 0.08, "gold": 0.12, "hk_equity": 0.08, "commodity": 0.05, "bond": 0.44, "equity": 0.26},
+        "C3": {"qdii": 0.15, "gold": 0.15, "hk_equity": 0.15, "commodity": 0.08, "bond": 0.34, "equity": 0.26},
+        "C4": {"qdii": 0.22, "gold": 0.14, "hk_equity": 0.18, "commodity": 0.08, "bond": 0.22, "equity": 0.28},
+        "C5": {"qdii": 0.30, "gold": 0.15, "hk_equity": 0.22, "commodity": 0.08, "bond": 0.14, "equity": 0.34},
+    }.get(tier_u, {"qdii": 0.15, "gold": 0.15, "hk_equity": 0.15, "commodity": 0.08, "bond": 0.34, "equity": 0.26})
     # C 档固收/债券总占比最低底线（只要组合里入选了债基）
-    bond_total_floor_by_tier = {"C1": 0.48, "C2": 0.35, "C3": 0.20, "C4": 0.10, "C5": 0.05}
-    # C3~C5 成长/科技哑铃卫星仓下限（dividend_defense 红利防御模型自动豁免）
-    growth_total_floor_by_tier = {"C1": 0.0, "C2": 0.0, "C3": 0.10, "C4": 0.18, "C5": 0.25}
-    eq_single_cap = 0.42 if n <= 3 else (0.34 if n <= 4 else class_caps_by_tier["equity"])
+    bond_total_floor_by_tier = {"C1": 0.76, "C2": 0.44, "C3": 0.25, "C4": 0.14, "C5": 0.08}
+    # C3~C5 真成长/科技/中小盘指增卫星仓下限（剔除自然资源/一带一路等强周期基，dividend_defense 自动豁免）
+    growth_total_floor_by_tier = {"C1": 0.0, "C2": 0.0, "C3": 0.10, "C4": 0.20, "C5": 0.32}
+    if tier_u == "C1":
+        eq_single_cap = 0.16
+    elif tier_u == "C2":
+        eq_single_cap = 0.24 if n <= 4 else 0.22
+    else:
+        eq_single_cap = 0.42 if n <= 3 else (0.34 if n <= 4 else class_caps_by_tier["equity"])
 
     ac_counts: Dict[str, int] = {}
     cluster_counts: Dict[str, int] = {}
@@ -268,7 +283,10 @@ def _enforce_exact_fund_bounds(
         code_clusters[c] = cl
         ac_counts[ac] = ac_counts.get(ac, 0) + 1
         cluster_counts[cl] = cluster_counts.get(cl, 0) + 1
-        if b10 in ("active_sector_growth", "sector_theme_index", "quant_mid_small") and cl != "dividend_bank":
+        if (
+            cl in ("ai_semi_tech", "cn_mid_small")
+            or (b10 in ("active_sector_growth", "sector_theme_index", "quant_mid_small") and cl not in ("dividend_bank", "cyclical_resource"))
+        ):
             growth_codes.append(c)
 
     bond_cnt = ac_counts.get("bond", 0)
@@ -293,11 +311,14 @@ def _enforce_exact_fund_bounds(
         cl_cnt = max(cluster_counts.get(cl, 1), 1)
         if ac == "qdii" or cl == "global_qdii":
             c_cap = class_caps_by_tier["qdii"] / max(ac_counts.get("qdii", 1), 1)
+            lim_amt = float(m.get("daily_limit_amount", 1e10) or 1e10)
+            if bool(m.get("quota_relaxed", False)) or (0 < lim_amt <= 2000.0):
+                c_cap = min(c_cap, 0.10)
             c_flr = min_floor
         elif ac == "gold" or cl == "gold":
             c_cap = class_caps_by_tier["gold"] / max(ac_counts.get("gold", 1), 1)
             c_flr = min_floor
-        elif ac == "hk_equity" or cl == "hk_offshore":
+        elif (ac == "hk_equity" or cl == "hk_offshore") and cl != "dividend_bank":
             c_cap = class_caps_by_tier["hk_equity"] / max(cluster_counts.get("hk_offshore", 1), 1)
             c_flr = min_floor
         elif ac == "commodity" or cl == "other_commodity":
@@ -307,17 +328,36 @@ def _enforce_exact_fund_bounds(
             c_cap = class_caps_by_tier["bond"]
             c_flr = per_bond_floor
         else:
-            # 非债风格簇合计硬上限：默认 <= 34%（确保4dp后 <= 35%），红利防御/杠铃成长放宽至 44%
-            if cl == "dividend_bank" and m_u == "dividend_defense":
-                cl_total_cap = 0.44
+            # 非债风格簇合计硬上限：按 C1~C5 职责严格分层，杜绝 C4/C5 减债变红利与强周期抱团
+            if cl == "dividend_bank":
+                if m_u == "dividend_defense":
+                    cl_total_cap = {"C1": 0.18, "C2": 0.34}.get(tier_u, 0.44)
+                else:
+                    cl_total_cap = {"C1": 0.16, "C2": 0.26, "C3": 0.28, "C4": 0.18, "C5": 0.12}.get(tier_u, 0.28)
+            elif cl == "cyclical_resource":
+                cl_total_cap = {"C1": 0.02, "C2": 0.08, "C3": 0.18, "C4": 0.16, "C5": 0.16}.get(tier_u, 0.18)
             elif cl == "ai_semi_tech" and m_u == "barbell_growth":
-                cl_total_cap = 0.44
+                cl_total_cap = 0.44 if tier_u not in ("C1", "C2") else 0.12
             else:
-                cl_total_cap = 0.34 if tier_u != "C1" else 0.25
+                cl_total_cap = {"C1": 0.16, "C2": 0.24}.get(tier_u, 0.34)
             c_cap = min(eq_single_cap, cl_total_cap / cl_cnt) if cl_cnt >= 2 else min(eq_single_cap, cl_total_cap)
             c_flr = min(per_growth_floor, max(min_floor, c_cap - 0.01)) if c in growth_codes else min_floor
         floors[c] = c_flr
         caps[c] = max(c_flr + 0.01, c_cap)
+
+    # C1 / C2 权益类合计上限硬护栏（当组合拥有充足债基承接时，锁死总权益暴露防击穿 -5%/-10% 回撤红线）
+    if tier_u in ("C1", "C2") and bond_cnt >= 2:
+        eq_like = [
+            c for c in required_codes
+            if code_clusters[c] not in ("short_bond", "pure_bond", "fixed_income_plus", "gold")
+        ]
+        max_eq_tot = 0.18 if tier_u == "C1" else (0.38 if m_u == "dividend_defense" else 0.34)
+        cur_eq_cap_tot = sum(caps[c] for c in eq_like)
+        if eq_like and cur_eq_cap_tot > max_eq_tot and (bond_cnt * class_caps_by_tier["bond"] + max_eq_tot) >= 1.04:
+            ratio_eq = max_eq_tot / cur_eq_cap_tot
+            for c in eq_like:
+                floors[c] = min(floors[c], max(0.02, round(caps[c] * ratio_eq - 0.01, 4)))
+                caps[c] = max(floors[c] + 0.005, round(caps[c] * ratio_eq, 4))
 
     # 保证 sum(floors) <= 0.96 且 sum(caps) >= 1.02，防止极端少量基金下无可行解
     tot_flr = sum(floors.values())
@@ -754,6 +794,26 @@ def _shortlist_goal_driven_candidates(
     df = scanned_df.copy()
     max_dd_cap = MAX_DRAWDOWN_BY_TIER.get(tier, 0.18)
 
+    # C1 / C2 严格前置过滤高波动行业/主动股票与深回撤标的，从源头杜绝全市场池击穿 -5%/-10% 回撤红线
+    if tier == "C1":
+        banned_b10_c1 = {"active_balanced_equity", "active_sector_growth", "sector_theme_index", "quant_mid_small", "hk_offshore", "other_commodity"}
+        c1_mask = (~df["bucket_10"].isin(banned_b10_c1)) & (
+            (df["bucket_10"].isin(["commodity_gold", "short_bond", "pure_bond"]))
+            | ((df["bucket_10"] == "fixed_income_plus") & (df["max_dd"].abs() <= 0.08))
+            | (df["max_dd"].abs() <= 0.22)
+        )
+        if int(c1_mask.sum()) >= max(n_funds + 2, 8):
+            df = df[c1_mask].copy()
+    elif tier == "C2":
+        banned_b10_c2 = {"active_sector_growth", "sector_theme_index", "other_commodity"}
+        c2_mask = (~df["bucket_10"].isin(banned_b10_c2)) & (
+            (df["bucket_10"].isin(["commodity_gold", "short_bond", "pure_bond"]))
+            | ((df["bucket_10"] == "fixed_income_plus") & (df["max_dd"].abs() <= 0.12))
+            | (df["max_dd"].abs() <= 0.28)
+        )
+        if int(c2_mask.sum()) >= max(n_funds + 2, 10):
+            df = df[c2_mask].copy()
+
     if fundamental_map is None:
         try:
             import structured_macro_fundamental as _smf
@@ -778,12 +838,13 @@ def _shortlist_goal_driven_candidates(
     req_dec = req_cagr_pct / 100.0
     ret_gap = (df["annual_return"] - req_dec).clip(-0.20, 0.25)
     s_ret_fit = _norm(ret_gap)
-    dd_penalty = np.where(df["max_dd"].abs() > max_dd_cap * 2.1, 0.18, 0.0)
+    dd_tol_mult = 2.6 if tier == "C4" else (2.1 if tier != "C5" else 2.2)
+    dd_penalty = np.where(df["max_dd"].abs() > max(max_dd_cap * dd_tol_mult, 0.65 if tier in ("C4", "C5") else 0.0), 0.18, 0.0)
 
-    if req_cagr_pct <= 7.0 or tier == "C1":
+    if tier == "C1" or (req_cagr_pct <= 7.0 and tier not in ("C4", "C5")):
         df["_goal_rank"] = 0.35 * s_nlr + 0.25 * s_lowdd + 0.22 * s_sh + 0.10 * s_cwr + 0.08 * s_fee - dd_penalty
-    elif req_cagr_pct >= 15.0 or tier in ("C4", "C5"):
-        df["_goal_rank"] = 0.36 * s_cwr + 0.26 * s_ret_fit + 0.18 * s_cal + 0.12 * s_sh + 0.08 * s_star - dd_penalty
+    elif req_cagr_pct >= 12.0 or tier in ("C4", "C5"):
+        df["_goal_rank"] = 0.34 * s_ret_fit + 0.28 * s_cwr + 0.18 * s_sh + 0.12 * s_cal + 0.08 * s_star - dd_penalty
     else:
         df["_goal_rank"] = 0.32 * s_cwr + 0.24 * s_sh + 0.18 * s_cal + 0.14 * s_nlr + 0.07 * s_star + 0.05 * s_fee - dd_penalty
 
@@ -813,21 +874,22 @@ def _shortlist_goal_driven_candidates(
         df["_goal_rank"] = df["_goal_rank"] + df["fund_code"].map(_fund_quality_adj).astype(float)
 
     # 动态 12 桶入围配额（总计 ~36 只，显式纳入 short_bond 中短债与 hk_offshore 港股），随目标收益与档位显著变化
-    if req_cagr_pct <= 7.0 or tier == "C1":
+    if tier == "C1" or (req_cagr_pct <= 6.0 and tier not in ("C3", "C4", "C5")):
         quotas = {
-            "short_bond": 6, "pure_bond": 6, "fixed_income_plus": 6, "dividend_value": 5, "commodity_gold": 4,
-            "broad_index": 3, "overseas_qdii": 3, "hk_offshore": 1, "active_balanced_equity": 2,
+            "short_bond": 6, "pure_bond": 6, "fixed_income_plus": 4, "dividend_value": 4, "commodity_gold": 3,
+            "broad_index": 2, "overseas_qdii": 2,
         }
-    elif req_cagr_pct <= 10.5 or tier == "C2":
+    elif tier == "C2" or (req_cagr_pct <= 8.5 and tier not in ("C4", "C5")):
         quotas = {
-            "short_bond": 4, "pure_bond": 4, "fixed_income_plus": 5, "dividend_value": 5, "active_balanced_equity": 5,
-            "broad_index": 4, "commodity_gold": 3, "overseas_qdii": 3, "hk_offshore": 2, "quant_mid_small": 2,
+            "short_bond": 5, "pure_bond": 5, "fixed_income_plus": 4, "dividend_value": 4, "active_balanced_equity": 3,
+            "broad_index": 3, "commodity_gold": 3, "overseas_qdii": 2, "hk_offshore": 1, "quant_mid_small": 1,
         }
-    elif req_cagr_pct >= 15.0 or tier in ("C4", "C5"):
+    elif req_cagr_pct >= 12.0 or tier in ("C4", "C5"):
         quotas = {
             "active_sector_growth": 6, "active_balanced_equity": 6, "quant_mid_small": 6,
-            "sector_theme_index": 5, "overseas_qdii": 4, "dividend_value": 3, "hk_offshore": 2,
-            "commodity_gold": 2, "short_bond": 2, "pure_bond": 2, "fixed_income_plus": 2,
+            "sector_theme_index": 6, "broad_index": 4, "overseas_qdii": 5,
+            "dividend_value": 4 if model_id == "dividend_defense" else 2,
+            "hk_offshore": 2, "commodity_gold": 2, "short_bond": 2, "pure_bond": 2, "fixed_income_plus": 1,
         }
     else:
         quotas = {
@@ -836,18 +898,19 @@ def _shortlist_goal_driven_candidates(
             "sector_theme_index": 2, "overseas_qdii": 3, "hk_offshore": 2, "commodity_gold": 3,
         }
 
-    # 仅指数模式：将主动桶配额无缝转移到低费指数/宽基/红利/QDII/短债/纯债桶（零 other_commodity）
+    # 仅指数模式：将主动桶配额无缝转移到低费指数/宽基/红利/QDII/短债/纯债桶（C1/C2 严禁注入高波行业主题桶，C4/C5 严禁膨胀红利桶）
     if universe_mode == "index_only":
         fip_q = quotas.get("fixed_income_plus", 0)
+        is_high_tier = tier in ("C4", "C5") and model_id != "dividend_defense"
         quotas = {
             "short_bond": quotas.get("short_bond", 3) + (fip_q + 1) // 2,
             "pure_bond": quotas.get("pure_bond", 3) + fip_q // 2,
-            "dividend_value": quotas.get("dividend_value", 4) + 2,
-            "broad_index": quotas.get("broad_index", 4) + quotas.get("active_balanced_equity", 0) // 2,
-            "quant_mid_small": quotas.get("quant_mid_small", 4) + (quotas.get("active_balanced_equity", 0) + 1) // 2,
-            "sector_theme_index": quotas.get("sector_theme_index", 3) + quotas.get("active_sector_growth", 0),
-            "overseas_qdii": quotas.get("overseas_qdii", 3),
-            "hk_offshore": quotas.get("hk_offshore", 2),
+            "dividend_value": quotas.get("dividend_value", 2) if is_high_tier else (quotas.get("dividend_value", 4) + 2),
+            "broad_index": quotas.get("broad_index", 3) + quotas.get("active_balanced_equity", 0) // 2,
+            "quant_mid_small": 0 if tier == "C1" else (quotas.get("quant_mid_small", 3) + (quotas.get("active_balanced_equity", 0) + 1) // 2),
+            "sector_theme_index": 0 if tier in ("C1", "C2") else (quotas.get("sector_theme_index", 3) + quotas.get("active_sector_growth", 0)),
+            "overseas_qdii": quotas.get("overseas_qdii", 3) + (1 if is_high_tier else 0),
+            "hk_offshore": 0 if tier == "C1" else quotas.get("hk_offshore", 2),
             "commodity_gold": quotas.get("commodity_gold", 3),
         }
 
@@ -1257,6 +1320,13 @@ def _evaluate_true_walk_forward_oos(
                 m_i = meta_lookup[c]
                 b10 = str(m_i.get("bucket_10", "broad_index"))
                 cl = classify_style_cluster(c, m_i)
+                if tier == "C1" and (
+                    b10 in ("active_balanced_equity", "active_sector_growth", "sector_theme_index", "quant_mid_small", "hk_offshore", "other_commodity")
+                    or cl in ("cyclical_resource", "ai_semi_tech", "cn_mid_small")
+                ):
+                    continue
+                if tier == "C2" and (b10 in ("active_sector_growth", "sector_theme_index", "other_commodity") or mdd > 0.28 and b10 != "commodity_gold"):
+                    continue
                 cand_scores.append((c, float(sc), max(vol, 0.015), b10, cl))
 
             if len(cand_scores) < n_funds:
@@ -1289,13 +1359,13 @@ def _evaluate_true_walk_forward_oos(
                 _pick_first(lambda x: x[3] == "overseas_qdii")
             if tier in ("C3", "C4", "C5") and model_id != "dividend_defense":
                 _pick_first(
-                    lambda x: x[3] in ("active_sector_growth", "sector_theme_index", "quant_mid_small")
-                    and x[4] != "dividend_bank"
+                    lambda x: (x[4] in ("ai_semi_tech", "cn_mid_small") or x[3] in ("active_sector_growth", "sector_theme_index", "quant_mid_small"))
+                    and x[4] not in ("dividend_bank", "cyclical_resource")
                 )
                 if tier in ("C4", "C5") and n_funds >= 5:
                     _pick_first(
-                        lambda x: x[3] in ("active_sector_growth", "sector_theme_index", "quant_mid_small")
-                        and x[4] != "dividend_bank"
+                        lambda x: (x[4] in ("ai_semi_tech", "cn_mid_small", "global_qdii") or x[3] in ("active_sector_growth", "sector_theme_index", "quant_mid_small"))
+                        and x[4] not in ("dividend_bank", "cyclical_resource")
                         and cluster_cnt.get(x[4], 0) < 2
                     )
             for item in cand_scores:
@@ -1471,6 +1541,8 @@ def solve_goal_driven_portfolio(
     nav_override: Optional[pd.DataFrame] = None,
     meta_override: Optional[pd.DataFrame] = None,
     skip_external_detail: bool = False,
+    live_forward_only: bool = False,
+    live_window_days: int = 1250,
 ) -> Dict[str, Any]:
     """
     全站唯一单源 · 全市场目标驱动真量化求解引擎（v2.9.0 零前视泄露 & index_only 默认硬化版）：
@@ -1510,6 +1582,8 @@ def solve_goal_driven_portfolio(
         tuple(norm_exclude),
         tuple(norm_include),
         round(cap_amt, -2),
+        bool(live_forward_only),
+        int(live_window_days) if live_forward_only else 0,
     )
     now_ts = time.time()
     use_custom_data = nav_override is not None
@@ -1566,12 +1640,18 @@ def solve_goal_driven_portfolio(
     eff_include: List[str] = []
 
     if use_full_lakehouse:
-        # ── 斩断 4 阶前视泄露核心铁律：在初筛前物理切分前 70% 训练集与后 30% 盲测验证集 ──
+        # ── 斩断 4 阶前视泄露核心铁律：验证模式严格前置切分 70/30；纯前瞻 T+1 实盘模式使用截至当日近 5 年因果滚动窗口 ──
         n_total_lh = len(elite_nav)
-        global_split_idx = int(n_total_lh * 0.70)
-        has_strict_val = (n_total_lh >= 400) and ((n_total_lh - global_split_idx) >= 60)
-        train_elite_nav = elite_nav.iloc[:global_split_idx] if has_strict_val else elite_nav
-        val_elite_nav = elite_nav.iloc[global_split_idx:] if has_strict_val else elite_nav.iloc[0:0]
+        if live_forward_only and nav_override is None:
+            w_days = max(650, int(live_window_days or 1250))
+            has_strict_val = False
+            train_elite_nav = elite_nav.tail(w_days) if n_total_lh > w_days else elite_nav
+            val_elite_nav = elite_nav.iloc[0:0]
+        else:
+            global_split_idx = int(n_total_lh * 0.70)
+            has_strict_val = (n_total_lh >= 400) and ((n_total_lh - global_split_idx) >= 60)
+            train_elite_nav = elite_nav.iloc[:global_split_idx] if has_strict_val else elite_nav
+            val_elite_nav = elite_nav.iloc[global_split_idx:] if has_strict_val else elite_nav.iloc[0:0]
 
         if progress_cb:
             progress_cb(32, f"步骤 2/4：在严格前 70% 训练段扫描 {train_elite_nav.shape[1]} 只场外开放净值并执行限购过滤与去冗余...")
@@ -1677,10 +1757,13 @@ def solve_goal_driven_portfolio(
         if extra_inc_rows:
             sub_meta = pd.concat([sub_meta, *extra_inc_rows], ignore_index=True)
 
-        # 防止个别晚成立基金过度截断前 70% 训练段共同区间（严禁触碰后 30% 验证段！）
-        min_common = min(max(1000, holding_days + 200), max(int(len(train_elite_nav) * 0.60), holding_days + 120))
+        # 防止个别晚成立基金过度截断训练段共同区间（避免单只 2020H2 泡沫顶新基将全池截断在单边熊市起点；同时保留 2019 成立的半导体/500质量/1000指增完整周期）
+        base_common_floor = 720 if live_forward_only else 1080
+        min_common = min(max(base_common_floor, holding_days + 200), max(int(len(train_elite_nav) * 0.68), holding_days + 140))
         code_to_b10 = {str(r["fund_code"]): str(r.get("bucket_10", "")) for _, r in sub_meta.iterrows()}
         protected_buckets = {"short_bond", "pure_bond", "commodity_gold", "overseas_qdii"}
+        if tier in ("C4", "C5") and m_id != "dividend_defense":
+            protected_buckets = protected_buckets | {"sector_theme_index", "quant_mid_small", "active_sector_growth"}
         cand_mat = train_elite_nav[shortlisted_codes].copy()
         while len(shortlisted_codes) > max(n_funds + 6, 16):
             common_len = len(cand_mat.dropna(how="any"))
@@ -1764,17 +1847,50 @@ def solve_goal_driven_portfolio(
                         drop_c = min(pool_drop, key=lambda c: float(w_pri_raw.get(c, 0.0)))
                         selected_codes = [c for c in selected_codes if c != drop_c] + [sb_cands[0]]
 
-        # 护栏 2：C1~C3 保障至少 1 只债基压舱
-        if tier in ("C1", "C2", "C3") and len(selected_codes) >= 3:
-            if not any(_row_of(c).get("asset_class") == "bond" for c in selected_codes):
+        # 护栏 2：C1~C4 必含至少 1 只债基压舱，C5 必含纯债/短债或黄金防极端回撤击穿红线
+        if len(selected_codes) >= 4:
+            if tier in ("C1", "C2", "C3", "C4"):
+                has_ballast = any(_row_of(c).get("asset_class") == "bond" for c in selected_codes)
+                ballast_pool = sub_cand_df[sub_cand_df["asset_class"] == "bond"]
+            else:
+                has_ballast = any(_row_of(c).get("bucket_10") in ("short_bond", "pure_bond", "commodity_gold") for c in selected_codes)
+                ballast_pool = sub_cand_df[sub_cand_df["bucket_10"].isin(["short_bond", "pure_bond", "commodity_gold"])]
+            if not has_ballast:
                 bond_cands = [
-                    c for c in sub_cand_df[sub_cand_df["asset_class"] == "bond"].sort_values("_goal_rank", ascending=False)["fund_code"].tolist()
+                    c for c in ballast_pool.sort_values("_goal_rank", ascending=False)["fund_code"].tolist()
                     if c not in norm_exclude and c not in selected_codes
                 ]
                 non_locked = [c for c in selected_codes if c not in eff_include]
                 if bond_cands and non_locked:
                     min_c = min(non_locked, key=lambda c: float(w_pri_raw.get(c, 0.0)))
                     selected_codes = [c for c in selected_codes if c != min_c] + [bond_cands[0]]
+
+        # 护栏 2b：C1/C2 强制保障充足固收压舱席位，严防高风险权益席位过多击穿 -5%/-10% 红线
+        if tier in ("C1", "C2") and n_funds >= 4:
+            min_bonds_req = max(2, n_funds - 2) if tier == "C1" else 2
+            cur_bonds = [c for c in selected_codes if _row_of(c).get("asset_class") == "bond"]
+            if len(cur_bonds) < min_bonds_req:
+                safe_bond_cands = [
+                    c for c in sub_cand_df[sub_cand_df["bucket_10"].isin(["short_bond", "pure_bond", "fixed_income_plus"])].sort_values("_goal_rank", ascending=False)["fund_code"].tolist()
+                    if c not in selected_codes and c not in norm_exclude
+                    and (tier != "C1" or _row_of(c).get("bucket_10") in ("short_bond", "pure_bond"))
+                ]
+                for bc in safe_bond_cands:
+                    if len(cur_bonds) >= min_bonds_req:
+                        break
+                    non_bonds = [
+                        c for c in selected_codes
+                        if _row_of(c).get("asset_class") != "bond"
+                        and c not in eff_include
+                        and _row_of(c).get("bucket_10") != "commodity_gold"
+                    ]
+                    if not non_bonds:
+                        non_bonds = [c for c in selected_codes if _row_of(c).get("asset_class") != "bond" and c not in eff_include]
+                    if not non_bonds:
+                        break
+                    drop_c = min(non_bonds, key=lambda c: float(w_pri_raw.get(c, 0.0)))
+                    selected_codes = [c for c in selected_codes if c != drop_c] + [bc]
+                    cur_bonds.append(bc)
 
         # 护栏 3：C3~C5 且 n_funds <= 6 时同质纯债（short_bond + pure_bond）最多占 1 席，释放槽位给真分散
         if tier in ("C3", "C4", "C5") and n_funds <= 6:
@@ -1794,8 +1910,8 @@ def solve_goal_driven_portfolio(
                 selected_codes = [c for c in selected_codes if c != drop_c] + [rep_cands[0]]
                 pure_bonds = [c for c in selected_codes if _row_of(c).get("bucket_10") in ("short_bond", "pure_bond")]
 
-        # 护栏 4：C2~C5 最低权益只数保障
-        min_eq_req = 3 if (tier in ("C4", "C5") and n_funds >= 5) else (2 if (tier in ("C2", "C3", "C4", "C5") and n_funds >= 4) else 1)
+        # 护栏 4：C2~C5 最低权益只数保障（C1 绝不强塞权益基）
+        min_eq_req = 3 if (tier in ("C4", "C5") and n_funds >= 5) else (2 if (tier in ("C3", "C4", "C5") and n_funds >= 4) else (1 if tier == "C2" else 0))
         cur_eq_codes = [c for c in selected_codes if _row_of(c).get("asset_class") == "equity"]
         if len(cur_eq_codes) < min_eq_req:
             eq_cands = [
@@ -1817,6 +1933,73 @@ def solve_goal_driven_portfolio(
                 drop_c = min(pool_drop, key=lambda c: float(w_pri_raw.get(c, 0.0)))
                 selected_codes = [c for c in selected_codes if c != drop_c] + [eq_c]
                 cur_eq_codes.append(eq_c)
+
+        # 护栏 4b：C4/C5（非红利防御模型）必配真成长/中小盘指增进攻引擎，且限制红利/强周期各最多 1 席（对齐 Walk-Forward 1291 行）
+        if tier in ("C4", "C5") and m_id != "dividend_defense" and n_funds >= 4:
+            def _is_true_offensive(code_x: str) -> bool:
+                cl_x = _cluster_of(code_x)
+                b10_x = str(_row_of(code_x).get("bucket_10", ""))
+                return (
+                    cl_x in ("ai_semi_tech", "cn_mid_small")
+                    or (b10_x in ("active_sector_growth", "sector_theme_index", "quant_mid_small") and cl_x not in ("dividend_bank", "cyclical_resource"))
+                )
+
+            # C5（n_funds>=5）优先确保至少包含 1 只硬科技/电子通信进攻引擎（ai_semi_tech），避免两只中小盘宽基占满全部进攻席位
+            if tier == "C5" and n_funds >= 5 and not any(_cluster_of(c) == "ai_semi_tech" for c in selected_codes):
+                tech_cands = [
+                    c for c in sub_cand_df.sort_values("_goal_rank", ascending=False)["fund_code"].tolist()
+                    if c not in selected_codes and c not in norm_exclude and _cluster_of(c) == "ai_semi_tech"
+                ]
+                if tech_cands:
+                    bd_cnt = sum(1 for c in selected_codes if _row_of(c).get("asset_class") == "bond")
+                    rep_t = [
+                        c for c in selected_codes
+                        if c not in eff_include
+                        and _cluster_of(c) in ("cyclical_resource", "dividend_bank")
+                    ] or [
+                        c for c in selected_codes
+                        if c not in eff_include
+                        and not (_row_of(c).get("asset_class") == "bond" and bd_cnt <= 1)
+                        and _row_of(c).get("bucket_10") != "commodity_gold"
+                    ]
+                    if rep_t:
+                        drop_t = min(rep_t, key=lambda c: float(w_pri_raw.get(c, 0.0)))
+                        selected_codes = [c for c in selected_codes if c != drop_t] + [tech_cands[0]]
+
+            req_off_slots = 2 if (tier == "C5" or n_funds >= 6) else 1
+            off_cands = [
+                c for c in sub_cand_df.sort_values("_goal_rank", ascending=False)["fund_code"].tolist()
+                if c not in selected_codes and c not in norm_exclude and _is_true_offensive(c)
+            ]
+            for oc in off_cands:
+                cur_off = [c for c in selected_codes if _is_true_offensive(c)]
+                if len(cur_off) >= req_off_slots:
+                    break
+                if sum(1 for c in selected_codes if _cluster_of(c) == _cluster_of(oc)) >= 2:
+                    continue
+                # 优先替换多余的红利低波、强周期资源或重复宽基（绝不动唯一债基与用户锁定基）
+                bd_cnt = sum(1 for c in selected_codes if _row_of(c).get("asset_class") == "bond")
+                div_members = [c for c in selected_codes if c not in eff_include and _cluster_of(c) == "dividend_bank"]
+                cyc_members = [c for c in selected_codes if c not in eff_include and _cluster_of(c) == "cyclical_resource"]
+                if len(div_members) >= 2:
+                    pool_rep = div_members
+                elif len(cyc_members) >= 2:
+                    pool_rep = cyc_members
+                elif cyc_members:
+                    pool_rep = cyc_members
+                elif div_members and tier == "C5":
+                    pool_rep = div_members
+                else:
+                    pool_rep = [
+                        c for c in selected_codes
+                        if c not in eff_include
+                        and not _is_true_offensive(c)
+                        and not (_row_of(c).get("asset_class") == "bond" and bd_cnt <= 1)
+                    ]
+                if not pool_rep:
+                    break
+                drop_c = min(pool_rep, key=lambda c: float(w_pri_raw.get(c, 0.0)))
+                selected_codes = [c for c in selected_codes if c != drop_c] + [oc]
 
         # 护栏 5：全天候四资产真分散保底（C2~C4 且 n_funds >= 4：权益 + 债 + 纯黄金 + 真海外，海外停申时两级优雅降级）
         if m_id == "all_weather" and tier in ("C2", "C3", "C4") and n_funds >= 4:
@@ -1881,7 +2064,12 @@ def solve_goal_driven_portfolio(
                 cl_members.setdefault(cl, []).append(c)
             over_cl = None
             for cl, members in cl_members.items():
-                max_m = 1 if (cl in ("gold", "global_qdii", "hk_offshore", "other_commodity") and n_funds <= 6) else 2
+                if cl in ("gold", "global_qdii", "hk_offshore", "other_commodity") and n_funds <= 6:
+                    max_m = 2 if (cl == "global_qdii" and tier in ("C4", "C5")) else 1
+                elif cl in ("dividend_bank", "cyclical_resource") and tier in ("C4", "C5") and m_id != "dividend_defense":
+                    max_m = 1
+                else:
+                    max_m = 2
                 if len(members) > max_m:
                     over_cl = (cl, members)
                     break

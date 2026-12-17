@@ -1077,6 +1077,7 @@ def incremental_daily_sync(cooldown_minutes: int = 30, data_dir: Optional[Path] 
 
     updates_by_date: Dict[pd.Timestamp, Dict[str, float]] = {}
     latest_pdate_by_code: Dict[str, pd.Timestamp] = {}
+    buy_state_by_code: Dict[str, bool] = {}
     batch_size = 50
     requests_sent = 0
     total_batches = 0
@@ -1097,6 +1098,9 @@ def incremental_daily_sync(cooldown_minutes: int = 30, data_dir: Optional[Path] 
             datas = (json.loads(raw) or {}).get("Datas") or []
             for d in datas:
                 fc = str(d.get("FCODE") or "").strip().zfill(6)
+                is_buy_s = str(d.get("ISBUY") or "").strip()
+                if fc and fc in nav_mat.columns and is_buy_s in ("0", "1", "2", "4", "8", "9"):
+                    buy_state_by_code[fc] = is_buy_s not in ("0", "4")
                 pdate = str(d.get("PDATE") or "").strip()[:10]
                 chg_raw = d.get("NAVCHGRT")
                 if not fc or fc not in nav_mat.columns or len(pdate) != 10 or chg_raw in (None, "", "--"):
@@ -1206,6 +1210,26 @@ def incremental_daily_sync(cooldown_minutes: int = 30, data_dir: Optional[Path] 
         atomic_write_parquet(nav_mat, nav_out)
         with _LAKEHOUSE_MEM_LOCK:
             _LAKEHOUSE_MEM_CACHE["mtime"] = 0.0
+
+    # 同步刷新湖仓元数据中的申购开关与最新 fund_trading_rules 限额（0 额外网络请求，防止停申基金继续被推荐）
+    meta_rules_updated = 0
+    try:
+        merged_meta = _merge_latest_trading_rules_into_meta(meta_df.copy())
+        if buy_state_by_code and "fund_code" in merged_meta.columns:
+            for idx_m, row_m in merged_meta.iterrows():
+                fc_chk = str(row_m.get("fund_code", "")).strip().zfill(6)
+                if fc_chk in buy_state_by_code and buy_state_by_code[fc_chk] is False:
+                    if bool(row_m.get("is_purchase_allowed", True)) is not False or "暂停" not in str(row_m.get("purchase_status", "")):
+                        merged_meta.at[idx_m, "is_purchase_allowed"] = False
+                        merged_meta.at[idx_m, "purchase_status"] = "暂停申购"
+                        meta_rules_updated += 1
+        meta_out = meta_in if data_dir is not None else _write_processed_path("market_elite_meta.parquet")
+        if meta_rules_updated > 0 or appended_days > 0:
+            atomic_write_parquet(merged_meta, meta_out, index=False)
+            with _LAKEHOUSE_MEM_LOCK:
+                _LAKEHOUSE_MEM_CACHE["mtime"] = 0.0
+    except Exception:
+        pass
 
     status_old["latest_date"] = str(nav_mat.index[-1])[:10]
     status_old["trading_days"] = int(len(nav_mat))

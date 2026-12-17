@@ -51,11 +51,12 @@ from trading_calendar import CalendarParser
 
 
 DEFAULT_TIERS = ("C1", "C2", "C3", "C4", "C5")
+TIER_DD_REDLINE_PCT = {"C1": -5.0, "C2": -10.0, "C3": -18.0, "C4": -25.0, "C5": -35.0}
 
 
 def _resolve_git_sha() -> str:
-    env_sha = str(os.environ.get("GITHUB_SHA") or "").strip()
-    if env_sha:
+    env_sha = str(os.environ.get("AGY2_GIT_SHA") or os.environ.get("GITHUB_SHA") or "").strip()
+    if env_sha and env_sha.lower() != "unknown":
         return env_sha[:7]
     try:
         out = subprocess.check_output(
@@ -198,8 +199,10 @@ def _compute_three_benchmarks(
             hs300_point = None
 
     hs300_ret = 0.0
+    bond_ret = 0.0
     b3070_ret = 0.0
     eqw_ret = 0.0
+    bond_missing = False
     am_used_date = trade_date
 
     if am_p.is_file():
@@ -236,6 +239,10 @@ def _compute_three_benchmarks(
                     r_bond = _col_ret("930609")
                     if r_bond is None:
                         r_bond = _col_ret("H11009")
+                    if r_bond is not None:
+                        bond_ret = r_bond
+                    elif r_hs is not None:
+                        bond_missing = True
                     if r_hs is not None and r_bond is not None:
                         b3070_ret = 0.30 * r_hs + 0.70 * r_bond
                     elif r_hs is not None:
@@ -251,13 +258,16 @@ def _compute_three_benchmarks(
 
     if not prev_record:
         hs300_nav = 1.0
+        bond_nav = 1.0
         b3070_nav = 1.0
         eqw_nav = 1.0
         hs300_ret = 0.0
+        bond_ret = 0.0
         b3070_ret = 0.0
         eqw_ret = 0.0
     else:
         hs300_nav = float(prev_b.get("hs300_nav", 1.0)) * (1.0 + hs300_ret)
+        bond_nav = float(prev_b.get("bond_nav", 1.0)) * (1.0 + bond_ret)
         b3070_nav = float(prev_b.get("bench_30_70_nav", 1.0)) * (1.0 + b3070_ret)
         eqw_nav = float(prev_b.get("equal_weight_nav", 1.0)) * (1.0 + eqw_ret)
 
@@ -265,11 +275,104 @@ def _compute_three_benchmarks(
         "aligned_asof_date": am_used_date,
         "hs300_point": hs300_point,
         "hs300_daily_ret_pct": round(hs300_ret * 100.0, 4),
+        "bond_daily_ret_pct": round(bond_ret * 100.0, 4),
         "bench_30_70_daily_ret_pct": round(b3070_ret * 100.0, 4),
         "equal_weight_daily_ret_pct": round(eqw_ret * 100.0, 4),
         "hs300_nav": round(hs300_nav, 6),
+        "bond_nav": round(bond_nav, 6),
         "bench_30_70_nav": round(b3070_nav, 6),
         "equal_weight_nav": round(eqw_nav, 6),
+        "equal_weight_label": "六大资产指数等权",
+        "bench_degraded": bool(bond_missing),
+    }
+
+
+def _compute_underwater_stats(navs: List[float]) -> Tuple[int, int]:
+    """返回 (current_underwater_days, max_underwater_days)。"""
+    if len(navs) < 2:
+        return 0, 0
+    peak = navs[0]
+    cur_uw = 0
+    max_uw = 0
+    for v in navs:
+        if v >= peak - 1e-9:
+            peak = v
+            cur_uw = 0
+        else:
+            cur_uw += 1
+            if cur_uw > max_uw:
+                max_uw = cur_uw
+    return cur_uw, max_uw
+
+
+def _extract_local_market_signal(hs300_point: Optional[float] = None) -> Dict[str, Any]:
+    """纯本地零阻塞读取当日投顾大脑市场定调与十维评分快照，失败返回显式 is_fallback=True，绝不阻塞记账。"""
+    try:
+        from strategy_bridge import StrategyBridge
+        from advisory_engine import compute_ten_dimension_votes
+
+        snap = StrategyBridge.get_latest_market_snapshot(force_reload=False, include_live_tail=False) or {}
+        tdv = compute_ten_dimension_votes(snapshot=snap, tier="C3") or {}
+        return {
+            "market_state": str(snap.get("market_state") or tdv.get("regime_label") or "震荡均衡"),
+            "market_state_code": str(snap.get("market_state_code") or "NEUTRAL"),
+            "erp_percentile": round(float(snap.get("erp_percentile", 50.0) or 50.0), 1),
+            "ten_dim_score": round(float(tdv.get("composite_score", tdv.get("net_score", 0.0)) or 0.0), 2),
+            "equity_tilt_pct": round(float(tdv.get("equity_tilt_pct", 0.0) or 0.0) * 100.0, 2),
+            "hs300_point": hs300_point,
+            "is_fallback": bool(snap.get("is_fallback", False)),
+        }
+    except Exception as exc:
+        return {
+            "market_state": "UNKNOWN",
+            "market_state_code": "NEUTRAL",
+            "erp_percentile": None,
+            "ten_dim_score": None,
+            "equity_tilt_pct": 0.0,
+            "hs300_point": hs300_point,
+            "is_fallback": True,
+            "error": str(exc),
+        }
+
+
+def _evaluate_executability_map(data_dir: Path) -> Dict[str, Dict[str, Any]]:
+    meta_p = data_dir / "processed" / "market_elite_meta.parquet"
+    if not meta_p.is_file():
+        return {}
+    try:
+        import market_lakehouse as ml
+        df = ml._merge_latest_trading_rules_into_meta(pd.read_parquet(meta_p))
+        out: Dict[str, Dict[str, Any]] = {}
+        for _, r in df.iterrows():
+            fc = str(r.get("fund_code", "")).strip().zfill(6)
+            out[fc] = {
+                "is_purchase_allowed": bool(r.get("is_purchase_allowed", True)),
+                "purchase_status": str(r.get("purchase_status", "开放申购")),
+                "daily_limit_amount": float(r.get("daily_limit_amount", 1e10) or 1e10),
+            }
+        return out
+    except Exception:
+        return {}
+
+
+def _check_weights_executability(weights: Dict[str, float], exec_map: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    if not weights or not exec_map:
+        return {"restricted_codes": [], "restricted_weight_pct": 0.0}
+    restricted: List[str] = []
+    res_w = 0.0
+    for code, w in weights.items():
+        c = str(code).strip().zfill(6)
+        info = exec_map.get(c)
+        if not info:
+            continue
+        ps = str(info.get("purchase_status", ""))
+        lim = float(info.get("daily_limit_amount", 1e10) or 1e10)
+        if (not bool(info.get("is_purchase_allowed", True))) or ("暂停" in ps) or ("封闭" in ps) or (0 < lim < 1000.0):
+            restricted.append(c)
+            res_w += float(w) * 100.0
+    return {
+        "restricted_codes": sorted(restricted),
+        "restricted_weight_pct": round(res_w, 2),
     }
 
 
@@ -307,10 +410,13 @@ def build_forward_scorecard(
     last = records[-1]
 
     hs_navs = [float((r.get("benchmarks") or {}).get("hs300_nav", 1.0)) for r in records]
+    bond_navs = [float((r.get("benchmarks") or {}).get("bond_nav", 1.0)) for r in records]
     b3070_navs = [float((r.get("benchmarks") or {}).get("bench_30_70_nav", 1.0)) for r in records]
     eqw_navs = [float((r.get("benchmarks") or {}).get("equal_weight_nav", 1.0)) for r in records]
+    any_degraded = any(bool((r.get("benchmarks") or {}).get("bench_degraded", False)) for r in records)
 
     hs_ret_pct = round((hs_navs[-1] / max(hs_navs[0], 1e-9) - 1.0) * 100.0, 2)
+    bond_ret_pct = round((bond_navs[-1] / max(bond_navs[0], 1e-9) - 1.0) * 100.0, 2)
     b3070_ret_pct = round((b3070_navs[-1] / max(b3070_navs[0], 1e-9) - 1.0) * 100.0, 2)
     eqw_ret_pct = round((eqw_navs[-1] / max(eqw_navs[0], 1e-9) - 1.0) * 100.0, 2)
 
@@ -326,21 +432,37 @@ def build_forward_scorecard(
         if not t_navs:
             continue
         t_ret_pct = round((t_navs[-1] / max(t_navs[0], 1e-9) - 1.0) * 100.0, 2)
+        mdd_pct = _compute_mdd_pct(t_navs)
+        cur_uw, max_uw = _compute_underwater_stats(t_navs)
+        dd_redline = TIER_DD_REDLINE_PCT.get(tier, -18.0)
+        spec_t = getattr(ptv, "TIER_TARGET_SPECS", {}).get(tier) or {}
+        eq_target = float(spec_t.get("equity_target", 0.44))
+        risk_matched_ret = round(eq_target * hs_ret_pct + (1.0 - eq_target) * bond_ret_pct, 2)
+        exec_info = last_t.get("executability") or {"restricted_codes": [], "restricted_weight_pct": 0.0}
+
         tiers_summary[tier] = {
             "latest_nav": round(t_navs[-1], 6),
             "total_return_pct": t_ret_pct,
+            "risk_matched_bench_ret_pct": risk_matched_ret,
+            "excess_vs_risk_matched_pct": round(t_ret_pct - risk_matched_ret, 2),
             "excess_vs_hs300_pct": round(t_ret_pct - hs_ret_pct, 2),
             "excess_vs_30_70_pct": round(t_ret_pct - b3070_ret_pct, 2),
             "excess_vs_equal_weight_pct": round(t_ret_pct - eqw_ret_pct, 2),
-            "max_drawdown_pct": _compute_mdd_pct(t_navs),
+            "max_drawdown_pct": mdd_pct,
+            "tier_dd_cap_pct": dd_redline,
+            "dd_cap_breached": bool(mdd_pct < dd_redline - 1e-6),
+            "current_underwater_days": cur_uw,
+            "max_underwater_days": max_uw,
             "rebalance_count": int(last_t.get("rebalance_count", 0)),
             "cumulative_fee_pct": round(float(last_t.get("cumulative_fee_pct", 0.0)), 4),
+            "restricted_codes": exec_info.get("restricted_codes", []),
+            "restricted_weight_pct": float(exec_info.get("restricted_weight_pct", 0.0)),
             "frozen_next_day_weights": last_t.get("frozen_next_day_weights") or {},
             "sample_days": len(t_navs),
         }
 
     return {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "status": "active",
         "updated_at_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "inception_date": str(first.get("trade_date") or ""),
@@ -352,10 +474,11 @@ def build_forward_scorecard(
         "track_policy": str(last.get("track_policy") or getattr(ptv, "PROD_TRACK_POLICY", "v29_index_only_hysteresis")),
         "chain_verified": bool(chain_check.get("valid")),
         "head_sha256": chain_check.get("head_sha256"),
+        "market_signal": last.get("market_signal") or {},
         "benchmarks": {
-            "hs300": {"return_pct": hs_ret_pct, "max_drawdown_pct": _compute_mdd_pct(hs_navs), "latest_nav": round(hs_navs[-1], 6)},
-            "bench_30_70": {"return_pct": b3070_ret_pct, "max_drawdown_pct": _compute_mdd_pct(b3070_navs), "latest_nav": round(b3070_navs[-1], 6)},
-            "equal_weight": {"return_pct": eqw_ret_pct, "max_drawdown_pct": _compute_mdd_pct(eqw_navs), "latest_nav": round(eqw_navs[-1], 6)},
+            "hs300": {"return_pct": hs_ret_pct, "max_drawdown_pct": _compute_mdd_pct(hs_navs), "latest_nav": round(hs_navs[-1], 6), "label": "沪深300全收益"},
+            "bench_30_70": {"return_pct": b3070_ret_pct, "max_drawdown_pct": _compute_mdd_pct(b3070_navs), "latest_nav": round(b3070_navs[-1], 6), "label": "股债30/70基准", "degraded": any_degraded},
+            "equal_weight": {"return_pct": eqw_ret_pct, "max_drawdown_pct": _compute_mdd_pct(eqw_navs), "latest_nav": round(eqw_navs[-1], 6), "label": "六大资产指数等权"},
         },
         "tiers": tiers_summary,
     }
@@ -428,6 +551,7 @@ def run_public_mode(
         prod_raw = ledger_obj.get("production_live") or {}
         prod_tiers = prod_raw.get("tiers") or {}
         fallback_tiers = ledger_obj.get("tiers") or {}
+        exec_map = _evaluate_executability_map(work_data_dir)
 
         tiers_payload: Dict[str, Any] = {}
         for tier in DEFAULT_TIERS:
@@ -479,6 +603,7 @@ def run_public_mode(
                 "rebalance_count": int(t_obj.get("rebalance_count", 0)),
                 "current_weights": dict(t_obj.get("current_weights") or {}),
                 "frozen_next_day_weights": frozen_w,
+                "executability": _check_weights_executability(frozen_w, exec_map),
             }
 
         if not tiers_payload:
@@ -487,9 +612,10 @@ def run_public_mode(
         prev_record = existing[-1] if existing else None
         prev_sha = str(prev_record.get("entry_sha256")) if isinstance(prev_record, dict) and prev_record.get("entry_sha256") else "GENESIS"
         benchmarks = _compute_three_benchmarks(work_data_dir, trade_date, prev_record)
+        market_signal = _extract_local_market_signal(benchmarks.get("hs300_point"))
 
         entry: Dict[str, Any] = {
-            "schema_version": "1.0",
+            "schema_version": "1.1",
             "trade_date": trade_date,
             "date": trade_date,
             "recorded_at_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -497,6 +623,7 @@ def run_public_mode(
             "git_sha": _resolve_git_sha(),
             "universe_mode": str(prod_raw.get("universe_mode") or "index_only"),
             "track_policy": str(prod_raw.get("track_policy") or getattr(ptv, "PROD_TRACK_POLICY", "v29_index_only_hysteresis")),
+            "market_signal": market_signal,
             "benchmarks": benchmarks,
             "tiers": tiers_payload,
             "prev_sha256": prev_sha,
@@ -651,19 +778,45 @@ def run_local_verify_mode(
     if include_private_audit:
         try:
             sc = pub_res.get("scorecard") or {}
-            c3 = (sc.get("tiers") or {}).get("C3") or {}
-            w = c3.get("frozen_next_day_weights") or {}
-            hs_pt = ((load_jsonl_records(ledger_path)[-1] or {}).get("benchmarks") or {}).get("hs300_point") or 0.0
-            if w and float(hs_pt) > 0:
+            tiers_sc = sc.get("tiers") or {}
+            c3 = tiers_sc.get("C3") or {}
+            w_c3 = c3.get("frozen_next_day_weights") or {}
+            all_tiers_w = {
+                t_k: (tiers_sc.get(t_k) or {}).get("frozen_next_day_weights") or {}
+                for t_k in DEFAULT_TIERS
+                if (tiers_sc.get(t_k) or {}).get("frozen_next_day_weights")
+            }
+            last_rec = load_jsonl_records(ledger_path)[-1] or {}
+            hs_pt = ((last_rec.get("benchmarks") or {}).get("hs300_point")) or 0.0
+            msig = last_rec.get("market_signal") or _extract_local_market_signal(float(hs_pt) if hs_pt else None)
+            reg_code = str(msig.get("market_state_code") or msig.get("market_state") or "NEUTRAL")
+            if w_c3 and float(hs_pt) > 0:
                 private_appended = fal.append_daily_decision_snapshot({
                     "date": pub_res.get("trade_date"),
-                    "regime": "LOCAL_VERIFY_SYNC",
-                    "verdict_action": "SCHEDULED_LOCAL_BACKUP",
-                    "target_weights": w,
+                    "strategy_version": _resolve_strategy_version(),
+                    "git_sha": _resolve_git_sha(),
+                    "regime": reg_code,
+                    "verdict_action": f"SCORE_{msig.get('ten_dim_score')}_TILT_{msig.get('equity_tilt_pct')}PCT",
+                    "target_weights": w_c3,
+                    "tiers_weights": all_tiers_w,
+                    "market_signal": msig,
                     "hs300_point": float(hs_pt),
                 })
         except Exception:
             private_appended = False
+
+    report_generated = False
+    try:
+        from generate_live_verdict_report import generate_live_verdict_report
+        generate_live_verdict_report(
+            ledger_path=ledger_path,
+            data_dir=data_dir,
+            output_md_path=data_dir / "reports" / "live_verdict_report.md",
+            output_json_path=data_dir / "reports" / "live_verdict_report.json",
+        )
+        report_generated = True
+    except Exception:
+        report_generated = False
 
     summary = {
         "mode": "local-verify",
@@ -680,6 +833,7 @@ def run_local_verify_mode(
         "chain_verified": bool((pub_res.get("chain_check") or {}).get("valid")),
         "head_sha256": (pub_res.get("chain_check") or {}).get("head_sha256"),
         "private_audit_appended": private_appended,
+        "verdict_report_generated": report_generated,
     }
     status_file = data_dir / "cache" / "local_forward_tracker_last_run.json"
     _atomic_write_json(status_file, summary)
