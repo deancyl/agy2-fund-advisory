@@ -225,3 +225,45 @@ def test_20d_cooldown_not_bypassed_by_new_recommendation_and_verdict_report(tmp_
     ledger_jsonl.write_text(bad_txt, encoding="utf-8")
     with pytest.raises(RuntimeError, match="CORRUPTED"):
         generate_live_verdict_report(ledger_jsonl, data_dir=tmp_path / "data")
+
+
+def test_benchmark_stale_flag_and_aligned_matrix_fresh_calc(tmp_path):
+    """回归：基准矩阵落后 1 天时必须显式标记 benchmark_stale=True；对齐当日时应算出真实非零基准收益。"""
+    import pandas as pd
+    import run_daily_forward_tracker as tracker
+
+    proc = tmp_path / "processed"
+    proc.mkdir(parents=True, exist_ok=True)
+    am_path = proc / "aligned_matrix_total_return.parquet"
+
+    # Case 1: aligned_matrix 滞后停在 2026-12-16，而记账 trade_date 为 2026-12-17
+    df_stale = pd.DataFrame(
+        {
+            "date": ["2026-12-15", "2026-12-16"],
+            "H00300": [6000.0, 6020.0],
+            "930609": [200.0, 200.2],
+        }
+    )
+    df_stale.to_parquet(am_path, index=False)
+    prev_rec = {"trade_date": "2026-12-16", "benchmarks": {"hs300_nav": 1.0, "bond_nav": 1.0, "bench_30_70_nav": 1.0, "equal_weight_nav": 1.0}}
+    b_stale = tracker._compute_three_benchmarks(tmp_path, "2026-12-17", prev_rec)
+    assert b_stale["aligned_asof_date"] == "2026-12-16"
+    assert b_stale["benchmark_stale"] is True
+    assert b_stale["bench_degraded"] is True
+
+    # Case 2: aligned_matrix 推进到 2026-12-17 后，benchmark_stale=False 且基准收益非零
+    df_fresh = pd.DataFrame(
+        {
+            "date": ["2026-12-15", "2026-12-16", "2026-12-17"],
+            "H00300": [6000.0, 6020.0, 6080.2],
+            "930609": [200.0, 200.2, 200.4002],
+        }
+    )
+    df_fresh.to_parquet(am_path, index=False)
+    b_fresh = tracker._compute_three_benchmarks(tmp_path, "2026-12-17", prev_rec)
+    assert b_fresh["aligned_asof_date"] == "2026-12-17"
+    assert b_fresh["benchmark_stale"] is False
+    assert b_fresh["bench_degraded"] is False
+    assert abs(b_fresh["hs300_daily_ret_pct"] - 1.0) < 1e-3
+    assert b_fresh["hs300_nav"] > 1.009
+

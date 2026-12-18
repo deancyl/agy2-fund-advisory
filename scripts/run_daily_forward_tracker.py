@@ -271,6 +271,8 @@ def _compute_three_benchmarks(
         b3070_nav = float(prev_b.get("bench_30_70_nav", 1.0)) * (1.0 + b3070_ret)
         eqw_nav = float(prev_b.get("equal_weight_nav", 1.0)) * (1.0 + eqw_ret)
 
+    benchmark_stale = bool(am_used_date and trade_date and am_used_date < trade_date)
+
     return {
         "aligned_asof_date": am_used_date,
         "hs300_point": hs300_point,
@@ -283,7 +285,8 @@ def _compute_three_benchmarks(
         "bench_30_70_nav": round(b3070_nav, 6),
         "equal_weight_nav": round(eqw_nav, 6),
         "equal_weight_label": "六大资产指数等权",
-        "bench_degraded": bool(bond_missing),
+        "benchmark_stale": benchmark_stale,
+        "bench_degraded": bool(bond_missing or benchmark_stale),
     }
 
 
@@ -746,7 +749,22 @@ def run_local_verify_mode(
     def _local_fallback_sync() -> Dict[str, Any]:
         import market_lakehouse as ml
         lk_res = ml.incremental_daily_sync(cooldown_minutes=0, data_dir=data_dir)
-        return {"status": lk_res.get("status", "ok"), "lakehouse": lk_res}
+        aligned_info: Dict[str, Any] = {"status": "skipped"}
+        try:
+            from data_loader import DataLoader
+            dl = DataLoader()
+            aligned_df = dl.sync_latest_market_data()
+            aligned_latest = ""
+            if aligned_df is not None and not aligned_df.empty and "date" in aligned_df.columns:
+                aligned_latest = str(pd.to_datetime(aligned_df["date"]).max())[:10]
+            aligned_info = {
+                "status": "ok",
+                "rows": int(len(aligned_df)) if aligned_df is not None else 0,
+                "latest_date": aligned_latest,
+            }
+        except Exception as exc:
+            aligned_info = {"status": "error_kept_existing", "error": str(exc)}
+        return {"status": lk_res.get("status", "ok"), "lakehouse": lk_res, "aligned_matrix": aligned_info}
 
     sync_res = rbs.sync_public_bundle_with_fallback(
         data_dir=data_dir,

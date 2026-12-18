@@ -1,10 +1,11 @@
 #!/usr/bin/env sh
 # =============================================================================
-# AGY2 NAS Linux / Docker (agy2wind) 每日 22:00 无人值守前向 OOS 追踪安装脚本
+# AGY2 NAS Linux / Docker (agy2wind) 每日早盘前 06:30 无人值守前向 OOS 追踪安装脚本
 # =============================================================================
 # 特性：
 #   - 自动识别运行环境：在 Docker 容器内直接配置本地 crontab，在 NAS 宿主机则通过
-#     `docker exec <container>` 调度 agy2wind 容器（默认 22:00 CST，工作日 1-5）。
+#     `docker exec <container>` 调度 agy2wind 容器（默认 06:30 CST，周二至周六 2-6，
+#     避开 GitHub Actions 22:15~03:00 的 data-latest 发布窗口，确保完整拉取基金+基准指数）。
 #   - 幂等写入（标记块防重复），支持 --install / --status / --uninstall / --run-now。
 #   - 支持 --include-private-audit 同步留存本地私有组合前向哈希链快照。
 #   - 日志自动落盘 data/cache/nas_forward_tracker.log（>2MB 自动截断防占满 NAS 磁盘）。
@@ -21,7 +22,7 @@ set -eu
 
 ACTION="install"
 CONTAINER_NAME="agy2wind"
-CRON_EXPR="0 22 * * 1-5"
+CRON_EXPR="30 6 * * 2-6"
 REPO_DIR="/app"
 PYTHON_BIN="python3"
 INCLUDE_PRIVATE=0
