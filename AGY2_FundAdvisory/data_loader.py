@@ -1099,7 +1099,17 @@ class DataLoader:
         ]
 
         missing_dates = [d for d in effective_trade_dates if d > last_date]
-        if not missing_dates:
+        # 检测末尾 5 个交易日内是否存在疑似滞后冻结的 930609 / SPX_CNY 占位行（确保次日凌晨补拉后可自动回填）
+        has_frozen_tail = False
+        if len(df) >= 2:
+            tail_chk = df.tail(min(6, len(df)))
+            for _col in ("930609", "SPX_CNY"):
+                if _col in tail_chk.columns:
+                    _s = pd.to_numeric(tail_chk[_col], errors="coerce").dropna()
+                    if len(_s) >= 2 and bool((_s.diff().abs().iloc[1:] < 1e-9).any()):
+                        has_frozen_tail = True
+                        break
+        if not missing_dates and not has_frozen_tail:
             self.df_matrix = df
             return df
 
@@ -1201,15 +1211,55 @@ class DataLoader:
             except Exception:
                 pass
 
-            # 6. 增量构造新行
+            # 5.5 拉取 513500 ETF 历史收盘价作为 SPX_CNY 跨日回填源（避免 T+1 早间同步时 allow_realtime_synth=False 导致永久冻结）
+            df_spx_etf = pd.DataFrame(columns=['date', 'SPX_CNY'])
+            try:
+                raw_spx = akshare_compat.etf_hist_em(symbol='513500', start_date=start_fetch_str, end_date=end_fetch_str)
+                if raw_spx is not None and not raw_spx.empty and {'日期', '收盘'}.issubset(raw_spx.columns):
+                    df_spx_etf = raw_spx[['日期', '收盘']].rename(columns={'日期': 'date', '收盘': 'SPX_CNY'})
+                    df_spx_etf['date'] = pd.to_datetime(df_spx_etf['date'])
+                    df_spx_etf['SPX_CNY'] = pd.to_numeric(df_spx_etf['SPX_CNY'], errors='coerce')
+            except Exception:
+                pass
+
+            # 6. 增量构造新行 + 末尾 5 日冻结行自动回填（修复 930609 / SPX_CNY 次日才发布导致的永久前向填充）
             new_rows = []
             h300_0 = float(df['H00300'].iloc[0])
             h905_0 = float(df['H00905'].iloc[0])
             h11009_0 = float(df['H11009'].iloc[0])
             bond_0 = float(df['930609'].iloc[0])
 
+            tail_updated = False
+            tail_start_idx = max(0, len(df) - 6)
+            for _idx in range(tail_start_idx, len(df)):
+                _dt = pd.to_datetime(df.at[_idx, 'date'])
+                _row_changed = False
+                for sym in cs_symbols.keys():
+                    sub_cs = cs_data[sym][cs_data[sym]['date'] == _dt][sym].dropna()
+                    if not sub_cs.empty:
+                        _real_v = float(sub_cs.iloc[-1])
+                        _cur_v = float(df.at[_idx, sym]) if pd.notna(df.at[_idx, sym]) else float("nan")
+                        if not np.isfinite(_cur_v) or abs(_real_v - _cur_v) > 1e-4:
+                            df.at[_idx, sym] = _real_v
+                            _row_changed = True
+                if _idx > 0 and 'SPX_CNY' in df.columns and not df_spx_etf.empty:
+                    _cur_spx = float(df.at[_idx, 'SPX_CNY']) if pd.notna(df.at[_idx, 'SPX_CNY']) else float("nan")
+                    _prev_spx_m = float(df.at[_idx - 1, 'SPX_CNY']) if pd.notna(df.at[_idx - 1, 'SPX_CNY']) else float("nan")
+                    if np.isfinite(_cur_spx) and np.isfinite(_prev_spx_m) and abs(_cur_spx - _prev_spx_m) < 1e-6:
+                        sub_spx = df_spx_etf[df_spx_etf['date'] == _dt]['SPX_CNY'].dropna()
+                        prev_spx_s = df_spx_etf[df_spx_etf['date'] < _dt]['SPX_CNY'].dropna()
+                        if not sub_spx.empty and not prev_spx_s.empty and float(prev_spx_s.iloc[-1]) > 0:
+                            _spx_ret = float(sub_spx.iloc[-1]) / float(prev_spx_s.iloc[-1]) - 1.0
+                            if abs(_spx_ret) > 1e-7:
+                                df.at[_idx, 'SPX_CNY'] = round(_prev_spx_m * (1.0 + _spx_ret), 6)
+                                _row_changed = True
+                if _row_changed:
+                    df.at[_idx, 'BENCHMARK_30_70'] = 0.30 * (float(df.at[_idx, 'H00300']) / h300_0 * 1000.0) + 0.70 * (float(df.at[_idx, '930609']) / bond_0 * 1000.0)
+                    df.at[_idx, 'BENCHMARK_50_50'] = 0.25 * (float(df.at[_idx, 'H00300']) / h300_0 * 1000.0) + 0.25 * (float(df.at[_idx, 'H00905']) / h905_0 * 1000.0) + 0.50 * (float(df.at[_idx, 'H11009']) / h11009_0 * 1000.0)
+                    tail_updated = True
+
             prev_row = df.iloc[-1].to_dict()
-            latest_missing = missing_dates[-1]
+            latest_missing = missing_dates[-1] if missing_dates else None
 
             for m_date in missing_dates:
                 m_dt = pd.to_datetime(m_date)
@@ -1269,9 +1319,14 @@ class DataLoader:
                 else:
                     new_row['AU9999'] = float(prev_row.get('AU9999', 1.0))
 
-                # SPX_CNY (仅当日允许实时合成，历史多日缺口严禁重复累乘今日外盘涨跌幅)
+                # SPX_CNY (优先使用当日新浪实时合成，否则使用 513500 ETF 历史日收益跨日回填，禁止静默永久冻结)
+                sub_spx_new = df_spx_etf[df_spx_etf['date'] == m_dt]['SPX_CNY'].dropna() if not df_spx_etf.empty else pd.Series(dtype=float)
+                prev_spx_new = df_spx_etf[df_spx_etf['date'] < m_dt]['SPX_CNY'].dropna() if not df_spx_etf.empty else pd.Series(dtype=float)
                 if allow_realtime_synth and spx_cny_ret != 0.0:
                     new_row['SPX_CNY'] = round(float(prev_row.get('SPX_CNY', 1.0)) * (1.0 + spx_cny_ret), 6)
+                elif not sub_spx_new.empty and not prev_spx_new.empty and float(prev_spx_new.iloc[-1]) > 0:
+                    _spx_r_new = float(sub_spx_new.iloc[-1]) / float(prev_spx_new.iloc[-1]) - 1.0
+                    new_row['SPX_CNY'] = round(float(prev_row.get('SPX_CNY', 1.0)) * (1.0 + _spx_r_new), 6)
                 else:
                     new_row['SPX_CNY'] = float(prev_row.get('SPX_CNY', 1.0))
 
@@ -1282,9 +1337,12 @@ class DataLoader:
                 new_rows.append(new_row)
                 prev_row = new_row
 
-            if new_rows:
-                df_new = pd.DataFrame(new_rows)
-                df_updated = pd.concat([df, df_new], ignore_index=True).drop_duplicates(subset=['date']).sort_values('date').reset_index(drop=True)
+            if new_rows or tail_updated:
+                if new_rows:
+                    df_new = pd.DataFrame(new_rows)
+                    df_updated = pd.concat([df, df_new], ignore_index=True).drop_duplicates(subset=['date'], keep='last').sort_values('date').reset_index(drop=True)
+                else:
+                    df_updated = df.sort_values('date').reset_index(drop=True)
                 atomic_write_parquet(
                     df_updated,
                     self.cache_file,

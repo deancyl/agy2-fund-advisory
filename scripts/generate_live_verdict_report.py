@@ -318,7 +318,19 @@ def generate_live_verdict_report(
 
         bh = compute_buy_and_hold_shadow(records, tier, nav_df)
         bh_ret = bh["buy_and_hold_return_pct"] if bh else None
-        rebal_alpha = round(tot_ret - bh_ret, 2) if bh_ret is not None else None
+        rebal_cnt = int(last_t.get("rebalance_count", 0))
+        cum_fee_pct = round(float(last_t.get("cumulative_fee_pct", 0.0)), 4)
+        nav_backfill_drift_pct: Optional[float] = None
+        if bh_ret is not None:
+            raw_gap = round(tot_ret - bh_ret, 2)
+            # 当期 0 次调仓且 0 手续费时，调仓净贡献严格为 0.00%；差额仅来自 QDII T+1 净值回填时差
+            if rebal_cnt == 0 and abs(cum_fee_pct) < 1e-6:
+                rebal_alpha = 0.0
+                nav_backfill_drift_pct = raw_gap if abs(raw_gap) >= 0.01 else 0.0
+            else:
+                rebal_alpha = raw_gap
+        else:
+            rebal_alpha = None
 
         exec_info = last_t.get("executability") or {}
         tier_reports[tier] = {
@@ -331,8 +343,9 @@ def generate_live_verdict_report(
             "statistical_verdict": stat_verdict,
             "buy_and_hold_return_pct": bh_ret,
             "rebalance_net_contribution_pct": rebal_alpha,
-            "rebalance_count": int(last_t.get("rebalance_count", 0)),
-            "cumulative_fee_pct": round(float(last_t.get("cumulative_fee_pct", 0.0)), 4),
+            "nav_backfill_drift_pct": nav_backfill_drift_pct,
+            "rebalance_count": rebal_cnt,
+            "cumulative_fee_pct": cum_fee_pct,
             "max_drawdown_pct": mdd,
             "dd_redline_pct": redline,
             "dd_cap_breached": breached,
@@ -386,6 +399,14 @@ def generate_live_verdict_report(
             f"| **{tier}** | `{tr['total_return_pct']:+.2f}%` | {bh_s} | {ra_s} | "
             f"{tr['rebalance_count']} 次 | `{tr['cumulative_fee_pct']:.3f}%` |"
         )
+    if any((tr.get("nav_backfill_drift_pct") or 0.0) != 0.0 for tr in tier_reports.values()):
+        drift_parts = [
+            f"{t}:{tr['nav_backfill_drift_pct']:+.2f}%"
+            for t, tr in tier_reports.items()
+            if (tr.get("nav_backfill_drift_pct") or 0.0) != 0.0
+        ]
+        lines.append("")
+        lines.append(f"> 说明：部分档位当前 0 次调仓，实际净值与回填后躺平净值存在时差（{' / '.join(drift_parts)}），属 QDII 等 T+1 基金事后补齐净值所致，非调仓盈亏。")
 
     lines.extend([
         "",

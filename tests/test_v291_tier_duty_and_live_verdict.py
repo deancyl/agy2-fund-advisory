@@ -267,3 +267,89 @@ def test_benchmark_stale_flag_and_aligned_matrix_fresh_calc(tmp_path):
     assert abs(b_fresh["hs300_daily_ret_pct"] - 1.0) < 1e-3
     assert b_fresh["hs300_nav"] > 1.009
 
+
+def test_bond_930609_frozen_fallback_ten_dim_score_and_qdii_drift(tmp_path, monkeypatch):
+    """回归：930609 冻结时回退 H11009、ten_dim_score 读取 summary.total_score、0调仓 QDII 回填差额不误算为调仓盈亏。"""
+    import json
+    import pandas as pd
+    import forward_audit_logger as fal
+    import run_daily_forward_tracker as tracker
+    from generate_live_verdict_report import generate_live_verdict_report
+
+    # 1. 930609 frozen flat while H11009 moves -> fallback to H11009 with bond_stale=True
+    proc = tmp_path / "processed"
+    proc.mkdir(parents=True, exist_ok=True)
+    df_bond = pd.DataFrame(
+        {
+            "date": ["2026-12-16", "2026-12-17"],
+            "H00300": [6000.0, 6060.0],
+            "930609": [1499.9028, 1499.9028],
+            "H11009": [252.5, 253.005],
+        }
+    )
+    df_bond.to_parquet(proc / "aligned_matrix_total_return.parquet", index=False)
+    prev_rec = {"trade_date": "2026-12-16", "benchmarks": {"hs300_nav": 1.0, "bond_nav": 1.0, "bench_30_70_nav": 1.0, "equal_weight_nav": 1.0}}
+    b = tracker._compute_three_benchmarks(tmp_path, "2026-12-17", prev_rec)
+    assert b["bond_stale"] is True
+    assert b["bond_source"] == "H11009_fallback"
+    assert abs(b["bond_daily_ret_pct"] - 0.2) < 1e-3
+
+    # 2. _extract_local_market_signal reads summary.total_score instead of silent 0.0
+    import advisory_engine
+    import strategy_bridge
+    monkeypatch.setattr(
+        strategy_bridge.StrategyBridge,
+        "get_latest_market_snapshot",
+        classmethod(lambda cls, **kw: {"market_state": "偏弱震荡", "market_state_code": "WEAK", "erp_percentile": 85.0}),
+    )
+    monkeypatch.setattr(
+        advisory_engine,
+        "compute_ten_dimension_votes",
+        lambda **kw: {"summary": {"total_score": 62.5, "verdict": "防守防御"}, "equity_tilt_pct": -0.05},
+    )
+    sig = tracker._extract_local_market_signal(hs300_point=6000.0)
+    assert sig["ten_dim_score"] == 62.5
+    assert sig["equity_tilt_pct"] == -5.0
+
+    # 3. rebalance_count=0 with QDII backfill gap -> rebalance_net_contribution_pct stays 0.0 and drift recorded
+    nav_df = pd.DataFrame(
+        {"000614": [1.0, 1.05]},
+        index=pd.to_datetime(["2026-12-16", "2026-12-17"]),
+    )
+    nav_df.to_parquet(proc / "market_elite_nav_matrix.parquet")
+    prev_sha = "GENESIS"
+    recs = []
+    for i, td in enumerate(["2026-12-16", "2026-12-17"]):
+        rec = {
+            "schema_version": "1.1",
+            "trade_date": td,
+            "date": td,
+            "strategy_version": "2.9.1",
+            "git_sha": "abc1234",
+            "universe_mode": "index_only",
+            "market_signal": {"market_state": "偏弱震荡", "market_state_code": "WEAK", "equity_tilt_pct": -5.0},
+            "benchmarks": {"hs300_point": 6000.0, "hs300_daily_ret_pct": 0.0, "bond_daily_ret_pct": 0.0, "hs300_nav": 1.0, "bond_nav": 1.0, "bench_30_70_nav": 1.0, "equal_weight_nav": 1.0},
+            "tiers": {
+                "C2": {
+                    "nav": 1.0 if i == 0 else 1.001,
+                    "daily_ret_pct": 0.0 if i == 0 else 0.1,
+                    "rebalance_count": 0,
+                    "cumulative_fee_pct": 0.0,
+                    "current_weights": {"000614": 1.0},
+                    "frozen_next_day_weights": {"000614": 1.0},
+                    "executability": {"restricted_codes": [], "restricted_weight_pct": 0.0},
+                }
+            },
+            "prev_sha256": prev_sha,
+        }
+        rec["entry_sha256"] = fal.compute_entry_sha256(rec)
+        prev_sha = rec["entry_sha256"]
+        recs.append(rec)
+    lp = tmp_path / "ledger.jsonl"
+    lp.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in recs) + "\n", encoding="utf-8")
+    out_md = tmp_path / "report.md"
+    rep = generate_live_verdict_report(lp, data_dir=tmp_path, output_md_path=out_md)
+    assert rep["tiers"]["C2"]["rebalance_net_contribution_pct"] == 0.0
+    assert abs(rep["tiers"]["C2"]["nav_backfill_drift_pct"] - (-4.9)) < 1e-2
+    assert "QDII 等 T+1 基金事后补齐净值所致" in out_md.read_text(encoding="utf-8")
+

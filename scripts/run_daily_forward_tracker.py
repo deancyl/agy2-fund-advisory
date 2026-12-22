@@ -203,6 +203,8 @@ def _compute_three_benchmarks(
     b3070_ret = 0.0
     eqw_ret = 0.0
     bond_missing = False
+    bond_stale = False
+    bond_source = "930609"
     am_used_date = trade_date
 
     if am_p.is_file():
@@ -236,9 +238,17 @@ def _compute_three_benchmarks(
                     r_hs = _col_ret("H00300")
                     if r_hs is not None:
                         hs300_ret = r_hs
-                    r_bond = _col_ret("930609")
-                    if r_bond is None:
-                        r_bond = _col_ret("H11009")
+                    r_bond_930609 = _col_ret("930609")
+                    r_bond_h11009 = _col_ret("H11009")
+                    r_bond = r_bond_930609
+                    # 若 930609 疑为停更前向填充（精确 0.0）而 H11009 已有真实变动，显式回退至 H11009 并标注 bond_stale
+                    if r_bond_930609 is not None and abs(r_bond_930609) < 1e-9 and r_bond_h11009 is not None and abs(r_bond_h11009) > 1e-6:
+                        r_bond = r_bond_h11009
+                        bond_stale = True
+                        bond_source = "H11009_fallback"
+                    elif r_bond is None and r_bond_h11009 is not None:
+                        r_bond = r_bond_h11009
+                        bond_source = "H11009"
                     if r_bond is not None:
                         bond_ret = r_bond
                     elif r_hs is not None:
@@ -285,8 +295,10 @@ def _compute_three_benchmarks(
         "bench_30_70_nav": round(b3070_nav, 6),
         "equal_weight_nav": round(eqw_nav, 6),
         "equal_weight_label": "六大资产指数等权",
+        "bond_source": bond_source,
+        "bond_stale": bond_stale,
         "benchmark_stale": benchmark_stale,
-        "bench_degraded": bool(bond_missing or benchmark_stale),
+        "bench_degraded": bool(bond_missing or benchmark_stale or bond_stale),
     }
 
 
@@ -316,11 +328,14 @@ def _extract_local_market_signal(hs300_point: Optional[float] = None) -> Dict[st
 
         snap = StrategyBridge.get_latest_market_snapshot(force_reload=False, include_live_tail=False) or {}
         tdv = compute_ten_dimension_votes(snapshot=snap, tier="C3") or {}
+        tdv_summary = tdv.get("summary") if isinstance(tdv.get("summary"), dict) else {}
+        raw_score = tdv_summary.get("total_score", tdv.get("composite_score", tdv.get("net_score")))
+        ten_dim_score = round(float(raw_score), 2) if raw_score is not None else None
         return {
-            "market_state": str(snap.get("market_state") or tdv.get("regime_label") or "震荡均衡"),
+            "market_state": str(snap.get("market_state") or tdv_summary.get("verdict") or tdv.get("regime_label") or "震荡均衡"),
             "market_state_code": str(snap.get("market_state_code") or "NEUTRAL"),
             "erp_percentile": round(float(snap.get("erp_percentile", 50.0) or 50.0), 1),
-            "ten_dim_score": round(float(tdv.get("composite_score", tdv.get("net_score", 0.0)) or 0.0), 2),
+            "ten_dim_score": ten_dim_score,
             "equity_tilt_pct": round(float(tdv.get("equity_tilt_pct", 0.0) or 0.0) * 100.0, 2),
             "hs300_point": hs300_point,
             "is_fallback": bool(snap.get("is_fallback", False)),
