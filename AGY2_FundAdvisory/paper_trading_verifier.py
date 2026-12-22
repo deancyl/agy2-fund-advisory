@@ -391,18 +391,24 @@ def _advance_portfolio_one_day(
     pending_buys: List[Dict[str, Any]],
     entry_dates: Dict[str, str],
     inception_date: str,
+    last_known_navs: Optional[Dict[str, float]] = None,
 ) -> Tuple[float, Dict[str, float], List[Dict[str, Any]]]:
     """
     先结算到期在途买入资金，再计算 (prev_date -> dt) 当日收益；未到期在途现金当日计 0 收益。
+    若提供 last_known_navs，则对 QDII 等 T+1 延迟公布基金按“上次已入账真实净值 -> 当日可用净值”
+    自动实现无损跨日补齐（不改写历史净值，且事后回填不丢收益）。
     返回 (day_ret, drifted_invested_weights, still_pending_buys) —— 所有权重按当日总资产归一化。
     """
     active_w: Dict[str, float] = dict(invested_w)
+    newly_settled: set[str] = set()
     remaining_pending: List[Dict[str, Any]] = []
     for pb in pending_buys:
         if g_idx >= int(pb.get("settle_ready_idx", 0)):
             c = str(pb["code"])
             amt = float(pb["weight"])
             if amt > 1e-9:
+                if c not in active_w:
+                    newly_settled.add(c)
                 active_w[c] = active_w.get(c, 0.0) + amt
                 entry_dates.setdefault(c, dt)
         else:
@@ -415,10 +421,16 @@ def _advance_portfolio_one_day(
             continue
         r_i = 0.0
         if code in nav_ff.columns:
-            p_prev = nav_ff.at[prev_date, code] if prev_date in nav_ff.index else np.nan
+            p_prev_mat = nav_ff.at[prev_date, code] if prev_date in nav_ff.index else np.nan
             p_curr = nav_ff.at[dt, code] if dt in nav_ff.index else np.nan
+            if last_known_navs is not None and code not in newly_settled and code in last_known_navs and last_known_navs[code] > 0:
+                p_prev = last_known_navs[code]
+            else:
+                p_prev = p_prev_mat
             if pd.notna(p_prev) and pd.notna(p_curr) and float(p_prev) > 0:
                 r_i = float(p_curr) / float(p_prev) - 1.0
+            if last_known_navs is not None and pd.notna(p_curr) and float(p_curr) > 0:
+                last_known_navs[code] = float(p_curr)
         day_ret += w * r_i
         raw_after[code] = w * (1.0 + r_i)
 
@@ -1089,6 +1101,17 @@ def record_production_recommendation(
             pending_buys: List[Dict[str, Any]] = list(t_obj.get("pending_buys") or [])
             entry_dates: Dict[str, str] = {str(k): str(v) for k, v in (t_obj.get("entry_dates") or {}).items()}
             pending_rec = t_obj.get("pending_recommendation")
+            # 维护每只持仓基金“上次已入账净值”，自动跨日补齐 QDII T+1 事后回填收益（零篡改历史净值）
+            raw_lk = t_obj.get("last_known_navs")
+            last_known_navs: Dict[str, float] = {
+                str(k): float(v) for k, v in (raw_lk or {}).items() if v is not None and float(v) > 0
+            }
+            if not last_known_navs and last_dt in nav_ff.index:
+                for _c in invested_w:
+                    if _c in nav_ff.columns:
+                        _v0 = nav_ff.at[last_dt, _c]
+                        if pd.notna(_v0) and float(_v0) > 0:
+                            last_known_navs[_c] = float(_v0)
             prev_date = last_dt
 
             for dt in new_dates:
@@ -1104,6 +1127,7 @@ def record_production_recommendation(
                     pending_buys=pending_buys,
                     entry_dates=entry_dates,
                     inception_date=inc_dt,
+                    last_known_navs=last_known_navs,
                 )
 
                 fee_pct_today = 0.0
@@ -1195,6 +1219,7 @@ def record_production_recommendation(
             t_obj["pending_buys"] = pending_buys
             t_obj["entry_dates"] = entry_dates
             t_obj["pending_recommendation"] = pending_rec
+            t_obj["last_known_navs"] = {k: round(v, 6) for k, v in last_known_navs.items() if k in invested_w}
             t_obj["current_weights"] = _combine_allocated_weights(invested_w, pending_buys)
             t_obj["target_weights"] = {k: round(v, 4) for k, v in tgt_w.items()}
 

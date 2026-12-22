@@ -1231,6 +1231,7 @@ class DataLoader:
 
             tail_updated = False
             tail_start_idx = max(0, len(df) - 6)
+            orig_spx = pd.to_numeric(df['SPX_CNY'], errors='coerce').copy() if 'SPX_CNY' in df.columns else None
             for _idx in range(tail_start_idx, len(df)):
                 _dt = pd.to_datetime(df.at[_idx, 'date'])
                 _row_changed = False
@@ -1242,16 +1243,18 @@ class DataLoader:
                         if not np.isfinite(_cur_v) or abs(_real_v - _cur_v) > 1e-4:
                             df.at[_idx, sym] = _real_v
                             _row_changed = True
-                if _idx > 0 and 'SPX_CNY' in df.columns and not df_spx_etf.empty:
-                    _cur_spx = float(df.at[_idx, 'SPX_CNY']) if pd.notna(df.at[_idx, 'SPX_CNY']) else float("nan")
-                    _prev_spx_m = float(df.at[_idx - 1, 'SPX_CNY']) if pd.notna(df.at[_idx - 1, 'SPX_CNY']) else float("nan")
-                    if np.isfinite(_cur_spx) and np.isfinite(_prev_spx_m) and abs(_cur_spx - _prev_spx_m) < 1e-6:
+                if _idx > 0 and orig_spx is not None and not df_spx_etf.empty:
+                    # 使用循环前快照 orig_spx 判定原始冻结段，避免前一日改写后导致次日 diff 失配漏补
+                    _orig_cur = float(orig_spx.iloc[_idx]) if pd.notna(orig_spx.iloc[_idx]) else float("nan")
+                    _orig_prev = float(orig_spx.iloc[_idx - 1]) if pd.notna(orig_spx.iloc[_idx - 1]) else float("nan")
+                    _chain_base = float(df.at[_idx - 1, 'SPX_CNY']) if pd.notna(df.at[_idx - 1, 'SPX_CNY']) else float("nan")
+                    if np.isfinite(_orig_cur) and np.isfinite(_orig_prev) and np.isfinite(_chain_base) and abs(_orig_cur - _orig_prev) < 1e-6:
                         sub_spx = df_spx_etf[df_spx_etf['date'] == _dt]['SPX_CNY'].dropna()
                         prev_spx_s = df_spx_etf[df_spx_etf['date'] < _dt]['SPX_CNY'].dropna()
                         if not sub_spx.empty and not prev_spx_s.empty and float(prev_spx_s.iloc[-1]) > 0:
                             _spx_ret = float(sub_spx.iloc[-1]) / float(prev_spx_s.iloc[-1]) - 1.0
                             if abs(_spx_ret) > 1e-7:
-                                df.at[_idx, 'SPX_CNY'] = round(_prev_spx_m * (1.0 + _spx_ret), 6)
+                                df.at[_idx, 'SPX_CNY'] = round(_chain_base * (1.0 + _spx_ret), 6)
                                 _row_changed = True
                 if _row_changed:
                     df.at[_idx, 'BENCHMARK_30_70'] = 0.30 * (float(df.at[_idx, 'H00300']) / h300_0 * 1000.0) + 0.70 * (float(df.at[_idx, '930609']) / bond_0 * 1000.0)

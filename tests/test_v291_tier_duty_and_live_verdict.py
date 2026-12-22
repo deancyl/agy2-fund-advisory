@@ -353,3 +353,53 @@ def test_bond_930609_frozen_fallback_ten_dim_score_and_qdii_drift(tmp_path, monk
     assert abs(rep["tiers"]["C2"]["nav_backfill_drift_pct"] - (-4.9)) < 1e-2
     assert "QDII 等 T+1 基金事后补齐净值所致" in out_md.read_text(encoding="utf-8")
 
+
+def test_qdii_telescoping_catchup_via_last_known_navs():
+    """回归：QDII T+1 滞后并在次日事后回填时，last_known_navs 必须无损跨日补齐全部涨跌幅，不丢失回填段收益。"""
+    import pandas as pd
+    import paper_trading_verifier as ptv
+
+    # Day 1 (2026-12-17): 000614 尚未公布净值 -> ffill 为 1.0
+    nav_day1 = pd.DataFrame(
+        {"000614": [1.0, 1.0]},
+        index=["2026-12-16", "2026-12-17"],
+    )
+    lk = {"000614": 1.0}
+    r1, w1, _ = ptv._advance_portfolio_one_day(
+        dt="2026-12-17",
+        g_idx=1,
+        prev_date="2026-12-16",
+        nav_ff=nav_day1,
+        meta_map={},
+        date_to_idx={"2026-12-16": 0, "2026-12-17": 1, "2026-12-18": 2},
+        invested_w={"000614": 1.0},
+        pending_buys=[],
+        entry_dates={"000614": "2026-12-16"},
+        inception_date="2026-12-16",
+        last_known_navs=lk,
+    )
+    assert abs(r1 - 0.0) < 1e-9
+    assert abs(lk["000614"] - 1.0) < 1e-9
+
+    # Day 2 (2026-12-18): 湖仓事后回填 12-17=1.02 并新增 12-18=1.05
+    # 若不记录 last_known_navs，1.05/1.02 仅得 +2.94%，丢失 12-17 的 +2%；使用 last_known_navs 应无损补齐满额 +5.0%
+    nav_day2 = pd.DataFrame(
+        {"000614": [1.0, 1.02, 1.05]},
+        index=["2026-12-16", "2026-12-17", "2026-12-18"],
+    )
+    r2, _, _ = ptv._advance_portfolio_one_day(
+        dt="2026-12-18",
+        g_idx=2,
+        prev_date="2026-12-17",
+        nav_ff=nav_day2,
+        meta_map={},
+        date_to_idx={"2026-12-16": 0, "2026-12-17": 1, "2026-12-18": 2},
+        invested_w=w1,
+        pending_buys=[],
+        entry_dates={"000614": "2026-12-16"},
+        inception_date="2026-12-16",
+        last_known_navs=lk,
+    )
+    assert abs((1.0 + r1) * (1.0 + r2) - 1.05) < 1e-6
+    assert abs(lk["000614"] - 1.05) < 1e-6
+
