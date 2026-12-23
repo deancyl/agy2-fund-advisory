@@ -217,8 +217,16 @@ def test_20d_cooldown_not_bypassed_by_new_recommendation_and_verdict_report(tmp_
     assert rep["chain_verified"] is True
     assert len(rep["version_segments"]) == 2
     assert rep["tiers"]["C5"]["buy_and_hold_return_pct"] is not None
-    assert rep["tiers"]["C5"]["excess_ci90_pct"] is not None
-    assert "策略版本分段留痕" in out_md.read_text(encoding="utf-8")
+    assert rep["tiers"]["C5"]["excess_ci90_pct"] is None
+    md_text = out_md.read_text(encoding="utf-8")
+    assert "样本<10日待累积" in md_text
+    assert "策略版本分段留痕" in md_text
+
+    # Circular Block Bootstrap CI90 must require >= max(10, 2*block_size) return days to avoid single-point collapse
+    from generate_live_verdict_report import compute_block_bootstrap_excess_ci
+    assert compute_block_bootstrap_excess_ci([0.1, -0.2, 0.3, -0.1, 0.05], block_size=5) is None
+    ci_10 = compute_block_bootstrap_excess_ci([0.1, -0.2, 0.3, -0.1, 0.05, 0.25, -0.35, 0.15, -0.05, 0.2], block_size=5)
+    assert ci_10 is not None and ci_10[0] < ci_10[1]
 
     # Tamper 1 byte -> report generator MUST refuse and raise RuntimeError
     bad_txt = ledger_jsonl.read_text(encoding="utf-8").replace("abc1234", "abc9999", 1)

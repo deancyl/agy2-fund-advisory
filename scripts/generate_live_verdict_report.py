@@ -74,7 +74,8 @@ def compute_block_bootstrap_excess_ci(
 ) -> Optional[Tuple[float, float]]:
     """对日度超额收益率序列（单位：%）执行 Circular Block Bootstrap，返回累计超额 90% 置信区间 [p05, p95]。"""
     n = len(daily_excess_pct)
-    if n < 5:
+    min_samples = max(10, 2 * max(1, int(block_size)))
+    if n < min_samples:
         return None
     arr = np.asarray(daily_excess_pct, dtype=np.float64) / 100.0
     b_len = max(1, min(int(block_size), n))
@@ -379,7 +380,7 @@ def generate_live_verdict_report(
     ]
     for tier, tr in tier_reports.items():
         ann_str = f"{tr['annualized_return_pct']:+.2f}%" if tr["annualized_return_pct"] is not None else "样本<60日不折算"
-        ci_str = f"[{tr['excess_ci90_pct'][0]:+.2f}%, {tr['excess_ci90_pct'][1]:+.2f}%]" if tr["excess_ci90_pct"] else "样本<5日待累积"
+        ci_str = f"[{tr['excess_ci90_pct'][0]:+.2f}%, {tr['excess_ci90_pct'][1]:+.2f}%]" if tr["excess_ci90_pct"] else "样本<10日待累积"
         lines.append(
             f"| **{tier}** | `{tr['latest_nav']:.4f}` | `{tr['total_return_pct']:+.2f}%` | {ann_str} | "
             f"`{tr['risk_matched_bench_ret_pct']:+.2f}%` | `{tr['excess_vs_risk_matched_pct']:+.2f}%` | {ci_str} | {tr['statistical_verdict']} |"
