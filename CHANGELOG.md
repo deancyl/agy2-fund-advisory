@@ -1,5 +1,26 @@
 # Changelog
 
+## [v2.9.2] - 2026-12-23
+
+### 大白话一句话总结：把前瞻实盘“验真尺子”彻底校准（基准滞后归零、冻结指数自动级联回填、十维评分恢复真值、QDII 延迟净值无损补齐、置信区间不再退化）
+- **1. NAS 定时不再“抢跑扑空”，本地兜底同步刷齐基准指数（`4cad642`）**：
+  - 以前 NAS 每晚 22:00 触发，比云端 GitHub Actions（22:15 主窗，队列常排到凌晨 3 点）还早 15 分钟，导致每天走本地兜底；偏偏兜底只刷了基金净值、漏了基准指数矩阵，使三大基准同日相除恒等于 `0.00%`。
+  - 现在 `scripts/install_nas_forward_tracker_cron.sh` 默认改为 **`30 6 * * 2-6`**（周二至周六 06:30 CST）；`_local_fallback_sync()` 补齐调用 `DataLoader().sync_latest_market_data()` 同步更新 `aligned_matrix_total_return.parquet`，并在 `_compute_three_benchmarks()` 新增 `benchmark_stale` / `bench_degraded` 显式标注。
+- **2. 治好纯债基准 `930609` 与标普 `SPX_CNY` “占位一次就永久冻结”（`14851bb`, `3a1abcd`）**：
+  - `data_loader.py` 的 `sync_latest_market_data()` 新增末尾 5 个交易日冻结行自动检测与级联回填：`cs_symbols` 补拉真实收盘价，`SPX_CNY` 改用 `513500` ETF 历史日收益跨日回填，并按循环前快照 `orig_spx` 判定原始冻结段支持连续多日级联修复，同步重算 `BENCHMARK_30_70` / `BENCHMARK_50_50`。
+  - `scripts/run_daily_forward_tracker.py` 在 `930609` 精确为 `0.0%` 且 `H11009` 存在真实变动时自动回退至 `H11009`，显式落账 `bond_source: "H11009_fallback"` 与 `bond_stale: true`（`2026-12-22` 云端公证记录已实测触发，产出真实债基日收益 `+0.0357%`）。
+- **3. 修复十维市场评分 `ten_dim_score` 恒为 `0.0` 的取键错位（`14851bb`）**：
+  - `compute_ten_dimension_votes()` 将总分放在 `summary.total_score` 下，旧记账脚本读错字段名导致静默记录 `0.0`。现已修正为优先读取 `tdv["summary"]["total_score"]`（缺失记 `None`）；`2026-12-22` 云端记录已恢复真值 **`73.0`**。
+- **4. QDII 延迟公布净值无损跨日补齐，不再把“0 次调仓”误报成调仓亏损（`14851bb`, `3a1abcd`）**：
+  - `paper_trading_verifier.py` 的 `_advance_portfolio_one_day()` 新增持久化 `last_known_navs` 状态，按“当日可用净值 / 上次已入账真实净值 - 1”一次性无损补齐 T+1 回填段收益（新结转份额按标准首日计价，零篡改历史净值或哈希链）。
+  - `scripts/generate_live_verdict_report.py` 在 `rebalance_count == 0` 且 `cumulative_fee_pct == 0` 时严格将调仓净贡献记为 `+0.00%`，历史回填时差单独落入 `nav_backfill_drift_pct` 并在报告附注透明说明。
+- **5. 收紧 90% 置信区间展示门槛，杜绝刚满 5 个收益日退化成单点（`c4ab728`）**：
+  - `compute_block_bootstrap_excess_ci()` 最小样本数由 `n < 5` 提升至 `n < max(10, 2 * block_size)`（默认满 10 个日收益日再展示 CI90），避免单块循环排列导致上下界相同；占位文案同步更新为 `样本<10日待累积`。
+
+#### 工程改动索引
+- 基准回填与前向追踪：`AGY2_FundAdvisory/data_loader.py`、`AGY2_FundAdvisory/paper_trading_verifier.py`、`scripts/run_daily_forward_tracker.py`、`scripts/generate_live_verdict_report.py`、`scripts/install_nas_forward_tracker_cron.sh`
+- 回归门禁：`tests/test_v291_tier_duty_and_live_verdict.py`（新增 `benchmark_stale`、`930609 -> H11009` 回退、`ten_dim_score` 取键、`QDII` telescoping 补齐、CI90 非退化门槛校验）
+
 ## [v2.9.1] - 2026-12-17
 
 ### 大白话一句话总结：让 C1～C5 每一档都各司其职（低风险守死回撤、高风险不再满仓红利和资源），并上线“长期实盘到底帮没帮用户赚钱”的自动验真报告系统

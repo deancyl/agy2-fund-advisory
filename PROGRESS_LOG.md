@@ -1,13 +1,14 @@
 # Wind 量化投顾系统持续进化日志 (PROGRESS_LOG.md)
 
 ## 世代版本概览
-- 当前版本：**v2.9.1 (C1~C5 五档各司其职校准 × 长期实盘赚钱能力自动跟踪与验真报告)**
-- 最新进展（2026-12-17）：
-  - **C1~C5 全档位职责履约修复**：补齐 `portfolio_optimizer.py` 权益上限 `eq_max` 实际执行与 ERP 加分方向纠偏，拆出 `cyclical_resource` 独立风格簇（Python + Rust 同步），为 C1/C2 封堵高回撤权益基偷渡（全市场 MDD 降至 C1 `-2.65%` / C2 `-9.47%`），为 C4/C5 配齐成长/中小盘指增进攻引擎（`index_only` 严格 OOS 年化恢复 `4.06% -> 5.34% -> 9.45% -> 10.96% -> 13.91%` 单调阶梯）。
-  - **长期实盘盈利自动验证闭环**：`paper_trading_verifier.py` 升级为五档专属实盘画像 `TIER_LIVE_PROFILE` + `live_forward_only=True` 因果 5 年窗 + 真实 20 交易日冷却不绕过；`market_lakehouse.py` 零额外请求解析东财 `ISBUY` 限购态；新增只读报告生成器 `scripts/generate_live_verdict_report.py`，由 GitHub Actions `oos-ledger` 与 NAS 22:00 cron 每日自动产出带 SHA256 链校验、同风险基准对比、Buy-and-Hold 反事实归因与 90% Block-Bootstrap 置信区间的 `live_verdict_report.md/.json`；新增 `tests/test_v291_tier_duty_and_live_verdict.py` 合入 CI 门禁。
+- 当前版本：**v2.9.2 (前瞻实盘验真尺子全自动校准 × 基准级联回填 × QDII 无损跨日补齐)**
+- 最新进展（2026-12-23）：
+  - **基准与信号真值全自动校准（不改选基逻辑、不涂改历史哈希链）**：`install_nas_forward_tracker_cron.sh` 调至 `30 6 * * 2-6` 避开云端发布窗，`_local_fallback_sync()` 补齐刷齐 `aligned_matrix_total_return.parquet`；`data_loader.py` 新增末尾 5 日冻结行自动级联回填（`cs_symbols` + `513500` 回填 `SPX_CNY` 并按 `orig_spx` 快照防断链），记账端支持 `930609` 冻结时显式回退 `H11009`；修复 `_extract_local_market_signal()` 误读字段导致 `ten_dim_score` 恒为 `0.0`（`2026-12-22` 云端公证已恢复 `73.0`）。
+  - **QDII 延迟净值无损补齐与统计口径加固**：`paper_trading_verifier.py` 新增 `last_known_navs` 状态，实现 T+1 回填段收益无损 telescoping 补齐；`generate_live_verdict_report.py` 严格区分 0 调仓回填时差（`nav_backfill_drift_pct`），并将 Block-Bootstrap CI90 展示门槛收紧至 `max(10, 2 * block_size)` 杜绝单点退化。双轨账本（云端 `origin/oos-ledger` 6 日 / NAS 在线同步至 `2026-12-22`）哈希链均校验通过。
 - 历史版本基线：
-  - **v2.9.0**（2026-12-16）：数据洁净安检门（`data_hygiene_gate.py`）、零前视客观湖仓池、退役过拟合遗传/动态专家算子、Android Rust `bucket_contract.json` 100% 分类对齐、双轨 SHA256 哈希链前向黑匣子（GitHub `oos-ledger` + NAS 22:00 cron）。
-  - **v5.13-G33**：去废话统一主视图与跨端 REST API v1 完整底座；G25~G33、v2.5~v2.9.1 门禁与 4 大只读裁判文件 SHA256 100% 绿灯。
+  - **v2.9.1**（2026-12-17）：C1~C5 五档各司其职校准（`cyclical_resource` 独立风格簇、ERP 方向纠偏、C1/C2 权益上限与回撤防线）+ 长期实盘盈利自动验真报告系统（`generate_live_verdict_report.py`）。
+  - **v2.9.0**（2026-12-16）：数据洁净安检门（`data_hygiene_gate.py`）、零前视客观湖仓池、退役过拟合遗传/动态专家算子、Android Rust `bucket_contract.json` 100% 分类对齐、双轨 SHA256 哈希链前向黑匣子（GitHub `oos-ledger` + NAS cron）。
+  - **v5.13-G33**：去废话统一主视图与跨端 REST API v1 完整底座；G25~G33、v2.5~v2.9.2 门禁与 4 大只读裁判文件 SHA256 100% 绿灯。
 
 ---
 
