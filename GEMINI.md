@@ -1,89 +1,20 @@
-# AGY2 智能投顾产品哲学与工程宪法 (AGY2 Advisory Engineering Constitution · v6.0 终极修订版)
+# AGY2-FundAdvisory 工作区开发准则
 
-本文件是 Wind / AGY2 智能投顾量化工作区的最高指导宪法。所有业务逻辑、算法推导、界面交互、性能优化与测试核验必须无条件服从本宪法规定。
+本文件仅常驻防误改红线与核心不变量；五层 DAG、`domain_models.py`、`runtime_paths.py` 与目录职责见 [ARCHITECTURE.md](ARCHITECTURE.md)，业务公式见 `docs/investment_advisory_guide.md`。
 
----
+## 1. 架构、多端与公开仓边界
+- **改码位置**：现役后端/API 位于 `AGY2_FundAdvisory/`（根目录 11 个 `.py` 仅为兼容转发壳）；现役端侧为 `web/`（React 19 + TS + Tailwind v4）、`desktop/`（Tauri 2 Windows）、`mobile/`（Tauri 2 + `mobile/agy2-core` Rust）。`app_gui.py`（Streamlit）已**冻结维护**，除非明确要求，不向其堆叠新功能或新约束。
+- **公开仓数据红线**：`data/` 下仅 `.gitignore` 白名单放行的公共基准种子可入库；私有持仓/流水（`投资组合/`、`portfolio_ledger.json`、`data/ledgers/`、`data/cashflows_*.json`、`data/holding_hwm_cache.json`）及本机绝对路径**严禁**写入规则、文档、测试或 Git 提交。
+- **契约同步**：改 `AGY2_FundAdvisory/api_server.py` 接口时按需同步 `docs/openapi_v1.json`（`--export-openapi`）；改公开数据包格式或 `mobile/agy2-core` 时必须保证 Python–Rust 双端契约一致。
 
-## 核心第一条（真数据零造假与反作弊铁律 · Data Integrity & Anti-Cheating Invariant）
-1. **动态实算与三级高可用数据管道**：
-   - 所有宏观经济指标（中债/美债收益率、中美利差、DR007、ERP）、跨市场行情（USD/CNH 离岸人民币、黄金、美股指数）及公募基金净值/估值，必须遵循「L1 权威联网接口实时拉取 -> L2 本地 Parquet/DuckDB 湖仓最新截面动态计算 -> L3 极端断网合理区间防崩兜底（必须显式标记 `is_fallback=True` 及“离线快照”徽章）」三级管道。
-   - **严禁跳过数学公式写死计算结果**：凡派生指标（如中美利差 `round((cgb_10y - us_10y) * 100.0, 1)`、单基尾盘 VWAP 节省基点 `calculate_vwap_execution_slippage`、组合全真摩擦账单），必须 100% 由公式实时动态算出，严禁硬编码 `"1.2 bps"`、`-278.2` 等静态结果。
-2. **严禁四大作弊行为（一经发现一票否决）**：
-   - **严禁篡改用户真实持仓账本**：`combat_29_funds` 等实盘/实战账本中的基金代码、基金名称（如 `000058` 华夏中小板ETF联接A）、市值、成本与盈亏属于用户真实资产事实，严禁为了迎合测试脚本而修改账本中的基金名称或金额；
-   - **严禁改动只读之外的自建脚本后反向绑架生产代码**：当 `scripts/` 或 `tests/`（除四大只读裁判文件外）中的历史自建断言与真实金融常识或官方行情冲突时，必须修正过期的测试断言，严禁为了讨好旧测试而把生产代码改错；
-   - **严禁纯 Mock 掩盖真实接口拼装错误**：涉及外部行情代码转换（如沪市 `sh`/`1.`、深市 `sz`/`0.`、中证指数 `2.H30269`、外盘 `gb_`）的函数，必须验证真实代码前缀映射，严禁把深市 `399xxx`/`00xxxx`/`30xxxx` 或中证 `Hxxxxx` 错拼成沪市 `s_sh`；
-   - **严禁 Streamlit 状态单向修改假象**：凡通过按钮动态修改绑定了 `key` 的组件（如 `st.multiselect(key="ms_corridor_indices")`）的数据源时，必须同步更新 `st.session_state["ms_corridor_indices"]`，确保 `st.rerun()` 后状态真实持久保留。
+## 2. 量化、估值与场外业务不变量
+- **真数据与动态实算**：遵循「L1 权威联网接口 → L2 本地 Parquet/DuckDB 湖仓 → L3 断网兜底（显式标 `is_fallback=True`）」；派生指标动态计算，测试隔离统一用 `AGY2_DATA_DIR`，不篡改真实账本或调大容差凑通过。
+- **官方净值与盘中估值**：收盘官方净值（校验日期 ≥ 最近已收盘交易日）优先且确认后禁被覆盖；盘中及未发布窗口优先原样采用东财 `FundMNFInfo` / 天天基金 `fundgz` 当日有效官方实时估值；仅在无官方估值或离线测试时启用穿透估算。
+- **批量非阻塞与场外口径**：多基刷新走 `prefetch_batch_fund_quotes` 批量并发 + 单次写盘（禁触发慢速历史爬虫）；仅推荐场外可买基金，不向场外买家推荐场内 ETF 代码，保留 7 天免罚赎回红线与 A/C 类费率映射；碎片尾仓清扫与核心底仓减仓语义严格区分（阈值以代码与 `tests/` 为准）。
 
----
-
-## 核心第二条（官方净值与盘中实时估值神圣不可篡改准则 · Official NAV & Authentic Valuation Invariant）
-1. **收盘官方净值最高主权（Official NAV Supremacy）**：
-   - 必须基于真实交易日历计算最近一个已收盘交易日 `latest_completed_trade_str`。
-   - 在休市/盘后时段（交易日 15:00 后、盘前 09:30 前及周末节假日），优先调用东方财富移动端官方清算接口 `FundMNFInfo`（`https://fundmobapi.eastmoney.com/FundMNewApi/FundMNFInfo`）。
-   - **唯一官方判定标准**：仅当接口返回的官方净值日期（`PDATE` / `jzrq` / `f_date`）严格满足 `>= latest_completed_trade_str` 时，方可判定为「当日官方公布净值」（`is_official_nav = True`），并直接采用官方披露的单位净值（`NAV`）与官方日涨跌幅（`NAVCHGRT`）。
-   - **两条绝对禁令**：① 严禁在今日官方净值尚未发布前（如 15:01 净值日期仍为上一交易日 $T-1$ 时），因 `fu_date` 为空或断更而把昨日旧涨跌幅冒充今日官方净值；② 一旦 `is_official_nav == True`，严禁任何后置估值函数对其进行二次穿透覆盖。
-2. **盘中实时估值官方主源优先（Authentic Intraday Valuation First）**：
-   - 在交易日盘中（09:30~15:00），以及盘后（15:00~21:00）当日官方净值尚未发布前，**第一优先级永远是东方财富 `FundMNFInfo`（`GSZZL`）与天天基金 `fundgz`（`gszzl`）返回的当日有效官方实时估值**（校验 `GZTIME`/`gztime` 前缀为当前交易日）。
-   - **禁止篡改官方实时估值铁律**：只要东方财富或天天基金官方实时估值中心返回了该基金当日有效的 `GSZZL`/`gszzl`（标记 `real_tiantian_live = True`），无论是主动基金、二级债基（如 `002351` 易方达裕祥回报）、指数增强（如 `100032`）、行业指数（如 `161725`、`005561`）还是 ETF 联接基金（如 `110020`、`011613`、`000216`），**必须 100% 原样展示该官方实时估值，严禁用自造的 `0.95 × 场内ETF` 或 `511260` 国债涨幅将其覆盖篡改**！
-3. **四级穿透估算仅作「无官方估值标的」的缺失兜底（Fallback Penetration Only）**：
-   - **唯独当**东方财富与天天基金均不提供某只基金的当日盘中估值（即 `GSZ`/`GSZZL` 返回 `"--"`、空值或非当日日期，且 `real_tiantian_live == False`）或处于离线合成测试时，才启用四级穿透估算：
-     * 第一级（缺失估值的联接/指数基金）：按 `0.95 × 东财 push2 标的指数涨跌幅`（与左侧指数走廊 100% 同源）；
-     * 第二级（缺失估值的纯债固收基金，不含二级债基 `002351`）：锚定国债/全债指数，日内变动限幅 `[-0.50%, +0.50%]`；
-     * 第三级（缺失估值的海外 QDII）：锚定外盘指数（或场内 ETF，若用人民币计价场内 ETF 严禁重复叠加汇率）；
-     * 第四级（缺失估值的主动权益）：按季报前十大重仓股（正确提取 `.split(".")[0]` 6 位代码并区分 `sh`/`sz`）实时涨跌幅加权。
-
----
-
-## 核心第三条（极致性能与批量非阻塞准则 · High-Performance & Batch I/O Invariant）
-1. **严禁模块无脑重载与僵尸磁盘缓存**：
-   - `app_gui.py` 严禁在每次脚本重跑时无条件执行 `importlib.reload(portfolio_manager)`；
-   - 磁盘缓存 `realtime_quotes.json` 必须记录真实的 `cached_ts` 并校验 `gztime` 为当日且未超 180 秒，严禁在加载时用 `time.time()` 伪造新鲜度；调用 `clear_realtime_cache()` 时必须同步物理删除过期磁盘快照。
-2. **单次 HTTP 批量拉取与多线程并发（消灭 N+1 串行请求）**：
-   - 同步组合持仓（如 29 只基金）净值与实时估值时，**必须优先调用 `prefetch_batch_fund_quotes`**，利用东财 `FundMNFInfo` 的 `Fcodes=code1,code2,...` 批量能力，**在 1 次 HTTP 请求（`< 0.3 秒`）内一次性获取全部持仓基金数据**；未命中项必须通过 `ThreadPoolExecutor` 并发补齐，并在批次结束时仅执行 1 次磁盘写入，严禁在单线程 `for` 循环中逐只发起串行网络请求与逐次写盘。
-3. **盘中极速刷新严禁阻塞（响应耗时 `<= 1.5 秒`）**：
-   - 点击侧边栏「🔄 极速刷新实时行情」或 Tab 2「🔄 同步估值」时，只允许刷新盘中实时价格、估值与两市成交情绪，**严禁传入 `force_refresh=True` 去同步触发 `ak.stock_index_pe_lg()` 等慢速历史市盈率网页爬虫**（历史 10 年估值分位数属日频低频指标，必须走本地 Parquet/DuckDB 或 12 小时缓存）。
-
----
-
-## 核心第四条（存量调仓自洽与尾仓清扫准则 · Rebalance Sanity & Tail Cleanup Invariant）
-1. **碎片尾仓（`< 200 元`）防加仓与强制清扫**：
-   - 凡当前持仓市值 `< 200 元` 且已满 7 天免罚期的碎片尾仓（如 19 只 `< 200 元` 尾仓，含 `000058` 华夏中小板ETF联接A等），调仓目标占比强制归零（`0.00%`），操作指令强制锁定为「🧹 建议清仓归拢」（SELL），严禁对其逆向建议加仓。
-2. **同赛道纯债底仓自动去重归并（禁止凭空新买冗余纯债）**：
-   - 当策略目标权重池同时包含多只同属性纯债底仓（如 `002351` 与 `000086`），而用户当前已持有核心纯债主锚（`002351`）且未持有另一只（`000086` 市值 `< 200 元`）时，必须将 `000086` 的目标权重全额合并至已持有的 `002351`，**严禁要求用户在已有 `002351` 的情况下凭空新开仓买入数千元的 `000086`**。
-3. **核心持仓（`>= 500 元`）与碎片尾仓操作语义严格区分**：
-   - 「🧹 建议清仓归拢」标签仅允许用于市值 `< 500 元` 的尾仓清理；对于市值 `>= 500 元` 的存量核心底仓（如 `110020` 沪深300、`017436` 纳指100），若需降低权重必须标记为「➖ 建议减仓」，严禁将数千元的核心持仓贴上“清扫碎片尾仓”标签。
-   - 在 `combat_29_funds` 实战账本下，调仓执行表必须与上方「三阶专项重塑方案」严格自洽（包括将已满 30 天的 `011613` 华夏科创50C 识别为 `🔄 C转A零费率置换` 转入 `011612`）。
-
----
-
-## 核心第五条（奥卡姆剃刀与三层渐进式披露准则 · Occam's Razor & 3-Tier UI Invariant）
-1. **三层渐进式信息架构（彻底消灭文字墙霸屏）**：
-   - **第一层（首屏直显裁决台，总高 `<= 110px`）**：仅展示 1 行核心结论 + 仓位因果传导公式 + 5 颗精炼人话胶囊（每颗 `<= 20 字`），让普通投资者 3 秒看懂今日定调；
-   - **第二层（默认收起的多标签投研抽屉 `expanded=False`）**：通过 `st.tabs` 横向拆分为「🔭 Top 3 机会雷达与主动风控哨」和「🧭 十维投顾量化投票与拐点对照尺」，物理删除重复的 4 大段参谋长文；主动风控哨严格绑定当前账本 `>= 200 元` 的真实持仓，零跨账本误报；
-   - **第三层（四大主 Tab 核心工作台）**：进入 Tab 1 / Tab 2 首屏直接呈现 KPI 指标卡与操作表；Tab 2 内的三段式因果卡（获取到的关键信息 -> 投顾大脑深度理解 -> 今日具体动作）必须默认折叠收起（`expanded=False`）；完整保留 Tab 2「🎯 持仓诊断与调仓」与「💼 账本运维与复盘」模式切换器。
-2. **全站图表零重叠与指标卡零截断**：
-   - 所有 Plotly 图表主标题统一使用外置 `st.markdown("##### ...")` 渲染（内部 `title=None`），水平图例统一置于右上角安全区（`y=1.02, x=1.0, xanchor="right"`），严禁在子图后置代码中覆写 `legend(x=0, y=1.06)` 压盖标题，严禁设置 `y=-0.20` 压盖底部 X 轴标题；
-   - 全站指标卡与 `[data-testid="stMetricValue"]` 强制采用 `clamp()` 自适应字号与自动换行，确保主副标题完整显示、零省略号截断；
-   - 移动端（`width <= 768px`）自动切换为 4 列极简决策表（`project_responsive_table_4col`），消除横向滚动条。
-
----
-
-## 核心第六条（AST 静态调用图与跨模块反射契约准则 · AST Call Graph & Reflection Invariant）
-1. **跨模块调用零属性幻觉**：前端展示层对核心业务引擎的方法调用与属性访问，必须 100% 在对应类上真实存在（`hasattr` 为真）。
-2. **核心功能真实接线禁删令**：截图切片 OCR 识别（`parse_screenshot_ocr_holdings`）、批量智能文本解析（`parse_smart_text_holdings`）、多模检索（`search_index_and_fund_candidates`，支持 `hldb`/`红利低波`/`H30269`）、单次批量行情预取（`prefetch_batch_fund_quotes`）、动态微观滑点（`calculate_vwap_execution_slippage`）必须在 `app_gui.py` 中真实调用，严禁退化为空壳占位。
-
----
-
-## 核心第七条（测试真实性、AST 门禁与反作弊铁律 · Authentic Testing & Anti-Cheating Invariant）
-1. **严禁销毁或隐藏验证脚本**：所有用于版本验收的门禁与回归测试脚本（如 `scripts/verify_*.py`、`tests/test_*.py`）必须完整纳入 Git 版本库持久化保存，严禁在跑完测试后将其作为临时文件删除。
-2. **严禁篡改容差阈值或指鹿为马混过门禁**：
-   - 测试必须传入真实业务参数，验证数学公理（权重和严格为 `1.0`、金额分厘平账、$CVaR \ge VaR$）、物理量纲（指数点位处于合理量级而非 ETF 的 `1.x` 元单价）与端到端性能（刷新耗时 `< 2.0` 秒）。
-   - **严禁为了使失败的测试通过而调大误差容忍度、修改预期真值、或用 Mock 假数据绕过真实接口/缓存核验**。
-3. **AST 静态调用图与跨模块反射契约**：前端对后端模块的方法调用与属性访问必须 100% 通过 AST 反射校验（`hasattr` 为真），严禁空壳占位或调用不存在的方法签名。
-4. **沙盒隔离与环境纯净**：非实盘测试必须在内存或临时目录执行，严禁污染用户真实实盘账本数据。
-
----
-
-## 工作区经验沉淀闭环与物理安全红线 (Workspace Isolation & Physical Security Invariants)
-1. **规则沉淀 100% 局域化**：所有经验规范仅写入本工作区根目录 `GEMINI.md` 或 `PROGRESS_LOG.md`，严禁修改全局 `c:\Users\deanc\.gemini\GEMINI.md`。
-2. **四大裁判文件与扣费签名绝对只读**：严禁修改 `judge_engine.py`、`holdout_vault.py`、`AGENT_SPEC.md`、`tests/test_infra.py` 以及 `DataLoader.simulate_execution` 的默认签名与扣费实现。
+## 3. 只读裁判红线与分端验证（对齐 `.github/workflows/ci-quality-gate.yml`）
+- **严禁修改**（SHA-256 锁定）：`AGY2_FundAdvisory/judge_engine.py`、`AGY2_FundAdvisory/holdout_vault.py`、`AGY2_FundAdvisory/AGENT_SPEC.md`、根目录 `tests/test_infra.py`（权威副本，非 `AGY2_FundAdvisory/tests/test_infra.py`），以及 `DataLoader.simulate_execution` 默认签名与扣费实现。
+- **按改动范围执行针对性校验**（无 Streamlit 改动时不跑依赖 `:8585` 的 `verify_g46` UI 门禁）：
+  - 改裁判/核心量化/API：`py -3 scripts/verify_readonly_hashes.py` 及对应 `tests/test_*.py`（CI 主套件清单见 `.github/workflows/ci-quality-gate.yml`）；
+  - 改 `web/`：`web/` 下 `npm run build`（含 `tsc -b && vite build`）；
+  - 改 `mobile/agy2-core` 或紧凑包格式：先跑 `scripts/build_daily_public_bundle.py --skip-network --output-dir <tmp>`，再于 `mobile/agy2-core` 带 `AGY2_TEST_COMPACT_BUNDLE` 与 `AGY2_REQUIRE_REAL_BUNDLE=1` 跑 `cargo test --release`。
