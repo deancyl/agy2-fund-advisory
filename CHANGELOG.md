@@ -1,5 +1,28 @@
 # Changelog
 
+## [v2.9.3] - 2026-12-24
+
+### 大白话一句话总结：全面修补安全鉴权、构建瘦身、数据库连接泄漏、原子写盘、前端产物体积与版本/配置漂移（不改选基逻辑与历史账本）
+- **1. 修好 Docker 探针与 Token 鉴权打架、收紧公网 Host 门禁**：
+  - `Dockerfile` 的 `HEALTHCHECK` 改为请求免鉴权探针 `/api/v1/health`，保持 `/api/v1/lakehouse/status` 受 `AGY2_AUTH_TOKEN` 保护，避免启用 Token 后容器误判 `unhealthy`。
+  - `api_server.py` 将 `_ALLOWED_LAN_HOST_RE` 升级为 `ipaddress` 严格 RFC1918 IPv4 校验（拦截 `999.999.999.999` 等非法八位组），并**彻底拒绝裸 `AGY2_ALLOWED_HOSTS=*`**；`docker-compose.yml` 显式透传 `AGY2_AUTH_TOKEN`。
+- **2. 构建上下文瘦身与 Git 卫生加固**：
+  - `.dockerignore` 排除 `desktop/`、`mobile/`、`build/`、`李大霄/`、`src/`、`wind_cli.py` 与非种子 `data/processed/*`（仅白名单放行 4 个种子文件），构建上下文从 `>12 GB` 降至 `<50 MB`。
+  - `.gitignore` 屏蔽 27 个依赖未追踪 `src/` 或 `wind_cli.py` 的本地测试（防止误 `git add -A` 打断 CI）；`strategy_bridge.py` 补齐 `tier_base_backtests.pkl` 原子回写后执行 `git rm --cached` 移出仓库追踪。
+- **3. 根治 DuckDB/SQLite 句柄泄漏、并发临时文件竞争与公共工具重复**：
+  - `lookthrough_analyzer.py` 合并为单次 `with duckdb.connect(..., read_only=True)` 并为循环外复用/关闭，北向资金均值增加短 TTL 缓存，前导 `%` 模糊 `LIKE` 改为规范化等值 `IN (?, ?)`，异常回退显式记录日志与 `score_fallbacks`/`is_fallback`。
+  - 新增 `AGY2_FundAdvisory/sqlite_utils.py` 统一启用 `WAL`、`busy_timeout=5000` 与 `sqlite_session` 上下文，幂等补齐 `portfolio_state.db` / `evolution.db` 7 个高频二级索引（不改动四大 SHA256 只读裁判文件）。
+  - `runtime_paths.py` 新增 `atomic_write_text`/`atomic_write_json`（同目录 `NamedTemporaryFile` + `os.replace`）与 `DEFAULT_HTTP_USER_AGENT`、`call_with_timeout`；替换 9 处固定 `.json.tmp` 写盘，为全部 6 处 `ak.*` 调用补齐硬超时保护；统一 `_safe_float`/`safe_parse_float` 至 `domain_models.py`；将 `valuation_engine.fetch_batch_realtime_indices` 改为委托 `data_loader`；解除 `data_loader <-> portfolio_manager` 双向循环依赖。
+- **4. 前端体积直降 ~40% 与配置/版本全端对齐**：
+  - `EChartBox.tsx` 改用 `echarts/core` 按需引入 4 种实际图型，`App.tsx` 为 4 个子页面与 `DataCenterModal` 启用 `React.lazy`/`Suspense`；实测 `echarts` chunk 从 **`1012.0 KB` → `532.1 KB` (-47.4%)**，`index` 入口从 **`662.9 KB` → `431.5 KB` (-34.9%)**。
+  - 删除重复 `pytest.ini`，移除 `requirements-api.txt` 中全仓零导入的 `orjson`，将 `pytest` 迁出 `requirements.txt`（保留于 `requirements-dev.txt` 与 `pyproject.toml` `dev` 可选依赖），移除指向已冻结/不存在 `app_gui:main` 的入口声明；全端及 `pyproject.toml`、两份 `openapi_v1.json` 统一同步至 **`2.9.3`**。
+
+#### 工程改动索引
+- 安全与构建：`Dockerfile`、`.dockerignore`、`.gitignore`、`docker-compose.yml`、`AGY2_FundAdvisory/api_server.py`
+- 数据层与公共基建：`AGY2_FundAdvisory/sqlite_utils.py`、`AGY2_FundAdvisory/runtime_paths.py`、`AGY2_FundAdvisory/domain_models.py`、`AGY2_FundAdvisory/lookthrough_analyzer.py`、`AGY2_FundAdvisory/portfolio_manager.py`、`AGY2_FundAdvisory/valuation_engine.py`、`AGY2_FundAdvisory/strategy_bridge.py`、`AGY2_FundAdvisory/data_loader.py`、`AGY2_FundAdvisory/cache_manager.py`、`AGY2_FundAdvisory/market_screener.py`、`AGY2_FundAdvisory/market_lakehouse.py`、`AGY2_FundAdvisory/fund_detail_service.py`、`AGY2_FundAdvisory/advisory_engine.py`、`AGY2_FundAdvisory/briefing_engine.py`、`AGY2_FundAdvisory/paper_trading_verifier.py`、`AGY2_FundAdvisory/phase2_workflow_engine.py`、`AGY2_FundAdvisory/structured_macro_fundamental.py`、`AGY2_FundAdvisory/valuation_calibration.py`、`AGY2_FundAdvisory/goal_driven_selector.py`
+- 前端与依赖：`web/src/components/EChartBox.tsx`、`web/src/App.tsx`、`web/vite.config.ts`、`pyproject.toml`、`requirements.txt`、`requirements-api.txt`、`docs/openapi_v1.json`、`AGY2_FundAdvisory/docs/openapi_v1.json`
+- 回归门禁：`tests/test_v272_security_and_native_bridge.py`、`tests/test_v293_audit_remediation.py`、`.github/workflows/ci-quality-gate.yml`
+
 ## [v2.9.2] - 2026-12-23
 
 ### 大白话一句话总结：把前瞻实盘“验真尺子”彻底校准（基准滞后归零、冻结指数自动级联回填、十维评分恢复真值、QDII 延迟净值无损补齐、置信区间不再退化）

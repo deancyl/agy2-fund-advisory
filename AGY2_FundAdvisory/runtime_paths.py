@@ -6,11 +6,82 @@ AGY2 全局唯一运行时路径解析器 (Single Runtime Path Resolver)
 冻结打包后的数据目录（可写）、缓存目录、备份目录与只读种子目录寻址问题，消除 CWD 相对路径猜测。
 """
 
+import json
 import os
 import shutil
 import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar, Union
+
+_T = TypeVar("_T")
+
+DEFAULT_HTTP_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+)
+
+
+def atomic_write_text(
+    target_path: Union[str, Path],
+    content: str,
+    encoding: str = "utf-8",
+) -> Path:
+    """使用同目录 NamedTemporaryFile + os.replace 进行多线程安全原子文本落盘。"""
+    target = Path(target_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_name: Optional[str] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding=encoding,
+            dir=str(target.parent),
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tf:
+            tf.write(content)
+            tf.flush()
+            tmp_name = tf.name
+        os.replace(tmp_name, str(target))
+        tmp_name = None
+    finally:
+        if tmp_name:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+    return target
+
+
+def atomic_write_json(
+    target_path: Union[str, Path],
+    payload: Any,
+    indent: int = 2,
+) -> Path:
+    """原子写入 UTF-8 JSON 文件。"""
+    text = json.dumps(payload, ensure_ascii=False, indent=indent)
+    return atomic_write_text(target_path, text, encoding="utf-8")
+
+
+def call_with_timeout(
+    fn: Callable[[], _T],
+    timeout_sec: float,
+    label: str = "external_call",
+) -> _T:
+    """
+    为不支持 timeout 参数的外部库调用（如 akshare）提供硬超时包装。
+    使用非阻塞 shutdown(wait=False) 避免超时后主线程继续卡死在子线程上。
+    """
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="agy2_ext_to")
+    fut = pool.submit(fn)
+    try:
+        return fut.result(timeout=timeout_sec)
+    except FuturesTimeoutError as exc:
+        raise TimeoutError(f"{label} timed out after {timeout_sec:.1f}s") from exc
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 # 随仓发布的 9 个 100% 公开市场基准种子文件（0 个人隐私数据，~7.3MB）
 PUBLIC_SEED_FILES: Tuple[str, ...] = (
@@ -158,9 +229,22 @@ def bootstrap_public_seeds(force: bool = False) -> Dict[str, Any]:
             continue
         try:
             dst.parent.mkdir(parents=True, exist_ok=True)
-            tmp_dst = dst.with_name(f"{dst.name}.seed.tmp")
-            shutil.copy2(str(src_found), str(tmp_dst))
-            os.replace(str(tmp_dst), str(dst))
+            with tempfile.NamedTemporaryFile(
+                dir=str(dst.parent),
+                prefix=f".{dst.name}.seed.",
+                suffix=".tmp",
+                delete=False,
+            ) as tf:
+                tmp_name = tf.name
+            try:
+                shutil.copy2(str(src_found), tmp_name)
+                os.replace(tmp_name, str(dst))
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
             copied.append(rel)
         except Exception:
             missing_sources.append(rel)

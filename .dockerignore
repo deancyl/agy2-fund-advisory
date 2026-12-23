@@ -27,3 +27,14 @@ scripts/archive
 tests
 *.png
 *.zip
+desktop
+mobile
+build
+李大霄
+src
+wind_cli.py
+data/processed/*
+!data/processed/aligned_matrix_total_return.parquet
+!data/processed/market_elite_nav_matrix.parquet
+!data/processed/market_elite_meta.parquet
+!data/processed/market_elite_sync_status.json

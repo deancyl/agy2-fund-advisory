@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agy2-fund-advisory"
-version = "2.1.2"
+version = "2.9.3"
 description = "AGY2 全天候智能投顾与公募基金量化接管系统 (Open-Source Quantitative Fund Advisory & Execution System)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -42,8 +42,10 @@ dependencies = [
     "psutil>=5.9.0"
 ]
 
-[project.scripts]
-agy2-advisor = "AGY2_FundAdvisory.app_gui:main"
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

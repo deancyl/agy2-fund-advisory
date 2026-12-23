@@ -242,7 +242,12 @@ class MarketScreener:
         sina_info = None
         try:
             import akshare as ak
-            df_sina = ak.fund_scale_open_sina()
+            import runtime_paths
+            df_sina = runtime_paths.call_with_timeout(
+                ak.fund_scale_open_sina,
+                20.0,
+                "ak.fund_scale_open_sina",
+            )
             if df_sina is not None and not df_sina.empty:
                 sina_info = df_sina[["基金代码", "成立日期", "最近总份额", "单位净值"]].copy()
                 sina_info["fund_code"] = sina_info["基金代码"].astype(str).str.strip().str.zfill(6)

@@ -1,11 +1,12 @@
 # Wind 量化投顾系统持续进化日志 (PROGRESS_LOG.md)
 
 ## 世代版本概览
-- 当前版本：**v2.9.2 (前瞻实盘验真尺子全自动校准 × 基准级联回填 × QDII 无损跨日补齐)**
-- 最新进展（2026-12-23）：
-  - **基准与信号真值全自动校准（不改选基逻辑、不涂改历史哈希链）**：`install_nas_forward_tracker_cron.sh` 调至 `30 6 * * 2-6` 避开云端发布窗，`_local_fallback_sync()` 补齐刷齐 `aligned_matrix_total_return.parquet`；`data_loader.py` 新增末尾 5 日冻结行自动级联回填（`cs_symbols` + `513500` 回填 `SPX_CNY` 并按 `orig_spx` 快照防断链），记账端支持 `930609` 冻结时显式回退 `H11009`；修复 `_extract_local_market_signal()` 误读字段导致 `ten_dim_score` 恒为 `0.0`（`2026-12-22` 云端公证已恢复 `73.0`）。
-  - **QDII 延迟净值无损补齐与统计口径加固**：`paper_trading_verifier.py` 新增 `last_known_navs` 状态，实现 T+1 回填段收益无损 telescoping 补齐；`generate_live_verdict_report.py` 严格区分 0 调仓回填时差（`nav_backfill_drift_pct`），并将 Block-Bootstrap CI90 展示门槛收紧至 `max(10, 2 * block_size)` 杜绝单点退化。双轨账本（云端 `origin/oos-ledger` 6 日 / NAS 在线同步至 `2026-12-22`）哈希链均校验通过。
+- 当前版本：**v2.9.3 (全量静态审计复核修复 × 安全/构建瘦身 × 连接与原子写盘加固 × 前端按需分包 × 全端版本对齐)**
+- 最新进展（2026-12-24）：
+  - **P0 安全与构建止血**：`Dockerfile` 探针改指向 `/api/v1/health` 避免与 `AGY2_AUTH_TOKEN` 冲突；`api_server.py` 以 `ipaddress` 严格校验 RFC1918 IPv4 并彻底拒绝裸 `AGY2_ALLOWED_HOSTS=*`；`.dockerignore` 排除 `desktop/`、`mobile/`、`build/`、`李大霄/`、`src/`、`wind_cli.py` 与非种子 `data/processed/*`（构建上下文 `>12 GB -> <50 MB`）；`.gitignore` 屏蔽 27 个本地 `src.*`/`wind_cli.py` 测试；`strategy_bridge.py` 补齐 `tier_base_backtests.pkl` 原子回写后执行 `git rm --cached`。
+  - **P0/P1 数据层、前端与依赖对齐**：修复 `lookthrough_analyzer.py` 6 处 DuckDB 未关闭句柄与循环内全表 `AVG`；新增 `sqlite_utils.py` 统一 `WAL`、`busy_timeout=5000` 与 7 个二级索引；`runtime_paths.py` 新增 `atomic_write_json`、`DEFAULT_HTTP_USER_AGENT` 与 `call_with_timeout`（覆盖 9 处固定 `.json.tmp` 写盘与全部 6 处 `ak.*` 调用）；`EChartBox.tsx` 改 `echarts/core` 按需加载 + `App.tsx` 页面懒加载（`echarts` `1012->532 KB`、`index` `663->432 KB`）；解除 `data_loader <-> portfolio_manager` 循环依赖；清理 `pytest.ini` / 未使用 `orjson` / 失效 `app_gui:main`，全端及 `pyproject.toml`、两份 `openapi_v1.json` 统一同步至 `v2.9.3`。
 - 历史版本基线：
+  - **v2.9.2**（2026-12-23）：前瞻实盘验真尺子全自动校准（NAS cron `30 6 * * 2-6`、基准 `930609/SPX_CNY` 自动级联回填、`ten_dim_score` 取键修复、QDII `last_known_navs` 无损补齐、CI90 非退化门槛 `max(10, 2*block_size)`）。
   - **v2.9.1**（2026-12-17）：C1~C5 五档各司其职校准（`cyclical_resource` 独立风格簇、ERP 方向纠偏、C1/C2 权益上限与回撤防线）+ 长期实盘盈利自动验真报告系统（`generate_live_verdict_report.py`）。
   - **v2.9.0**（2026-12-16）：数据洁净安检门（`data_hygiene_gate.py`）、零前视客观湖仓池、退役过拟合遗传/动态专家算子、Android Rust `bucket_contract.json` 100% 分类对齐、双轨 SHA256 哈希链前向黑匣子（GitHub `oos-ledger` + NAS cron）。
   - **v5.13-G33**：去废话统一主视图与跨端 REST API v1 完整底座；G25~G33、v2.5~v2.9.2 门禁与 4 大只读裁判文件 SHA256 100% 绿灯。

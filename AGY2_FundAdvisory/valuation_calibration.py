@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Sequence
 import numpy as np
 
 import runtime_paths
+from domain_models import _safe_float as _dm_safe_float
 
 _LEDGER_LOCK = threading.Lock()
 _MAX_DAYS_PER_FUND = 60
@@ -47,11 +48,7 @@ def _load_ledger_raw() -> Dict[str, Any]:
 
 
 def _save_ledger_raw(data: Dict[str, Any]) -> None:
-    p = _get_ledger_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, p)
+    runtime_paths.atomic_write_json(_get_ledger_path(), data)
 
 
 def _prune_fund_days(days_map: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
@@ -62,13 +59,7 @@ def _prune_fund_days(days_map: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str,
 
 
 def _safe_float(v: Any) -> Optional[float]:
-    if v is None or v == "":
-        return None
-    try:
-        f = float(v)
-        return f if math.isfinite(f) else None
-    except (TypeError, ValueError):
-        return None
+    return _dm_safe_float(v, default=None)
 
 
 def _in_capture_window(now: datetime) -> bool:

@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import runtime_paths
+from domain_models import safe_parse_float as _safe_float
 from data_loader import (
     MACRO_KEYWORDS,
     NEWS_BLACKLIST,
@@ -213,7 +214,7 @@ NOTICE_TYPE_RULES: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
 )
 
 _HTTP_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    "User-Agent": runtime_paths.DEFAULT_HTTP_USER_AGENT,
     "Accept": "*/*",
 }
 
@@ -230,22 +231,6 @@ def _now_cst(now_dt: Optional[datetime] = None) -> datetime:
     return now_dt.astimezone(CST)
 
 
-def _safe_float(v: Any, default: Optional[float] = None) -> Optional[float]:
-    if v is None or v == "":
-        return default
-    if isinstance(v, (int, float)):
-        f = float(v)
-        return f if math.isfinite(f) else default
-    m = re.search(r"-?\d+(?:\.\d+)?", str(v).replace(",", ""))
-    if not m:
-        return default
-    try:
-        f = float(m.group(0))
-        return f if math.isfinite(f) else default
-    except Exception:
-        return default
-
-
 def _briefings_dir(data_dir: Optional[Path] = None) -> Path:
     base = Path(data_dir).resolve() if data_dir is not None else runtime_paths.get_data_dir()
     p = base / "briefings"
@@ -255,10 +240,7 @@ def _briefings_dir(data_dir: Optional[Path] = None) -> Path:
 
 def _atomic_write_json(path: Path, payload: Any) -> None:
     with _BRIEFING_IO_LOCK:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
+        runtime_paths.atomic_write_json(path, payload)
 
 
 def _read_json_safe(path: Path, default: Any) -> Any:

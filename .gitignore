@@ -104,6 +104,7 @@ Thumbs.db
 Desktop.ini
 
 # AGY2 运行期动态状态、审计日志与临时验证截图
+AGY2_FundAdvisory/data/cache/tier_base_backtests.pkl
 data/forward_decision_audit.jsonl
 data/oos_verdict_ledger.jsonl
 data/portfolio_watchdog.json
@@ -154,3 +155,32 @@ mobile/src-tauri/target/
 mobile/src-tauri/resources/
 mobile/src-tauri/gen/
 *.spec
+
+# Local-only tests depending on gitignored src/ or wind_cli.py (keep locally, never stage into CI)
+/tests/test_batch_syncer.py
+/tests/test_doctor.py
+/tests/test_fund_sync.py
+/tests/test_fund_trading_rules.py
+/tests/test_global_market.py
+/tests/test_index_fetcher.py
+/tests/test_market_analysis.py
+/tests/test_metrics.py
+/tests/test_offline_readiness.py
+/tests/test_parsers.py
+/tests/test_portfolio.py
+/tests/test_research_reports.py
+/tests/test_storage.py
+/tests/test_toolkit_bonds.py
+/tests/test_toolkit_chips_market.py
+/tests/test_toolkit_cli.py
+/tests/test_toolkit_derivatives.py
+/tests/test_toolkit_earnings_forecast.py
+/tests/test_toolkit_etf.py
+/tests/test_toolkit_financials.py
+/tests/test_toolkit_holder_risk.py
+/tests/test_toolkit_institutional_holdings.py
+/tests/test_toolkit_macro_liquidity.py
+/tests/test_toolkit_money_flow.py
+/tests/test_toolkit_unified_sdk.py
+/tests/test_toolkit_user_watchlist.py
+/tests/test_winrate.py

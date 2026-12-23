@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional, Union
 from runtime_paths import get_data_dir, get_workspace_root
 
-STRATEGY_VERSION_TAG = "2.9.2"
+STRATEGY_VERSION_TAG = "2.9.3"
 
 _DEFAULT_PRIMARY_LOG_PATH = get_data_dir() / "forward_decision_audit.jsonl"
 _DEFAULT_SECONDARY_LOG_PATH = get_data_dir() / "oos_verdict_ledger.jsonl"

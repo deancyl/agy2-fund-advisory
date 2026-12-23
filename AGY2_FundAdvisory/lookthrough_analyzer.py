@@ -12,9 +12,30 @@ from datetime import datetime
 from typing import Dict, List, Optional, Tuple, Any
 import copy
 import json
+import logging
 import os
 import re
 import time
+
+_LT_LOGGER = logging.getLogger(__name__)
+_NORTHBOUND_AVG_CACHE: Dict[str, Any] = {"ts": 0.0, "val": None}
+
+
+def _get_northbound_avg_flow(conn: Any, ttl_sec: float = 60.0) -> Optional[float]:
+    """带短 TTL 缓存的北向 5 日净流入均值查询，避免循环内重复全表 AVG。"""
+    now_ts = time.time()
+    if _NORTHBOUND_AVG_CACHE["val"] is not None and (now_ts - _NORTHBOUND_AVG_CACHE["ts"]) < ttl_sec:
+        return _NORTHBOUND_AVG_CACHE["val"]
+    q_nb = conn.execute(
+        "SELECT AVG(change_5d_value_million) as avg_flow FROM v_northbound_holdings"
+    ).df()
+    if not q_nb.empty and q_nb.iloc[0]["avg_flow"] is not None:
+        flow = _safe_float(q_nb.iloc[0]["avg_flow"], None)
+        if flow is not None:
+            _NORTHBOUND_AVG_CACHE["ts"] = now_ts
+            _NORTHBOUND_AVG_CACHE["val"] = flow
+        return flow
+    return None
 
 import numpy as np
 import pandas as pd
@@ -449,7 +470,11 @@ class LookthroughAnalyzerMixin:
             import akshare as ak
             for year in ["2025", "2024"]:
                 try:
-                    df_hold = ak.fund_portfolio_hold_em(symbol=code, date=year)
+                    df_hold = runtime_paths.call_with_timeout(
+                        lambda _c=code, _y=year: ak.fund_portfolio_hold_em(symbol=_c, date=_y),
+                        15.0,
+                        "ak.fund_portfolio_hold_em",
+                    )
                     if df_hold is not None and not df_hold.empty:
                         col_stock = None
                         for col in ["股票名称", "股票简称", "证券名称", "name"]:
@@ -1020,72 +1045,83 @@ class LookthroughAnalyzerMixin:
         else:
             snap = snapshot
 
-        # 1. 历史超额 Alpha 得分 (35% 权重)
+        # 1. 历史超额 Alpha 得分 (35% 权重) + 2. 低费率得分 (25% 权重) + 4. 北向聪明钱 (10% 权重)
+        # 合并为单次 DuckDB 只读连接并显式记录 fallback，避免句柄泄漏与静默吞错
         alpha_score = 88.0
-        try:
-            import duckdb
-            db_p = runtime_paths.resolve_data_file("storage.duckdb")
-            if db_p.exists():
-                conn = duckdb.connect(str(db_p), read_only=True)
-                q_sc = conn.execute(
-                    "SELECT [综合评分], [区间收益%], [年化收益%], [夏普比率], [卡玛比率] FROM v_scorecards WHERE [基金代码] = ? OR [基金代码] LIKE ? LIMIT 1",
-                    (f"{code}.OF", f"%{code}%")
-                ).df()
-                if not q_sc.empty:
-                    raw_score = _safe_float(q_sc.iloc[0].get("综合评分"), 0.0)
-                    if raw_score > 0:
-                        alpha_score = raw_score
-                    else:
-                        sharpe = _safe_float(q_sc.iloc[0].get("夏普比率"), 1.0)
-                        alpha_score = round(max(60.0, min(99.0, 70.0 + sharpe * 5.0)), 1)
-                else:
-                    q_snap = conn.execute(
-                        "SELECT return_1y, return_3y, return_since_inception FROM v_fund_snapshot WHERE symbol = ? OR std_symbol = ? LIMIT 1",
-                        (code, f"{code}.OF")
-                    ).df()
-                    if not q_snap.empty:
-                        ret_1y = _safe_float(q_snap.iloc[0].get("return_1y"), 15.0)
-                        alpha_score = round(max(65.0, min(98.0, 75.0 + ret_1y * 0.8)), 1)
-        except Exception:
-            alpha_score = 88.0
-
-        # 2. 低费率得分 (25% 权重)
         fee_score = 90.0
-        try:
-            import duckdb
-            db_p = runtime_paths.resolve_data_file("storage.duckdb")
-            if db_p.exists():
-                conn = duckdb.connect(str(db_p), read_only=True)
-                q_fee = conn.execute(
-                    "SELECT est_total_operating_fee, fund_type FROM v_fund_trading_rules WHERE symbol = ? OR wind_code = ? LIMIT 1",
-                    (code, f"{code}.OF")
-                ).df()
-                if not q_fee.empty:
-                    op_fee = _safe_float(q_fee.iloc[0].get("est_total_operating_fee"), 0.6)
-                    fee_score = round(max(60.0, min(100.0, 100.0 - (op_fee - 0.2) / 1.6 * 30.0)), 1)
-        except Exception:
-            fee_score = 90.0
+        smart_money_score = 88.0
+        score_fallbacks: List[str] = []
+
+        db_p = runtime_paths.resolve_data_file("storage.duckdb")
+        if db_p.exists():
+            try:
+                import duckdb
+                with duckdb.connect(str(db_p), read_only=True) as conn:
+                    # 1. Alpha 评分（使用规范化等值匹配 IN，消除前导 % 模糊误匹配与全表扫描）
+                    try:
+                        q_sc = conn.execute(
+                            "SELECT [综合评分], [区间收益%], [年化收益%], [夏普比率], [卡玛比率] FROM v_scorecards WHERE [基金代码] IN (?, ?) LIMIT 1",
+                            (code, f"{code}.OF"),
+                        ).df()
+                        if not q_sc.empty:
+                            raw_score = _safe_float(q_sc.iloc[0].get("综合评分"), 0.0)
+                            if raw_score > 0:
+                                alpha_score = raw_score
+                            else:
+                                sharpe = _safe_float(q_sc.iloc[0].get("夏普比率"), 1.0)
+                                alpha_score = round(max(60.0, min(99.0, 70.0 + sharpe * 5.0)), 1)
+                        else:
+                            q_snap = conn.execute(
+                                "SELECT return_1y, return_3y, return_since_inception FROM v_fund_snapshot WHERE symbol = ? OR std_symbol = ? LIMIT 1",
+                                (code, f"{code}.OF"),
+                            ).df()
+                            if not q_snap.empty:
+                                ret_1y = _safe_float(q_snap.iloc[0].get("return_1y"), 15.0)
+                                alpha_score = round(max(65.0, min(98.0, 75.0 + ret_1y * 0.8)), 1)
+                            else:
+                                score_fallbacks.append("alpha_score")
+                    except Exception as exc:
+                        _LT_LOGGER.warning("six_dim alpha_score DuckDB fallback for %s: %s", code, exc)
+                        alpha_score = 88.0
+                        score_fallbacks.append("alpha_score")
+
+                    # 2. 低费率得分
+                    try:
+                        q_fee = conn.execute(
+                            "SELECT est_total_operating_fee, fund_type FROM v_fund_trading_rules WHERE symbol = ? OR wind_code = ? LIMIT 1",
+                            (code, f"{code}.OF"),
+                        ).df()
+                        if not q_fee.empty:
+                            op_fee = _safe_float(q_fee.iloc[0].get("est_total_operating_fee"), 0.6)
+                            fee_score = round(max(60.0, min(100.0, 100.0 - (op_fee - 0.2) / 1.6 * 30.0)), 1)
+                        else:
+                            score_fallbacks.append("fee_score")
+                    except Exception as exc:
+                        _LT_LOGGER.warning("six_dim fee_score DuckDB fallback for %s: %s", code, exc)
+                        fee_score = 90.0
+                        score_fallbacks.append("fee_score")
+
+                    # 4. 北向聪明钱流入分（带模块级短 TTL 缓存）
+                    try:
+                        flow = _get_northbound_avg_flow(conn)
+                        if flow is not None:
+                            smart_money_score = round(max(75.0, min(98.0, 85.0 + flow * 0.05)), 1)
+                        else:
+                            score_fallbacks.append("smart_money_score")
+                    except Exception as exc:
+                        _LT_LOGGER.warning("six_dim smart_money_score DuckDB fallback for %s: %s", code, exc)
+                        smart_money_score = 88.0
+                        score_fallbacks.append("smart_money_score")
+            except Exception as exc:
+                _LT_LOGGER.warning("six_dim DuckDB open failed for %s: %s", code, exc)
+                score_fallbacks.extend(["alpha_score", "fee_score", "smart_money_score"])
+        else:
+            score_fallbacks.extend(["alpha_score", "fee_score", "smart_money_score"])
 
         # 3. 底层排雷健康分 (15% 权重)
         risk_screen = self.screen_fund_look_through_risk(code)
         pen_risk = _safe_float(risk_screen.get("penetration_risk_score", 0.0), 0.0)
         risk_score = round(max(0.0, min(100.0, 100.0 - pen_risk)), 1)
-
-        # 4. 北向聪明钱流入分 (10% 权重)
-        smart_money_score = 88.0
-        try:
-            import duckdb
-            db_p = runtime_paths.resolve_data_file("storage.duckdb")
-            if db_p.exists():
-                conn = duckdb.connect(str(db_p), read_only=True)
-                q_nb = conn.execute(
-                    "SELECT AVG(change_5d_value_million) as avg_flow FROM v_northbound_holdings"
-                ).df()
-                if not q_nb.empty and q_nb.iloc[0]["avg_flow"] is not None:
-                    flow = _safe_float(q_nb.iloc[0]["avg_flow"], 0.0)
-                    smart_money_score = round(max(75.0, min(98.0, 85.0 + flow * 0.05)), 1)
-        except Exception:
-            smart_money_score = 88.0
 
         # 5. 反拥挤度安全分 (10% 权重)
         asset_cls = self.classify_fund_asset_class(code)
@@ -1162,7 +1198,9 @@ class LookthroughAnalyzerMixin:
             "is_same_company_bonus": (switch_convenience_bonus > 0),
             "weights": weights,
             "total_score": total_score,
-            "overall_score": total_score
+            "overall_score": total_score,
+            "score_fallbacks": score_fallbacks,
+            "is_fallback": bool(score_fallbacks),
         }
 
     # =====================================================================
@@ -1299,8 +1337,27 @@ class LookthroughAnalyzerMixin:
         financial_keywords = ("银行", "非银金融", "证券", "保险", "金融", "农商", "商行", "信托", "期货", "券商")
         strategic_tech_keywords = ("半导体", "芯片", "集成电路", "硬件", "电子", "公用事业", "电力", "能源", "石化", "光伏", "高端装备", "通信", "科技", "设备", "晶圆", "芯")
 
+        # 单次按需打开只读 DuckDB 连接并在函数结束时必定关闭（消除循环内 3×N 句柄泄漏）
+        _stock_duck_conn = None
+        _stock_duck_checked = False
+
+        def _get_stock_duck_conn():
+            nonlocal _stock_duck_conn, _stock_duck_checked
+            if not _stock_duck_checked:
+                _stock_duck_checked = True
+                try:
+                    import duckdb
+                    db_p = runtime_paths.resolve_data_file("storage.duckdb")
+                    if db_p.exists():
+                        _stock_duck_conn = duckdb.connect(str(db_p), read_only=True)
+                except Exception as exc:
+                    _LT_LOGGER.warning("lookthrough DuckDB open failed for %s: %s", code, exc)
+                    _stock_duck_conn = None
+            return _stock_duck_conn
+
         top_stocks_screen = []
-        for stock_raw in top_stocks:
+        try:
+          for stock_raw in top_stocks:
             stock_name = str(stock_raw or "").strip()
             symbol = self.resolve_stock_symbol(stock_name) or stock_name
             clean_stock_code = re.sub(r"\.(SH|SZ|BJ)$", "", symbol, flags=re.IGNORECASE) if symbol else ""
@@ -1342,16 +1399,14 @@ class LookthroughAnalyzerMixin:
                     fin_data = {}
 
             if not fin_data and (symbol or stock_name):
-                try:
-                    import duckdb
-                    db_p = runtime_paths.resolve_data_file("storage.duckdb")
-                    if db_p.exists():
-                        c_sql = duckdb.connect(str(db_p), read_only=True)
+                c_sql = _get_stock_duck_conn()
+                if c_sql is not None:
+                    try:
                         q_df = c_sql.execute("SELECT * FROM v_financial_risk_screen WHERE symbol = ? OR symbol = ? OR stock_name = ? LIMIT 1", (symbol, clean_stock_code, stock_name)).df()
                         if not q_df.empty:
                             fin_data = q_df.iloc[0].to_dict()
-                except Exception:
-                    pass
+                    except Exception as exc:
+                        _LT_LOGGER.warning("v_financial_risk_screen query failed for %s: %s", symbol or stock_name, exc)
 
             # 权威特征字典绝对置顶覆写 (彻底清剿 2.4% 假常数，赋予符合真实行业属性的商誉与排雷数据)
             prof_data = STOCK_FINANCIAL_PROFILE_MAP.get(stock_name) or STOCK_FINANCIAL_PROFILE_MAP.get(clean_stock_code)
@@ -1360,30 +1415,26 @@ class LookthroughAnalyzerMixin:
 
             industry_str = str(fin_data.get("industry") or fin_data.get("sector") or "").strip()
             if not industry_str:
-                try:
-                    import duckdb
-                    db_p = runtime_paths.resolve_data_file("storage.duckdb")
-                    if db_p.exists():
-                        c_sql = duckdb.connect(str(db_p), read_only=True)
+                c_sql = _get_stock_duck_conn()
+                if c_sql is not None:
+                    try:
                         ind_df = c_sql.execute("SELECT industry FROM v_research_reports WHERE (symbol = ? OR symbol = ? OR stock_name = ?) AND industry IS NOT NULL LIMIT 1", (symbol, clean_stock_code, stock_name)).df()
                         if not ind_df.empty:
                             industry_str = str(ind_df.iloc[0]["industry"] or "")
-                except Exception:
-                    pass
+                    except Exception as exc:
+                        _LT_LOGGER.warning("v_research_reports query failed for %s: %s", symbol or stock_name, exc)
 
             # 经营造血现金流 (CFO) 提取
             cfo_val = _safe_float(fin_data.get("cfo_billion") if fin_data.get("cfo_billion") is not None else (fin_data.get("cfo_val") if fin_data.get("cfo_val") is not None else fin_data.get("ocf_per_share")), None)
             if cfo_val is None:
-                try:
-                    import duckdb
-                    db_p = runtime_paths.resolve_data_file("storage.duckdb")
-                    if db_p.exists():
-                        c_sql = duckdb.connect(str(db_p), read_only=True)
+                c_sql = _get_stock_duck_conn()
+                if c_sql is not None:
+                    try:
                         cfo_df = c_sql.execute("SELECT ocf_per_share FROM v_stock_financials WHERE symbol = ? OR symbol = ? OR stock_name = ? ORDER BY report_date DESC LIMIT 1", (symbol, clean_stock_code, stock_name)).df()
                         if not cfo_df.empty:
                             cfo_val = _safe_float(cfo_df.iloc[0]["ocf_per_share"], None)
-                except Exception:
-                    pass
+                    except Exception as exc:
+                        _LT_LOGGER.warning("v_stock_financials query failed for %s: %s", symbol or stock_name, exc)
 
             goodwill_pct = _safe_float(fin_data.get("goodwill_ratio_pct"), 0.0)
             raw_double_high = bool(fin_data.get("double_high_risk", False))
@@ -1515,6 +1566,12 @@ class LookthroughAnalyzerMixin:
             if clean_stock_code:
                 self._stock_screen_cache[clean_stock_code] = copy.deepcopy(item_res)
             top_stocks_screen.append(item_res)
+        finally:
+            if _stock_duck_conn is not None:
+                try:
+                    _stock_duck_conn.close()
+                except Exception:
+                    pass
 
         # (5) 基金整体穿透风险定性与评分计算
         danger_count = sum(1 for s in top_stocks_screen if s["risk_level"] == "Danger")

@@ -22,6 +22,8 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 import pandas as pd
 
+import runtime_paths
+
 # ── 路径定位 ──────────────────────────────────────────────────────
 _THIS_DIR = Path(__file__).resolve().parent
 _WORKSPACE_ROOT = _THIS_DIR.parent if _THIS_DIR.name == "AGY2_FundAdvisory" else _THIS_DIR
@@ -494,9 +496,9 @@ class FundPurchaseCacheManager:
 
     @classmethod
     def sync_purchase_table(cls, timeout: float = 20.0) -> pd.DataFrame:
-        """从 akshare 同步最新申购限额并持久化为 Parquet"""
+        """从 akshare 同步最新申购限额并持久化为 Parquet（带硬超时保护）"""
         import akshare as ak
-        df_raw = ak.fund_purchase_em()
+        df_raw = runtime_paths.call_with_timeout(ak.fund_purchase_em, timeout, "ak.fund_purchase_em")
         if df_raw is None or df_raw.empty:
             raise ValueError("ak.fund_purchase_em 返回空数据")
 
@@ -641,7 +643,7 @@ class FundMetadataManager:
         """请求天天基金 JS 接口并解析元数据"""
         code = str(fund_code).strip().zfill(6)
         url = f"http://fund.eastmoney.com/pingzhongdata/{code}.js"
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": runtime_paths.DEFAULT_HTTP_USER_AGENT})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             text = resp.read().decode("utf-8", errors="replace")
 

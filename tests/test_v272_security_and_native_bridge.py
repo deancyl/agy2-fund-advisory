@@ -35,6 +35,11 @@ def test_local_api_auth_token_and_dns_rebinding_guard(monkeypatch):
     assert r_no.status_code == 401
     r_bad = client.get("/api/v1/ledgers", headers={"X-AGY2-Token": "wrong"})
     assert r_bad.status_code == 401
+    # Docker HEALTHCHECK endpoint alignment: /api/v1/lakehouse/status stays protected
+    r_lh_no = client.get("/api/v1/lakehouse/status")
+    assert r_lh_no.status_code == 401
+    r_lh_ok = client.get("/api/v1/lakehouse/status", headers={"X-AGY2-Token": "test_secret_token_272_abcdef"})
+    assert r_lh_ok.status_code == 200
 
     # 3. Protected API succeeds with exact X-AGY2-Token
     r_ok = client.get("/api/v1/ledgers", headers={"X-AGY2-Token": "test_secret_token_272_abcdef"})
@@ -46,6 +51,18 @@ def test_local_api_auth_token_and_dns_rebinding_guard(monkeypatch):
         headers={"Host": "evil-rebind.example.com:8000"},
     )
     assert r_rebind.status_code == 403
+
+    # 4b. AGY2_ALLOWED_HOSTS=LAN validates real RFC1918 IPv4 and rejects invalid octets
+    monkeypatch.setenv("AGY2_ALLOWED_HOSTS", "LAN")
+    assert client.get("/api/v1/health", headers={"Host": "192.168.10.20:8000"}).status_code == 200
+    assert client.get("/api/v1/health", headers={"Host": "nas.local:8000"}).status_code == 200
+    assert client.get("/api/v1/health", headers={"Host": "999.999.999.999:8000"}).status_code == 403
+    assert client.get("/api/v1/health", headers={"Host": "evil.example.com:8000"}).status_code == 403
+
+    # 4c. Bare wildcard "*" must NEVER disable DNS-Rebinding guard
+    monkeypatch.setenv("AGY2_ALLOWED_HOSTS", "*")
+    assert client.get("/api/v1/health", headers={"Host": "evil.example.com:8000"}).status_code == 403
+    monkeypatch.delenv("AGY2_ALLOWED_HOSTS", raising=False)
 
     # 5. Root HTML injects meta session token with no-store cache header (if web/dist exists)
     if (ROOT_DIR / "web" / "dist" / "index.html").is_file():

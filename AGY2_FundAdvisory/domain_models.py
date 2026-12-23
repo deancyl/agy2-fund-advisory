@@ -15,17 +15,34 @@ import sys
 _CLASSIFY_ASSET_CLASS_CACHE: Dict[Tuple[str, str], str] = {}
 
 
-def _safe_float(val: Any, default: float = 0.0) -> float:
-    """安全解析浮点数/整型，防御 None, NaN 及异常字符串（如 'N/A', '--'）"""
-    if val is None:
+def _safe_float(val: Any, default: Optional[float] = 0.0) -> Optional[float]:
+    """安全解析浮点数/整型，防御 None, NaN, Inf 及异常字符串（如 'N/A', '--'）。"""
+    if val is None or val == "":
         return default
     try:
         if val != val:  # NaN / pd.NA check
             return default
         f = float(val)
-        if math.isnan(f):
+        if not math.isfinite(f):
             return default
         return f
+    except Exception:
+        return default
+
+
+def safe_parse_float(val: Any, default: Optional[float] = None) -> Optional[float]:
+    """支持从带千分位或单位文本（如 '1,234.5亿' / '3.2%'）中正则提取有限浮点数。"""
+    if val is None or val == "":
+        return default
+    if isinstance(val, (int, float)):
+        f = float(val)
+        return f if math.isfinite(f) else default
+    m = re.search(r"-?\d+(?:\.\d+)?", str(val).replace(",", ""))
+    if not m:
+        return default
+    try:
+        f = float(m.group(0))
+        return f if math.isfinite(f) else default
     except Exception:
         return default
 

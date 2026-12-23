@@ -4245,10 +4245,7 @@ def _load_equity_target_state(state_path: Path) -> Dict[str, int]:
 
 def _save_equity_target_state(state_path: Path, state: Dict[str, int]) -> None:
     try:
-        state_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = state_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, state_path)
+        runtime_paths.atomic_write_json(state_path, state)
     except Exception:
         pass
 

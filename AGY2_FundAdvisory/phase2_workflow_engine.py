@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import pandas as pd
 
 import runtime_paths
+from domain_models import _safe_float
 from trading_clock_fee import TradingClock
 
 
@@ -39,14 +40,6 @@ def _parse_date_safe(val: Any, fallback: Optional[date] = None) -> date:
             except ValueError:
                 continue
     return fallback or date.today()
-
-
-def _safe_float(val: Any, default: float = 0.0) -> float:
-    try:
-        v = float(val)
-        return v if math.isfinite(v) else default
-    except Exception:
-        return default
 
 
 # =====================================================================
@@ -162,11 +155,7 @@ def load_ledger_cashflows(ledger_id: str) -> List[Dict[str, Any]]:
 
 
 def _save_ledger_cashflows(ledger_id: str, records: List[Dict[str, Any]]) -> None:
-    path = _cashflow_file_path(ledger_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    runtime_paths.atomic_write_json(_cashflow_file_path(ledger_id), records)
 
 
 def append_ledger_cashflow(
@@ -409,11 +398,7 @@ def _load_hwm_cache() -> Dict[str, Dict[str, Any]]:
 
 def _save_hwm_cache(cache: Dict[str, Dict[str, Any]]) -> None:
     try:
-        p = _hwm_cache_path()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, p)
+        runtime_paths.atomic_write_json(_hwm_cache_path(), cache)
     except Exception:
         pass
 

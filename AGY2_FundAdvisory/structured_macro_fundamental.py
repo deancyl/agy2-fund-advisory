@@ -29,22 +29,7 @@ import numpy as np
 import pandas as pd
 
 import runtime_paths
-
-
-def _safe_float(v: Any) -> Optional[float]:
-    if v is None or v == "":
-        return None
-    if isinstance(v, (int, float)):
-        f = float(v)
-        return f if math.isfinite(f) else None
-    m = re.search(r"-?\d+(?:\.\d+)?", str(v).replace(",", ""))
-    if not m:
-        return None
-    try:
-        f = float(m.group(0))
-        return f if math.isfinite(f) else None
-    except Exception:
-        return None
+from domain_models import safe_parse_float as _safe_float
 
 
 def _get_macro_snapshot_path(data_dir: Optional[Path] = None) -> Path:
@@ -140,7 +125,11 @@ def _fetch_live_akshare_macro_credit_fx() -> Dict[str, Any]:
 
     # 1. M1 / M2 货币供应量同比
     try:
-        df_m = ak.macro_china_money_supply()
+        df_m = runtime_paths.call_with_timeout(
+            ak.macro_china_money_supply,
+            15.0,
+            "ak.macro_china_money_supply",
+        )
         if df_m is not None and not df_m.empty:
             cols = [str(c) for c in df_m.columns]
             # AkShare returns newest first or oldest first; parse date-like column
@@ -164,7 +153,11 @@ def _fetch_live_akshare_macro_credit_fx() -> Dict[str, Any]:
 
     # 2. 官方制造业 PMI
     try:
-        df_p = ak.macro_china_pmi()
+        df_p = runtime_paths.call_with_timeout(
+            ak.macro_china_pmi,
+            15.0,
+            "ak.macro_china_pmi",
+        )
         if df_p is not None and not df_p.empty:
             cols = [str(c) for c in df_p.columns]
             date_col = cols[0]
@@ -430,10 +423,7 @@ def fetch_and_cache_macro_credit_fx_snapshot(
             result[k] = merged[k]
 
     try:
-        snap_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = snap_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, snap_path)
+        runtime_paths.atomic_write_json(snap_path, result)
     except Exception:
         pass
     return result
@@ -649,10 +639,7 @@ def build_fund_fundamental_snapshot(
         "funds": funds_out,
     }
     try:
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = out_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, out_path)
+        runtime_paths.atomic_write_json(out_path, payload)
     except Exception:
         pass
     return payload

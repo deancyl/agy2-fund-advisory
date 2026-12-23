@@ -17,4 +17,8 @@ services:
       - PORT=8000
       - AGY2_DATA_DIR=/app/data
       - AGY2_SEED_DIR=/app/seed_data
+      # 局域网 NAS / 自托管放行私有网段 Host 头（公网反代请精确追加域名，如 LAN,agy2.example.com；裸 "*" 已被拒绝）
+      - AGY2_ALLOWED_HOSTS=${AGY2_ALLOWED_HOSTS:-LAN}
+      # 跨机或公网部署强烈建议设置强随机 Token（如 openssl rand -hex 24）以保护 /api/v1/* 接口
+      - AGY2_AUTH_TOKEN=${AGY2_AUTH_TOKEN:-}
     restart: unless-stopped

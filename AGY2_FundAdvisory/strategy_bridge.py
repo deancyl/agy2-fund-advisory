@@ -2287,6 +2287,26 @@ class StrategyBridge:
         })
 
         cls._cached_tier_backtests[tier] = result_df
+        # 原子回写预计算缓存，保证移出 Git 后运行期仍可无损重建并复用
+        if all(k in cls._cached_tier_backtests for k in ("C1", "C2", "C3", "C4", "C5")):
+            try:
+                import tempfile
+                snapshot_path = runtime_paths.get_cache_dir() / "tier_base_backtests.pkl"
+                snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+                payload = {k: cls._cached_tier_backtests[k] for k in ("C1", "C2", "C3", "C4", "C5")}
+                with tempfile.NamedTemporaryFile(
+                    mode="wb",
+                    dir=str(snapshot_path.parent),
+                    prefix=f".{snapshot_path.name}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as _tf:
+                    pickle.dump(payload, _tf)
+                    _tmp_name = _tf.name
+                os.replace(_tmp_name, str(snapshot_path))
+            except Exception as _exc:
+                import logging
+                logging.getLogger(__name__).warning("写入 tier_base_backtests.pkl 缓存失败（不影响结果）: %s", _exc)
         return result_df
 
     @classmethod
@@ -3474,17 +3494,17 @@ class StrategyBridge:
             return cls._fallback_trial29_metrics()
 
         try:
-            conn = sqlite3.connect(EVOLUTION_DB_FILE)
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT trial_id, strategy_name, params_json, overall_sharpe,
-                       overall_calmar, overall_mdd, survival_rate, slice_scores_json,
-                       holdout_tested, holdout_sharpe, created_at
-                FROM trials
-                WHERE trial_id = 29
-            """)
-            row = cursor.fetchone()
-            conn.close()
+            from sqlite_utils import sqlite_session
+            with sqlite_session(EVOLUTION_DB_FILE, readonly=True) as conn:
+                cursor = conn.cursor()
+                cursor.execute("""
+                    SELECT trial_id, strategy_name, params_json, overall_sharpe,
+                           overall_calmar, overall_mdd, survival_rate, slice_scores_json,
+                           holdout_tested, holdout_sharpe, created_at
+                    FROM trials
+                    WHERE trial_id = 29
+                """)
+                row = cursor.fetchone()
 
             if not row:
                 return cls._fallback_trial29_metrics()

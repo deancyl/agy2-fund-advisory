@@ -22,10 +22,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+import runtime_paths
 from domain_models import CORE_STRATEGY_POOL, EXTENDED_FUND_CATALOG, STOCK_NAME_TO_SYMBOL_MAP
 
 _HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+    "User-Agent": runtime_paths.DEFAULT_HTTP_USER_AGENT,
     "Referer": "https://fundf10.eastmoney.com/",
 }
 

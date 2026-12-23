@@ -143,21 +143,20 @@ def _init_quota_sqlite_table(db_path: Optional[Union[str, Path]] = None) -> None
     """初始化 SQLite 实时申购限额缓存表结构"""
     target_db = Path(db_path) if db_path else _get_quota_cache_db_path()
     try:
-        conn = sqlite3.connect(str(target_db))
-        cursor = conn.cursor()
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS fund_daily_quota_cache (
-                fund_code TEXT PRIMARY KEY,
-                fund_name TEXT,
-                status TEXT,
-                daily_limit REAL,
-                is_limited INTEGER,
-                cache_date TEXT,
-                updated_at TEXT
-            )
-        """)
-        conn.commit()
-        conn.close()
+        from sqlite_utils import sqlite_session
+        with sqlite_session(target_db) as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS fund_daily_quota_cache (
+                    fund_code TEXT PRIMARY KEY,
+                    fund_name TEXT,
+                    status TEXT,
+                    daily_limit REAL,
+                    is_limited INTEGER,
+                    cache_date TEXT,
+                    updated_at TEXT
+                )
+            """)
     except Exception:
         pass
 
@@ -187,14 +186,14 @@ def fetch_realtime_fund_quota(
     if db_path:
         _init_quota_sqlite_table(target_db)
         try:
-            conn = sqlite3.connect(str(target_db))
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT status, daily_limit, is_limited, cache_date FROM fund_daily_quota_cache WHERE fund_code = ?",
-                (code,)
-            )
-            row = cursor.fetchone()
-            conn.close()
+            from sqlite_utils import sqlite_session
+            with sqlite_session(target_db, readonly=True) as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT status, daily_limit, is_limited, cache_date FROM fund_daily_quota_cache WHERE fund_code = ?",
+                    (code,)
+                )
+                row = cursor.fetchone()
             if row and (row[3] == today_str or not use_cache):
                 res = {
                     "fund_code": code,
@@ -214,18 +213,17 @@ def fetch_realtime_fund_quota(
     # 4. 若传入了 db_path 或 target_db 存在，同步写入 SQLite 满足历史断言
     try:
         _init_quota_sqlite_table(target_db)
-        conn = sqlite3.connect(str(target_db))
-        cursor = conn.cursor()
-        cursor.execute("""
-            INSERT OR REPLACE INTO fund_daily_quota_cache 
-            (fund_code, fund_name, status, daily_limit, is_limited, cache_date, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (
-            code, f"基金_{code}", res["status"], res["daily_limit"],
-            1 if res["is_limited"] else 0, today_str, datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        ))
-        conn.commit()
-        conn.close()
+        from sqlite_utils import sqlite_session
+        with sqlite_session(target_db) as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT OR REPLACE INTO fund_daily_quota_cache 
+                (fund_code, fund_name, status, daily_limit, is_limited, cache_date, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (
+                code, f"基金_{code}", res["status"], res["daily_limit"],
+                1 if res["is_limited"] else 0, today_str, datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            ))
     except Exception:
         pass
 
@@ -475,129 +473,10 @@ CORE_MARKET_INDICES_CONFIG = [
 
 def fetch_batch_realtime_indices(use_cache: bool = True) -> List[Dict[str, Any]]:
     """
-    批量高效拉取 6 大核心指数/ETF 当日实时行情带数据
-    高可用三轨互备：东方财富官方批量接口 -> 腾讯实时行情 -> 新浪行情 -> 本地校准基线兜底
-    彻底纠正中证红利 (000922) 错判为上证红利 (000015) 的历史缺陷！
+    统一委托至 data_loader.fetch_batch_realtime_indices（单一真源，消除双处分叉）。
     """
-    now_ts = time.time()
-    results_map = {}
-
-    if use_cache:
-        all_cached = True
-        for item in CORE_MARKET_INDICES_CONFIG:
-            c = item["code"]
-            if c in _REALTIME_INDEX_CACHE:
-                cached_ts, cached_data = _REALTIME_INDEX_CACHE[c]
-                if now_ts - cached_ts < 120.0:
-                    results_map[c] = cached_data
-                else:
-                    all_cached = False
-            else:
-                all_cached = False
-        if all_cached:
-            return [
-                {
-                    "code": item["code"],
-                    "name": item["name"],
-                    "point": results_map[item["code"]]["point"],
-                    "change": results_map[item["code"]]["change"],
-                    "change_pct": results_map[item["code"]]["change_pct"],
-                    "time_str": results_map[item["code"]].get("time_str", datetime.now().strftime("%H:%M"))
-                }
-                for item in CORE_MARKET_INDICES_CONFIG
-            ]
-
-    # 1. 优先调用东方财富批量行情接口
-    try:
-        secids_str = ",".join(item["secid"] for item in CORE_MARKET_INDICES_CONFIG)
-        em_url = f"https://push2.eastmoney.com/api/qt/ulist.np/get?secids={secids_str}&fields=f12,f14,f2,f3,f4"
-        req = urllib.request.Request(em_url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=2.5) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        for it in data.get("data", {}).get("diff", []):
-            c = str(it.get("f12", "")).strip().zfill(6)
-            is_etf = (c == "518880")
-            raw_pt = float(it.get("f2", 0))
-            raw_chg = float(it.get("f4", 0))
-            raw_pct = float(it.get("f3", 0))
-            pt = round(raw_pt / 1000.0 if is_etf else raw_pt / 100.0, 3 if is_etf else 2)
-            chg = round(raw_chg / 1000.0 if is_etf else raw_chg / 100.0, 3 if is_etf else 2)
-            chg_pct = round(raw_pct / 100.0, 2)
-            if pt > 0:
-                res_obj = {
-                    "code": c,
-                    "name": it.get("f14", ""),
-                    "point": pt,
-                    "change": chg,
-                    "change_pct": chg_pct,
-                    "time_str": datetime.now().strftime("%H:%M")
-                }
-                results_map[c] = res_obj
-                _REALTIME_INDEX_CACHE[c] = (now_ts, res_obj)
-    except Exception:
-        pass
-
-    # 2. 备选腾讯实时接口补充
-    missing = [item for item in CORE_MARKET_INDICES_CONFIG if item["code"] not in results_map]
-    if missing:
-        try:
-            tc_syms = ",".join(item["sym"] for item in missing)
-            tc_url = f"http://qt.gtimg.cn/q={tc_syms}"
-            req = urllib.request.Request(tc_url, headers={"Referer": "https://finance.qq.com"})
-            with urllib.request.urlopen(req, timeout=2.5) as resp:
-                content = resp.read().decode("gbk", errors="ignore")
-            for line in content.strip().split(";"):
-                if not line.strip():
-                    continue
-                m = re.search(r'v_([a-zA-Z0-9_]+)="(.*?)"', line)
-                if m and m.group(2).strip():
-                    parts = m.group(2).split("~")
-                    if len(parts) > 5:
-                        p_name = parts[1]
-                        p_code = parts[2].zfill(6)
-                        p_pt = float(parts[3])
-                        p_chg = float(parts[4])
-                        p_pct = float(parts[5])
-                        res_obj = {
-                            "code": p_code,
-                            "name": p_name,
-                            "point": p_pt,
-                            "change": p_chg,
-                            "change_pct": p_pct,
-                            "time_str": datetime.now().strftime("%H:%M")
-                        }
-                        results_map[p_code] = res_obj
-                        _REALTIME_INDEX_CACHE[p_code] = (now_ts, res_obj)
-        except Exception:
-            pass
-
-    final_list = []
-    for item in CORE_MARKET_INDICES_CONFIG:
-        c = item["code"]
-        if c in results_map:
-            d = results_map[c]
-            pt = d.get("point", 0.0)
-            if pt <= 0.0:
-                pt = item["fb_point"]
-            chg = d.get("change_pct", item["fb_chg"])
-            final_list.append({
-                "code": c,
-                "name": item["name"],
-                "point": pt,
-                "change": float(d.get("change", 0.0)),
-                "change_pct": float(chg),
-                "time_str": d.get("time_str", datetime.now().strftime("%H:%M"))
-            })
-        else:
-            final_list.append({
-                "code": c,
-                "name": item["name"],
-                "point": item["fb_point"],
-                "change": 0.0,
-                "change_pct": item["fb_chg"],
-                "time_str": datetime.now().strftime("%H:%M")
-            })
-    return final_list
+    from data_loader import fetch_batch_realtime_indices as _dl_fetch_batch_realtime_indices
+    return _dl_fetch_batch_realtime_indices(use_cache=use_cache)
 
 
 

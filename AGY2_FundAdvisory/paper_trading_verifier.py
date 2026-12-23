@@ -42,7 +42,7 @@ PROD_DRIFT_THRESHOLD = 0.08
 PROD_REBALANCE_INTERVAL_DAYS = 20
 PROD_HOLD_LOCK_CAL_DAYS = 7
 PROD_TRACK_POLICY = "v29_index_only_hysteresis"
-PROD_STRATEGY_VERSION = "2.9.2"
+PROD_STRATEGY_VERSION = "2.9.3"
 DEFAULT_OOS_WINDOW_DAYS = 750
 
 # 各风险档位在长期实盘跟踪轨中的真实岗位职责画像（3 年期现实目标与代表模型，告别全档套用同一 10%/12m）
@@ -857,10 +857,7 @@ def update_public_paper_trading_ledger(
         t_obj["metrics"] = _compute_tier_metrics(history)
 
     try:
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = out_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(ledger, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, out_path)
+        runtime_paths.atomic_write_json(out_path, ledger)
     except Exception:
         pass
     return ledger
@@ -1236,10 +1233,7 @@ def record_production_recommendation(
 
     ledger["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     try:
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = out_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(ledger, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, out_path)
+        runtime_paths.atomic_write_json(out_path, ledger)
     except Exception:
         pass
     return {"status": "ok" if not errors else "partial", "asof_date": target_asof, "errors": errors, "tiers": len(prod_tiers)}

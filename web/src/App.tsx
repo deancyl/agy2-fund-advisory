@@ -1,19 +1,38 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { WorkbenchProvider, useWorkbench, type MainTab } from './context/WorkbenchContext';
 import { TopBar } from './components/TopBar';
 import { QuantLabPage } from './pages/QuantLabPage';
-import { MarketSignalPage } from './pages/MarketSignalPage';
-import { HoldingsPage } from './pages/HoldingsPage';
-import { RebalancePage } from './pages/RebalancePage';
-import { FundDetailPage } from './pages/FundDetailPage';
 import { FundInspectorDrawer } from './components/FundInspectorDrawer';
 import { BriefingDrawer } from './components/BriefingDrawer';
 import { ProactiveBriefingBanner } from './components/ProactiveBriefingBanner';
-import { DataCenterModal } from './components/DataCenterModal';
 import { CommandPalette } from './components/CommandPalette';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { HumanisticQuote } from './components/HumanisticQuote';
+
+const MarketSignalPage = lazy(() =>
+  import('./pages/MarketSignalPage').then((m) => ({ default: m.MarketSignalPage })),
+);
+const HoldingsPage = lazy(() =>
+  import('./pages/HoldingsPage').then((m) => ({ default: m.HoldingsPage })),
+);
+const RebalancePage = lazy(() =>
+  import('./pages/RebalancePage').then((m) => ({ default: m.RebalancePage })),
+);
+const FundDetailPage = lazy(() =>
+  import('./pages/FundDetailPage').then((m) => ({ default: m.FundDetailPage })),
+);
+const DataCenterModal = lazy(() =>
+  import('./components/DataCenterModal').then((m) => ({ default: m.DataCenterModal })),
+);
+
+function LazyPanelFallback() {
+  return (
+    <div className="py-16 text-center text-xs text-slate-400 animate-pulse">
+      模块加载中…
+    </div>
+  );
+}
 
 function WorkbenchShell() {
   const {
@@ -112,32 +131,34 @@ function WorkbenchShell() {
 
       <main className="flex-1 max-w-[1480px] w-full mx-auto px-3 sm:px-5 py-3.5 sm:py-5 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] lg:pb-5">
         <ProactiveBriefingBanner />
-        {fullDetailFundCode ? (
-          <FundDetailPage fundCode={fullDetailFundCode} onBack={closeFullDetail} />
-        ) : (
-          <>
-            {visited.quant_lab && (
-              <div className={activeTab === 'quant_lab' ? '' : 'hidden'}>
-                <QuantLabPage />
-              </div>
-            )}
-            {visited.market && (
-              <div className={activeTab === 'market' ? '' : 'hidden'}>
-                <MarketSignalPage />
-              </div>
-            )}
-            {visited.holdings && (
-              <div className={activeTab === 'holdings' ? '' : 'hidden'}>
-                <HoldingsPage />
-              </div>
-            )}
-            {visited.rebalance && (
-              <div className={activeTab === 'rebalance' ? '' : 'hidden'}>
-                <RebalancePage />
-              </div>
-            )}
-          </>
-        )}
+        <Suspense fallback={<LazyPanelFallback />}>
+          {fullDetailFundCode ? (
+            <FundDetailPage fundCode={fullDetailFundCode} onBack={closeFullDetail} />
+          ) : (
+            <>
+              {visited.quant_lab && (
+                <div className={activeTab === 'quant_lab' ? '' : 'hidden'}>
+                  <QuantLabPage />
+                </div>
+              )}
+              {visited.market && (
+                <div className={activeTab === 'market' ? '' : 'hidden'}>
+                  <MarketSignalPage />
+                </div>
+              )}
+              {visited.holdings && (
+                <div className={activeTab === 'holdings' ? '' : 'hidden'}>
+                  <HoldingsPage />
+                </div>
+              )}
+              {visited.rebalance && (
+                <div className={activeTab === 'rebalance' ? '' : 'hidden'}>
+                  <RebalancePage />
+                </div>
+              )}
+            </>
+          )}
+        </Suspense>
       </main>
 
       <footer className="border-t border-slate-200 bg-white py-3 px-3 pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] lg:pb-3 text-center text-[11px] text-slate-400 space-y-1">
@@ -148,7 +169,11 @@ function WorkbenchShell() {
       <MobileBottomNav />
       <FundInspectorDrawer />
       <BriefingDrawer />
-      <DataCenterModal />
+      {dataCenterTab && (
+        <Suspense fallback={null}>
+          <DataCenterModal />
+        </Suspense>
+      )}
       <CommandPalette />
       <ConfirmDialog config={confirmModal} onClose={closeConfirm} />
 

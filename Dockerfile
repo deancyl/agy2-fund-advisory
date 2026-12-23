@@ -53,6 +53,6 @@ RUN mkdir -p /app/data
 
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=25s --retries=3 \
-    CMD curl -fsS "http://127.0.0.1:${PORT}/api/v1/lakehouse/status" || exit 1
+    CMD curl -fsS "http://127.0.0.1:${PORT}/api/v1/health" || exit 1
 
 CMD ["sh", "-c", "exec uvicorn api_server:app --app-dir AGY2_FundAdvisory --host 0.0.0.0 --port ${PORT}"]

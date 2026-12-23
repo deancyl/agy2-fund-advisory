@@ -682,7 +682,7 @@ def _fetch_pingzhongdata_adjusted_nav(code: str, timeout: int = 10) -> Dict[str,
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "User-Agent": runtime_paths.DEFAULT_HTTP_USER_AGENT,
             "Referer": "https://fundf10.eastmoney.com/",
         },
     )
@@ -1091,7 +1091,7 @@ def incremental_daily_sync(cooldown_minutes: int = 30, data_dir: Optional[Path] 
             f"?pageIndex=1&pageSize={batch_size + 10}&plat=Android&appType=ttjj&product=EFund&Version=1&deviceid=agy2"
             f"&Fcodes={','.join(batch)}"
         )
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": runtime_paths.DEFAULT_HTTP_USER_AGENT})
         try:
             raw = urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore")
             requests_sent += 1

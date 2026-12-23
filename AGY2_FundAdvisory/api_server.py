@@ -7,6 +7,7 @@ AGY2 Cross-Platform Local API Server (v5.13-G33)
 
 import base64
 from contextlib import asynccontextmanager
+import ipaddress
 import logging
 import os
 import re
@@ -401,7 +402,7 @@ except Exception:
     pass
 
 
-app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.9.2", lifespan=_lifespan)
+app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.9.3", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_ALLOWED_CORS_ORIGINS,
@@ -417,6 +418,49 @@ def _get_required_auth_token() -> str:
 
 
 _ALLOWED_LOCAL_HOST_RE = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\]|testserver)(:\d+)?$", re.IGNORECASE)
+_ALLOWED_LAN_SUFFIX_RE = re.compile(r"^[a-z0-9-]+\.(?:local|lan)$", re.IGNORECASE)
+
+
+def _is_private_lan_host(hostname: str) -> bool:
+    if _ALLOWED_LAN_SUFFIX_RE.match(hostname):
+        return True
+    try:
+        ip = ipaddress.ip_address(hostname)
+    except ValueError:
+        return False
+    return ip.version == 4 and (ip.is_private and not ip.is_loopback and not ip.is_unspecified)
+
+
+def _extract_host_without_port(host_hdr: str) -> str:
+    raw = str(host_hdr or "").strip()
+    if not raw:
+        return ""
+    if raw.startswith("["):
+        end = raw.find("]")
+        return raw[: end + 1].lower() if end > 0 else raw.lower()
+    return raw.split(":", 1)[0].strip().lower()
+
+
+def _is_allowed_host_header(host_hdr: str) -> bool:
+    if not host_hdr or _ALLOWED_LOCAL_HOST_RE.match(host_hdr):
+        return True
+    extra_raw = os.environ.get("AGY2_ALLOWED_HOSTS", "").strip()
+    if not extra_raw:
+        return False
+    hostname = _extract_host_without_port(host_hdr)
+    if not hostname:
+        return False
+    for token in (item.strip().lower() for item in extra_raw.split(",") if item.strip()):
+        if token == "*":
+            # 拒绝裸通配 "*"，防止公网/服务器部署彻底关闭 DNS-Rebinding 防御
+            continue
+        if token in ("lan", "private") and _is_private_lan_host(hostname):
+            return True
+        if token.startswith("*.") and hostname.endswith(token[1:]) and len(hostname) > len(token) - 1:
+            return True
+        if hostname == _extract_host_without_port(token):
+            return True
+    return False
 
 
 @app.middleware("http")
@@ -424,9 +468,9 @@ async def _local_security_middleware(request: Request, call_next):
     import hmac
     from fastapi.responses import JSONResponse
 
-    # 1. DNS-Rebinding 防御：仅接受本机回环 Host 头（支持 TestClient 默认 testserver）
+    # 1. DNS-Rebinding 防御：默认仅接受本机回环 Host 头；Docker/NAS 可通过 AGY2_ALLOWED_HOSTS=LAN 或域名放行
     host_hdr = str(request.headers.get("host") or "").strip()
-    if host_hdr and not _ALLOWED_LOCAL_HOST_RE.match(host_hdr):
+    if host_hdr and not _is_allowed_host_header(host_hdr):
         return JSONResponse(status_code=403, content={"detail": "Forbidden Host header"})
 
     # 2. 桌面端每次启动随机 Token 鉴权（AGY2_AUTH_TOKEN 存在时激活，放行健康探针与静态首页）
@@ -805,7 +849,7 @@ class RebalanceExecuteRequest(BaseModel):
 @app.get("/api/health", deprecated=True)
 def api_health() -> Dict[str, Any]:
     health = data_resilience_guard.DataSourceHealthRegistry.get_health_summary()
-    return {"status": "ok", "version": "2.9.2", "data_sources": health}
+    return {"status": "ok", "version": "2.9.3", "data_sources": health}
 
 
 @app.get("/api/v1/health")
@@ -813,7 +857,7 @@ async def api_v1_health() -> Dict[str, Any]:
     """轻量级本地探针（供 Tauri 2 桌面客户端 Sidecar 启动检测，< 2ms 响应）。"""
     return {
         "status": "ok",
-        "version": "2.9.2",
+        "version": "2.9.3",
         "pid": os.getpid(),
         "data_dir": str(runtime_paths.get_data_dir()),
         "web_dist_ready": bool((_WEB_DIST_DIR / "index.html").exists()),

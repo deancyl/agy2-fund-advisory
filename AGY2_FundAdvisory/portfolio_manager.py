@@ -1057,10 +1057,11 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
         }
 
     def _get_db_connection(self) -> sqlite3.Connection:
-        """安全建立 SQLite 连接"""
+        """安全建立 SQLite 连接（统一启用 WAL 与 busy_timeout）。"""
         if getattr(self, '_is_memory', False) and self._mem_conn is not None:
             return self._mem_conn
-        return sqlite3.connect(self.db_path)
+        from sqlite_utils import connect_sqlite
+        return connect_sqlite(self.db_path)
 
     def _init_sqlite(self) -> None:
         """初始化本地 SQLite 数据表结构"""
@@ -1178,6 +1179,8 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
             )
         """)
 
+        from sqlite_utils import ensure_portfolio_indexes
+        ensure_portfolio_indexes(conn)
         conn.commit()
         conn.close()
         _init_quota_sqlite_table(self.db_path)

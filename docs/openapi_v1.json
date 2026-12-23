@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "AGY2-FundAdvisory Local Quant API",
-    "version": "2.1.2"
+    "version": "2.9.3"
   },
   "paths": {
     "/api/health": {
@@ -24,6 +24,27 @@
           }
         },
         "deprecated": true
+      }
+    },
+    "/api/v1/health": {
+      "get": {
+        "summary": "Api V1 Health",
+        "description": "轻量级本地探针（供 Tauri 2 桌面客户端 Sidecar 启动检测，< 2ms 响应）。",
+        "operationId": "api_v1_health_api_v1_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Api V1 Health Api V1 Health Get"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/overview": {
@@ -403,6 +424,54 @@
         }
       }
     },
+    "/api/v1/valuation/calibration": {
+      "get": {
+        "summary": "Api V1 Valuation Calibration",
+        "operationId": "api_v1_valuation_calibration_api_v1_valuation_calibration_get",
+        "parameters": [
+          {
+            "name": "ledger_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ledger Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api V1 Valuation Calibration Api V1 Valuation Calibration Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/rebalance": {
       "get": {
         "summary": "Api V1 Rebalance",
@@ -691,6 +760,26 @@
         }
       }
     },
+    "/api/v1/audit/paper_trading": {
+      "get": {
+        "summary": "Api V1 Audit Paper Trading",
+        "operationId": "api_v1_audit_paper_trading_api_v1_audit_paper_trading_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Api V1 Audit Paper Trading Api V1 Audit Paper Trading Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/shadow/freeze": {
       "post": {
         "summary": "Api V1 Shadow Freeze",
@@ -744,6 +833,51 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Api V1 List Backups Api V1 Backups Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Api V1 Create Backup",
+        "operationId": "api_v1_create_backup_api_v1_backups_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CreateBackupRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Req"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Api V1 Create Backup Api V1 Backups Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -915,6 +1049,46 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Api V1 Holdings Reconcile Api V1 Holdings Reconcile Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/batch_delete": {
+      "post": {
+        "summary": "Api V1 Batch Delete Holdings",
+        "operationId": "api_v1_batch_delete_holdings_api_v1_holdings_batch_delete_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchDeleteHoldingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Api V1 Batch Delete Holdings Api V1 Holdings Batch Delete Post"
                 }
               }
             }
@@ -1242,6 +1416,64 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Api V1 Review Subview Api V1 Review  Subview  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnose/macro_fundamental": {
+      "get": {
+        "summary": "Api V1 Diagnose Macro Fundamental",
+        "operationId": "api_v1_diagnose_macro_fundamental_api_v1_diagnose_macro_fundamental_get",
+        "parameters": [
+          {
+            "name": "ledger_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ledger Id"
+            }
+          },
+          {
+            "name": "refresh_network",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Refresh Network"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api V1 Diagnose Macro Fundamental Api V1 Diagnose Macro Fundamental Get"
                 }
               }
             }
@@ -1758,6 +1990,154 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Api V1 Set Active Ledger Api V1 Ledgers Active Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ledgers/{ledger_id}": {
+      "patch": {
+        "summary": "Api V1 Update Ledger",
+        "operationId": "api_v1_update_ledger_api_v1_ledgers__ledger_id__patch",
+        "parameters": [
+          {
+            "name": "ledger_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ledger Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateLedgerRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api V1 Update Ledger Api V1 Ledgers  Ledger Id  Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Api V1 Delete Ledger",
+        "operationId": "api_v1_delete_ledger_api_v1_ledgers__ledger_id__delete",
+        "parameters": [
+          {
+            "name": "ledger_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ledger Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api V1 Delete Ledger Api V1 Ledgers  Ledger Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ledgers/{ledger_id}/clone": {
+      "post": {
+        "summary": "Api V1 Clone Ledger",
+        "operationId": "api_v1_clone_ledger_api_v1_ledgers__ledger_id__clone_post",
+        "parameters": [
+          {
+            "name": "ledger_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ledger Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CloneLedgerRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Req"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api V1 Clone Ledger Api V1 Ledgers  Ledger Id  Clone Post"
                 }
               }
             }
@@ -2628,6 +3008,739 @@
           }
         }
       }
+    },
+    "/api/v1/plan/staged_entry": {
+      "post": {
+        "summary": "Api V1 Plan Staged Entry",
+        "operationId": "api_v1_plan_staged_entry_api_v1_plan_staged_entry_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StagedEntryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Api V1 Plan Staged Entry Api V1 Plan Staged Entry Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/trading/cutoff_brief": {
+      "get": {
+        "summary": "Api V1 Trading Cutoff Brief",
+        "operationId": "api_v1_trading_cutoff_brief_api_v1_trading_cutoff_brief_get",
+        "parameters": [
+          {
+            "name": "ledger_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ledger Id"
+            }
+          },
+          {
+            "name": "target_profit_pct",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "default": 15.0,
+              "title": "Target Profit Pct"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api V1 Trading Cutoff Brief Api V1 Trading Cutoff Brief Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/briefings/today": {
+      "get": {
+        "summary": "Api V1 Briefings Today",
+        "operationId": "api_v1_briefings_today_api_v1_briefings_today_get",
+        "parameters": [
+          {
+            "name": "ledger_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ledger Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api V1 Briefings Today Api V1 Briefings Today Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/briefings/generate": {
+      "post": {
+        "summary": "Api V1 Briefings Generate",
+        "operationId": "api_v1_briefings_generate_api_v1_briefings_generate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BriefingGenerateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Api V1 Briefings Generate Api V1 Briefings Generate Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/briefings/history": {
+      "get": {
+        "summary": "Api V1 Briefings History",
+        "operationId": "api_v1_briefings_history_api_v1_briefings_history_get",
+        "parameters": [
+          {
+            "name": "ledger_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ledger Id"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 7,
+              "title": "Days"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api V1 Briefings History Api V1 Briefings History Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/briefings/preferences": {
+      "get": {
+        "summary": "Api V1 Briefings Preferences Get",
+        "operationId": "api_v1_briefings_preferences_get_api_v1_briefings_preferences_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Api V1 Briefings Preferences Get Api V1 Briefings Preferences Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Api V1 Briefings Preferences Set",
+        "operationId": "api_v1_briefings_preferences_set_api_v1_briefings_preferences_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Api V1 Briefings Preferences Set Api V1 Briefings Preferences Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/briefings/pending": {
+      "get": {
+        "summary": "Api V1 Briefings Pending",
+        "operationId": "api_v1_briefings_pending_api_v1_briefings_pending_get",
+        "parameters": [
+          {
+            "name": "channel",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "web",
+              "title": "Channel"
+            }
+          },
+          {
+            "name": "ledger_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ledger Id"
+            }
+          },
+          {
+            "name": "wait_sec",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "default": 0.0,
+              "title": "Wait Sec"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api V1 Briefings Pending Api V1 Briefings Pending Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/briefings/ack": {
+      "post": {
+        "summary": "Api V1 Briefings Ack",
+        "operationId": "api_v1_briefings_ack_api_v1_briefings_ack_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BriefingAckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Api V1 Briefings Ack Api V1 Briefings Ack Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/briefings/test": {
+      "post": {
+        "summary": "Api V1 Briefings Test",
+        "operationId": "api_v1_briefings_test_api_v1_briefings_test_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BriefingTestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Api V1 Briefings Test Api V1 Briefings Test Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/briefings/auto_prepare": {
+      "post": {
+        "summary": "Api V1 Briefings Auto Prepare",
+        "description": "打开工作台时主动静默就绪：\n若已启用主动简报且当前应呈现时段尚未生成，自动生成该时段最新事实卡（无需用户点“立即生成”）。",
+        "operationId": "api_v1_briefings_auto_prepare_api_v1_briefings_auto_prepare_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BriefingAutoPrepareRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Api V1 Briefings Auto Prepare Api V1 Briefings Auto Prepare Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/briefings/diagnostics": {
+      "get": {
+        "summary": "Api V1 Briefings Diagnostics",
+        "operationId": "api_v1_briefings_diagnostics_api_v1_briefings_diagnostics_get",
+        "parameters": [
+          {
+            "name": "ledger_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ledger Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api V1 Briefings Diagnostics Api V1 Briefings Diagnostics Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ledger/cashflows": {
+      "get": {
+        "summary": "Api V1 Ledger Cashflows Get",
+        "operationId": "api_v1_ledger_cashflows_get_api_v1_ledger_cashflows_get",
+        "parameters": [
+          {
+            "name": "ledger_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ledger Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api V1 Ledger Cashflows Get Api V1 Ledger Cashflows Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Api V1 Ledger Cashflows Add",
+        "operationId": "api_v1_ledger_cashflows_add_api_v1_ledger_cashflows_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CashflowRecordRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api V1 Ledger Cashflows Add Api V1 Ledger Cashflows Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ledger/cashflows/seed_opening": {
+      "post": {
+        "summary": "Api V1 Ledger Cashflows Seed Opening",
+        "description": "一键按当前账本持仓成本 + 现金补录历史期初本金，消除仅录增量流水时的 XIRR 偏高失真。",
+        "operationId": "api_v1_ledger_cashflows_seed_opening_api_v1_ledger_cashflows_seed_opening_post",
+        "parameters": [
+          {
+            "name": "ledger_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ledger Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api V1 Ledger Cashflows Seed Opening Api V1 Ledger Cashflows Seed Opening Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ledger/cashflows/{record_id}": {
+      "delete": {
+        "summary": "Api V1 Ledger Cashflows Delete",
+        "operationId": "api_v1_ledger_cashflows_delete_api_v1_ledger_cashflows__record_id__delete",
+        "parameters": [
+          {
+            "name": "record_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Record Id"
+            }
+          },
+          {
+            "name": "ledger_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ledger Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api V1 Ledger Cashflows Delete Api V1 Ledger Cashflows  Record Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2644,6 +3757,122 @@
           "ledger_id"
         ],
         "title": "ActiveLedgerRequest"
+      },
+      "BatchDeleteHoldingsRequest": {
+        "properties": {
+          "ledger_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ledger Id"
+          },
+          "fund_codes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Fund Codes",
+            "default": []
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "title": "BatchDeleteHoldingsRequest"
+      },
+      "BriefingAckRequest": {
+        "properties": {
+          "briefing_id": {
+            "type": "string",
+            "title": "Briefing Id"
+          },
+          "channel": {
+            "type": "string",
+            "title": "Channel",
+            "default": "web"
+          },
+          "action": {
+            "type": "string",
+            "title": "Action",
+            "default": "delivered"
+          }
+        },
+        "type": "object",
+        "required": [
+          "briefing_id"
+        ],
+        "title": "BriefingAckRequest"
+      },
+      "BriefingAutoPrepareRequest": {
+        "properties": {
+          "ledger_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ledger Id"
+          }
+        },
+        "type": "object",
+        "title": "BriefingAutoPrepareRequest"
+      },
+      "BriefingGenerateRequest": {
+        "properties": {
+          "slot": {
+            "type": "string",
+            "title": "Slot"
+          },
+          "ledger_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ledger Id"
+          },
+          "force_refresh": {
+            "type": "boolean",
+            "title": "Force Refresh",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "slot"
+        ],
+        "title": "BriefingGenerateRequest"
+      },
+      "BriefingTestRequest": {
+        "properties": {
+          "channel": {
+            "type": "string",
+            "title": "Channel",
+            "default": "desktop"
+          }
+        },
+        "type": "object",
+        "title": "BriefingTestRequest"
       },
       "CashflowPlanRequest": {
         "properties": {
@@ -2699,6 +3928,55 @@
         "type": "object",
         "title": "CashflowPlanRequest"
       },
+      "CashflowRecordRequest": {
+        "properties": {
+          "ledger_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ledger Id"
+          },
+          "date": {
+            "type": "string",
+            "title": "Date"
+          },
+          "tx_type": {
+            "type": "string",
+            "title": "Tx Type",
+            "default": "BUY"
+          },
+          "amount": {
+            "type": "number",
+            "title": "Amount"
+          },
+          "fund_code": {
+            "type": "string",
+            "title": "Fund Code",
+            "default": ""
+          },
+          "fund_name": {
+            "type": "string",
+            "title": "Fund Name",
+            "default": ""
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "date",
+          "amount"
+        ],
+        "title": "CashflowRecordRequest"
+      },
       "CheckinItemRequest": {
         "properties": {
           "fund_code": {
@@ -2731,6 +4009,46 @@
           "fund_code"
         ],
         "title": "CheckinItemRequest"
+      },
+      "CloneLedgerRequest": {
+        "properties": {
+          "target_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Name"
+          },
+          "ledger_type": {
+            "type": "string",
+            "title": "Ledger Type",
+            "default": "sandbox"
+          }
+        },
+        "type": "object",
+        "title": "CloneLedgerRequest"
+      },
+      "CreateBackupRequest": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason",
+            "default": "手动冷备快照"
+          }
+        },
+        "type": "object",
+        "title": "CreateBackupRequest"
       },
       "CreateLedgerRequest": {
         "properties": {
@@ -2882,6 +4200,11 @@
             "type": "integer",
             "title": "Cooldown Minutes",
             "default": 30
+          },
+          "prefer_bundle": {
+            "type": "boolean",
+            "title": "Prefer Bundle",
+            "default": true
           }
         },
         "type": "object",
@@ -3095,6 +4418,43 @@
         "type": "object",
         "title": "ShadowFreezeRequest"
       },
+      "StagedEntryRequest": {
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total_amount": {
+            "type": "number",
+            "title": "Total Amount",
+            "default": 50000.0
+          },
+          "horizon_months": {
+            "type": "integer",
+            "title": "Horizon Months",
+            "default": 24
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode",
+            "default": "smart_3_tranche"
+          },
+          "market_regime": {
+            "type": "string",
+            "title": "Market Regime",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "StagedEntryRequest"
+      },
       "UpdateCashRequest": {
         "properties": {
           "ledger_id": {
@@ -3118,6 +4478,45 @@
           "available_cash"
         ],
         "title": "UpdateCashRequest"
+      },
+      "UpdateLedgerRequest": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "available_cash": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available Cash"
+          }
+        },
+        "type": "object",
+        "title": "UpdateLedgerRequest"
       },
       "ValidationError": {
         "properties": {

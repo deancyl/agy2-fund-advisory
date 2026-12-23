@@ -17,11 +17,12 @@ export default defineConfig({
   build: {
     target: 'esnext',
     outDir: 'dist',
-    chunkSizeWarningLimit: 1200,
+    // echarts/core tree-shaken (4 chart types) is ~532 KB raw (~181 KB gzip)
+    chunkSizeWarningLimit: 550,
     rollupOptions: {
       output: {
         manualChunks: {
-          echarts: ['echarts'],
+          echarts: ['echarts/core', 'echarts/charts', 'echarts/components', 'echarts/renderers'],
           react: ['react', 'react-dom'],
         },
       },

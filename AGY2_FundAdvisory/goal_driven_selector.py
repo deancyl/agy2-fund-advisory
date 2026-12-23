@@ -30,6 +30,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from domain_models import _safe_float
 from fund_detail_service import get_fund_full_detail
 from market_lakehouse import (
     BUCKET_10_CONFIG,
@@ -1135,14 +1136,6 @@ def build_real_nav_portfolio_backtest(
         "has_early_proxy_reference": proxy_early_df is not None,
     }
     return out_df, proxy_early_df, bt_info
-
-
-def _safe_float(val: Any, default: float = 0.0) -> float:
-    try:
-        v = float(val)
-        return v if math.isfinite(v) else default
-    except Exception:
-        return default
 
 
 def _build_dynamic_fund_plain_why(code: str, meta: Dict[str, Any], fp: Dict[str, Any]) -> Tuple[str, str]:

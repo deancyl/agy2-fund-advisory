@@ -663,7 +663,11 @@ class IndexValuationEngine:
                 if force_refresh:
                     try:
                         import akshare as ak
-                        df_lg = ak.stock_index_pe_lg(symbol=it["lg_name"])
+                        df_lg = runtime_paths.call_with_timeout(
+                            lambda _n=it["lg_name"]: ak.stock_index_pe_lg(symbol=_n),
+                            15.0,
+                            "ak.stock_index_pe_lg",
+                        )
                         pe_val = float(df_lg['滚动市盈率'].iloc[-1])
                         sample = df_lg['滚动市盈率'].tail(120).values
                         pct_val = round(float(np.mean(sample <= pe_val) * 100.0), 1)
@@ -3525,7 +3529,7 @@ def fetch_macro_cross_market_indicators(
     au9999_point = 1479.55
 
     try:
-        from portfolio_manager import fetch_realtime_index_quote
+        from valuation_engine import fetch_realtime_index_quote
         q_g = fetch_realtime_index_quote("sh518880", use_cache=True)
         if q_g and 1.0 < float(q_g.get("point", 0.0)) < 50.0:
             gold_price = round(float(q_g["point"]), 3)
@@ -4190,7 +4194,7 @@ def sync_macro_and_fx_parquet_if_stale(
 
     latest_gold_date = latest_bond_date
     try:
-        from portfolio_manager import fetch_realtime_index_quote
+        from valuation_engine import fetch_realtime_index_quote
         q_g = fetch_realtime_index_quote("sh518880", use_cache=True)
         if q_g and q_g.get("date"):
             latest_gold_date = str(q_g["date"])
