@@ -1,6 +1,6 @@
 {
   "status": "ok",
-  "generated_at": "2026-12-23 04:27:27",
+  "generated_at": "2026-12-24 03:59:40",
   "live_forward_days": 6,
   "maturity_stage": "seed_pipeline_check",
   "maturity_banner": "🌱 极早期管道观察期（累计 6 交易日 < 20 日：仅核验记账零断更与哈希链防伪，严禁凭几天涨跌下策略结论）",
@@ -19,10 +19,7 @@
       "annualized_return_pct": null,
       "risk_matched_bench_ret_pct": -0.09,
       "excess_vs_risk_matched_pct": -0.35,
-      "excess_ci90_pct": [
-        -0.34,
-        -0.34
-      ],
+      "excess_ci90_pct": null,
       "statistical_verdict": "⏳ 尚无法区分本事与运气",
       "buy_and_hold_return_pct": -0.44,
       "rebalance_net_contribution_pct": 0.0,
@@ -43,10 +40,7 @@
       "annualized_return_pct": null,
       "risk_matched_bench_ret_pct": -0.21,
       "excess_vs_risk_matched_pct": -0.53,
-      "excess_ci90_pct": [
-        -0.53,
-        -0.53
-      ],
+      "excess_ci90_pct": null,
       "statistical_verdict": "⏳ 尚无法区分本事与运气",
       "buy_and_hold_return_pct": -0.6,
       "rebalance_net_contribution_pct": 0.0,
@@ -67,10 +61,7 @@
       "annualized_return_pct": null,
       "risk_matched_bench_ret_pct": -0.33,
       "excess_vs_risk_matched_pct": -0.58,
-      "excess_ci90_pct": [
-        -0.59,
-        -0.59
-      ],
+      "excess_ci90_pct": null,
       "statistical_verdict": "⏳ 尚无法区分本事与运气",
       "buy_and_hold_return_pct": -0.7,
       "rebalance_net_contribution_pct": 0.0,
@@ -91,10 +82,7 @@
       "annualized_return_pct": null,
       "risk_matched_bench_ret_pct": -0.44,
       "excess_vs_risk_matched_pct": -0.23,
-      "excess_ci90_pct": [
-        -0.23,
-        -0.23
-      ],
+      "excess_ci90_pct": null,
       "statistical_verdict": "⏳ 尚无法区分本事与运气",
       "buy_and_hold_return_pct": -0.47,
       "rebalance_net_contribution_pct": 0.0,
@@ -115,10 +103,7 @@
       "annualized_return_pct": null,
       "risk_matched_bench_ret_pct": -0.54,
       "excess_vs_risk_matched_pct": -0.04,
-      "excess_ci90_pct": [
-        -0.04,
-        -0.04
-      ],
+      "excess_ci90_pct": null,
       "statistical_verdict": "⏳ 尚无法区分本事与运气",
       "buy_and_hold_return_pct": -0.39,
       "rebalance_net_contribution_pct": 0.0,
