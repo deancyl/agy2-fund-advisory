@@ -1,6 +1,6 @@
 {
   "status": "ok",
-  "generated_at": "2026-12-24 14:38:53",
+  "generated_at": "2026-12-25 04:00:28",
   "live_forward_days": 6,
   "maturity_stage": "seed_pipeline_check",
   "maturity_banner": "🌱 极早期管道观察期（累计 6 交易日 < 20 日：仅核验记账零断更与哈希链防伪，严禁凭几天涨跌下策略结论）",
