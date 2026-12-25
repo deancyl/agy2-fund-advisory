@@ -19,6 +19,7 @@ from __future__ import annotations
 import io
 import sys
 import time
+import types
 from pathlib import Path
 from unittest.mock import patch
 
@@ -48,6 +49,13 @@ def _make_dummy_png_bytes(width: int = 1080, height: int = 1800) -> bytes:
 
 def _box(x1: float, y1: float, x2: float, y2: float, text: str, conf: float = 0.99):
     return ([[x1, y1], [x2, y1], [x2, y2], [x1, y2]], text, conf)
+
+
+def _patch_mock_rapidocr(mock_ocr):
+    """Inject a stub rapidocr_onnxruntime module into sys.modules so tests pass even when the optional package is not installed (e.g. CI)."""
+    fake_mod = types.ModuleType("rapidocr_onnxruntime")
+    fake_mod.RapidOCR = lambda *args, **kwargs: mock_ocr
+    return patch.dict(sys.modules, {"rapidocr_onnxruntime": fake_mod})
 
 
 # =====================================================================
@@ -245,7 +253,7 @@ class TestAccountContextStopBlocksAndSumCheck:
         ]
 
         with patch.object(oi, "slice_long_screenshot_for_ocr", return_value=dummy_slices), \
-             patch("rapidocr_onnxruntime.RapidOCR", return_value=_MockOCR()), \
+             _patch_mock_rapidocr(_MockOCR()), \
              patch.object(oi, "fetch_realtime_fund_quote", return_value=_DummyQuote()):
             det = oi.parse_screenshot_ocr_detailed(b"synthetic_png")
             call_idx["i"] = 0
@@ -307,7 +315,7 @@ class TestAccountContextStopBlocksAndSumCheck:
 
         dummy_slices = [(Image.new("RGB", (1080, 1600)), 0)]
         with patch.object(oi, "slice_long_screenshot_for_ocr", return_value=dummy_slices), \
-             patch("rapidocr_onnxruntime.RapidOCR", return_value=_MockOCR()), \
+             _patch_mock_rapidocr(_MockOCR()), \
              patch.object(oi, "fetch_realtime_fund_quote", return_value=_DummyQuote()):
             det = oi.parse_screenshot_ocr_detailed(b"synthetic_png")
 
@@ -398,7 +406,7 @@ class TestBatchMultiScreenshotGrouping:
 
         with patch.object(
             oi, "slice_long_screenshot_for_ocr", return_value=[(Image.new("RGB", (1080, 1000)), 0)]
-        ), patch("rapidocr_onnxruntime.RapidOCR", return_value=_MockOCR()), \
+        ), _patch_mock_rapidocr(_MockOCR()), \
            patch.object(oi, "fetch_realtime_fund_quote", return_value=_DummyQuote()):
             batch = oi.parse_batch_screenshots_ocr([
                 ("acc_a_part1.png", b"p1"),
