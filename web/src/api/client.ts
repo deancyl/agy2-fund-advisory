@@ -12,6 +12,155 @@ export interface LedgerMeta {
   is_active: boolean;
 }
 
+export interface OcrCandidate {
+  fund_code: string;
+  fund_name: string;
+  score?: number;
+  share_class?: string;
+}
+
+export interface OcrParsedItem {
+  fund_code: string;
+  fund_name: string;
+  market_value?: number;
+  amount?: number;
+  shares?: number;
+  cost_price?: number;
+  current_nav?: number;
+  floating_pnl?: number;
+  yesterday_pnl?: number;
+  share_class?: string;
+  holding_days?: number;
+  match_score?: number;
+  is_questionable?: boolean;
+  candidates?: OcrCandidate[];
+  raw_line?: string;
+  [key: string]: unknown;
+}
+
+export interface OcrBatchAccountGroup {
+  account_name: string;
+  declared_total_mv?: number | null;
+  declared_cash?: number | null;
+  in_transit_notes?: string[];
+  items: OcrParsedItem[];
+  sum_mv: number;
+  sum_check_diff?: number | null;
+  sum_check_warning?: string | null;
+  elapsed_ms?: number;
+}
+
+export interface OcrBatchResponse {
+  accounts: OcrBatchAccountGroup[];
+  all_items: OcrParsedItem[];
+  total_files: number;
+  total_items: number;
+  total_elapsed_ms: number;
+}
+
+export interface BatchAccountCommitPayload {
+  account_name: string;
+  ledger_id?: string;
+  ledger_type?: 'live' | 'sandbox' | 'family';
+  mode?: 'merge' | 'overwrite';
+  available_cash?: number;
+  default_holding_days?: number;
+  assume_over_7d?: boolean;
+  items: Array<Record<string, unknown>>;
+}
+
+export interface BatchAccountCommitResponse {
+  applied: boolean;
+  committed_accounts: number;
+  total_committed_items: number;
+  undo_snapshot_id?: string | null;
+  undo_summary?: string | null;
+  results: Array<{
+    account_name: string;
+    ledger_id: string;
+    created_new: boolean;
+    mode: string;
+    committed_count: number;
+    available_cash: number;
+    undo_snapshot_id: string;
+  }>;
+}
+
+export interface ConsolidatedLedgersResponse {
+  readonly: boolean;
+  ledger_count: number;
+  unique_fund_count: number;
+  total_fund_mv: number;
+  total_cost_basis: number;
+  total_floating_pnl: number;
+  total_floating_pnl_pct: number;
+  total_available_cash: number;
+  total_in_transit_cash: number;
+  total_equity: number;
+  asset_class_breakdown: Array<{
+    asset_class: string;
+    market_value: number;
+    weight_pct: number;
+    fund_count: number;
+  }>;
+  duplicate_funds: Array<{
+    fund_code: string;
+    fund_name: string;
+    share_class: string;
+    asset_class: string;
+    market_value: number;
+    floating_pnl: number;
+    account_count: number;
+    accounts: Array<{
+      ledger_id: string;
+      ledger_name: string;
+      market_value: number;
+      shares: number;
+      floating_pnl: number;
+    }>;
+  }>;
+  ac_dual_pairs: Array<{
+    base_name: string;
+    a_codes: string[];
+    c_codes: string[];
+    a_market_value: number;
+    c_market_value: number;
+    combined_market_value: number;
+  }>;
+  ledger_breakdown: Array<{
+    ledger_id: string;
+    ledger_name: string;
+    ledger_type: string;
+    holding_count: number;
+    fund_market_value: number;
+    available_cash: number;
+    in_transit_cash: number;
+    floating_pnl: number;
+    total_equity: number;
+    weight_pct: number;
+  }>;
+  holdings: Array<{
+    fund_code: string;
+    fund_name: string;
+    share_class: string;
+    asset_class: string;
+    market_value: number;
+    cost_basis: number;
+    floating_pnl: number;
+    floating_pnl_pct: number;
+    shares: number;
+    weight_pct: number;
+    account_count: number;
+    accounts: Array<{
+      ledger_id: string;
+      ledger_name: string;
+      market_value: number;
+      shares: number;
+      floating_pnl: number;
+    }>;
+  }>;
+}
+
 export interface IndexQuote {
   name: string;
   point: number | null;
@@ -37,7 +186,18 @@ export interface OverviewResponse {
     regime: string;
     plan_mode: string;
     detail_explanation: string;
+    vote_summary?: string;
+    degraded?: boolean;
+    degraded_reasons?: string[];
     data_safety_note: string;
+  };
+  data_freshness?: {
+    snapshot_date?: string;
+    lakehouse_latest_date?: string;
+    latest_completed_trade_date?: string;
+    lag_trade_days?: number;
+    lakehouse_coverage_pct?: number | null;
+    ten_dim_valid_count?: number;
   };
   indices: Record<string, IndexQuote>;
   top_risk_alert: {
@@ -78,6 +238,9 @@ export interface GoalAnalysis {
   p05_worst_return_pct: number;
   p95_best_return_pct: number;
   avg_reach_months: number | null;
+  lakehouse_weight_pct?: number;
+  proxy_fallback_ratio_pct?: number;
+  proxy_extrapolated_warning?: string;
 }
 
 export type UniverseMode = 'full_market' | 'index_only';
@@ -895,6 +1058,21 @@ export interface RiskCheckResponse {
   };
 }
 
+export interface HoldingsResponse {
+  ledger_id: string;
+  count: number;
+  take_profit_summary?: Record<string, number>;
+  locked_holdings_summary?: {
+    locked_count?: number;
+    locked_amount?: number;
+    locked_weight_pct?: number;
+    items?: Array<Record<string, unknown>>;
+    [key: string]: unknown;
+  };
+  dual_ac_holdings?: Array<Record<string, unknown>>;
+  items: HoldingRow[];
+}
+
 export interface RebalanceItem {
   fund_code?: string;
   code?: string;
@@ -905,6 +1083,11 @@ export interface RebalanceItem {
   amount?: number;
   reason?: string;
   fee_note?: string;
+  est_fee?: number;
+  safety_warning?: string;
+  safety_blocked?: boolean;
+  lock_period_days?: number;
+  lock_period_label?: string;
   current_weight?: number;
   target_weight?: number;
   current_weight_pct?: number;
@@ -1002,6 +1185,18 @@ export interface RebalanceResponse {
   core_trades: RebalanceGroup;
   buffer_hold: RebalanceGroup;
   quota_split_plans?: QuotaSplitPlan[];
+  funding_summary?: {
+    available_cash: number;
+    sell_proceeds_est: number;
+    available_funding_pool: number;
+    ideal_buy_amount: number;
+    executable_buy_amount: number;
+    funding_gap: number;
+    funding_balanced: boolean;
+  };
+  c_to_a_opportunities?: Array<Record<string, unknown>>;
+  dual_ac_holdings?: Array<Record<string, unknown>>;
+  locked_holdings_summary?: Record<string, unknown>;
   cheat_sheet_lines: string[];
   cheat_sheet_text: string;
 }
@@ -1654,6 +1849,80 @@ export const api = {
       recent_logs_count?: number;
       recent_logs?: Array<Record<string, unknown>>;
     }>(`/api/v1/audit/trackers${ledgerId ? `?ledger_id=${encodeURIComponent(ledgerId)}` : ''}`),
+  getPrivateFourDimAudit: async (ledgerId?: string, tier = 'C3'): Promise<PrivateFourDimAuditResponse> => {
+    if (isMobileLocalCore()) {
+      return {
+        ledger_id: ledgerId || '',
+        chain_verified: false,
+        head_sha256: '',
+        total_snapshots: 0,
+        verified_snapshots: 0,
+        degraded_snapshots: 0,
+        latest_snapshot_date: '',
+        maturity_stage: 'MOBILE_LOCAL_UNSUPPORTED',
+        quality_gate: 'DEGRADED',
+        dim_a_advice_accuracy: {
+          status: 'PENDING',
+          horizons: {},
+          lakehouse_subset: {},
+          non_lakehouse_subset: {},
+          hold_or_degraded_ratio_pct: 0,
+          summary: '移动端纯本地内核暂未同步私有哈希链审计账本，请在桌面端或连接后端后查看。',
+        },
+        dim_b_prediction_boundary: {
+          latest_lag_trade_days: 0,
+          lakehouse_coverage_pct: 0,
+          ten_dim_valid_count: 0,
+          degraded_ratio_pct: 100,
+          honest_boundary_note: '当前为移动端离线只读视图，四维实证回检需连接本地桌面/Web 后端运行。',
+        },
+        dim_c_risk_defense: {
+          live_max_drawdown_pct: 0,
+          shadow_hold_max_drawdown_pct: 0,
+          drawdown_saved_pct: 0,
+          lock_period_warnings_count: 0,
+          penalty_7d_blocks_count: 0,
+          summary: '暂未接入私有快照序列。',
+        },
+        dim_d_money_making: {
+          baseline_date: '',
+          baseline_total_equity: 0,
+          live_total_equity: 0,
+          shadow_hold_total_equity: 0,
+          live_ret_pct: 0,
+          shadow_hold_ret_pct: 0,
+          net_excess_ret_pct: 0,
+          net_excess_yuan: 0,
+          cumulative_friction_yuan: 0,
+          verdict: '待连接桌面/Web 后端同步',
+        },
+        recent_snapshots: [],
+      };
+    }
+    const q = new URLSearchParams();
+    if (ledgerId) q.set('ledger_id', ledgerId);
+    if (tier) q.set('tier', tier);
+    return requestJson<PrivateFourDimAuditResponse>(`/api/v1/audit/private_verdict?${q.toString()}`);
+  },
+  recordPrivateAuditSnapshot: async (params: {
+    ledger_id?: string;
+    tier?: string;
+    record_all_live?: boolean;
+    force_update_same_day?: boolean;
+  }): Promise<PrivateAuditSnapshotResponse> => {
+    if (isMobileLocalCore()) {
+      throw new Error('移动端纯本地模式暂不支持写入私有 SHA256 快照账本，请在桌面端或 Web 后端执行。');
+    }
+    return requestJson<PrivateAuditSnapshotResponse>('/api/v1/audit/private_snapshot', {
+      method: 'POST',
+      body: JSON.stringify({
+        ledger_id: params.ledger_id,
+        tier: params.tier || 'C3',
+        record_all_live: Boolean(params.record_all_live),
+        force_update_same_day: Boolean(params.force_update_same_day),
+      }),
+    });
+  },
   freezeShadowBaseline: (ledger_id: string, baseline_name?: string) =>
     requestJson<{ frozen: boolean; baseline_name: string; frozen_date: string }>('/api/v1/shadow/freeze', {
       method: 'POST',
@@ -1761,7 +2030,18 @@ export const api = {
       if (!ocrText.trim()) {
         throw new Error('离线 OCR 未在截图中识别到文字，请上传清晰的支付宝/天天基金持仓截图');
       }
-      return requestJson<{ parsed_count: number; applied: boolean; items: Array<Record<string, unknown>> }>('/api/v1/import/text', {
+      return requestJson<{
+        parsed_count: number;
+        applied: boolean;
+        items: Array<Record<string, unknown>>;
+        account_name?: string | null;
+        declared_total_mv?: number | null;
+        declared_cash?: number | null;
+        in_transit_notes?: string[];
+        sum_mv?: number;
+        sum_check_diff?: number | null;
+        sum_check_warning?: string | null;
+      }>('/api/v1/import/text', {
         method: 'POST',
         body: JSON.stringify({ ledger_id, text: ocrText, mode }),
       });
@@ -1780,17 +2060,67 @@ export const api = {
       const err = await res.json().catch(() => ({}));
       throw new Error(err?.detail || `OCR 请求失败 (${res.status})`);
     }
-    return res.json() as Promise<{ parsed_count: number; applied: boolean; items: Array<Record<string, unknown>> }>;
+    return res.json() as Promise<{
+      parsed_count: number;
+      applied: boolean;
+      items: Array<Record<string, unknown>>;
+      account_name?: string | null;
+      declared_total_mv?: number | null;
+      declared_cash?: number | null;
+      in_transit_notes?: string[];
+      sum_mv?: number;
+      sum_check_diff?: number | null;
+      sum_check_warning?: string | null;
+    }>;
+  },
+  parseOcrBatch: async (files: File[]) => {
+    if (isMobileLocalCore()) {
+      throw new Error('移动端本地离线内核暂不支持多图批量 OCR，请在桌面/Web 端识别后导入账本 JSON 备份。');
+    }
+    const fd = new FormData();
+    for (const f of files) {
+      fd.append('files', f);
+    }
+    const token = getLocalSessionAuthToken();
+    const res = await fetch('/api/v1/import/ocr_batch', {
+      method: 'POST',
+      body: fd,
+      headers: token ? { 'X-AGY2-Token': token } : undefined,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err?.detail || `批量 OCR 请求失败 (${res.status})`);
+    }
+    return res.json() as Promise<OcrBatchResponse>;
+  },
+  commitBatchAccounts: (params: {
+    accounts: BatchAccountCommitPayload[];
+    mode?: 'merge' | 'overwrite';
+    default_holding_days?: number;
+    assume_over_7d?: boolean;
+  }) => {
+    if (isMobileLocalCore()) {
+      return Promise.reject(new Error('移动端本地离线内核暂不支持多账户批量建账，请逐个账本导入或使用桌面/Web 端。'));
+    }
+    return requestJson<BatchAccountCommitResponse>('/api/v1/import/commit_batch_accounts', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+  getConsolidatedLedgers: (ledgerIds?: string[]) => {
+    const q = ledgerIds && ledgerIds.length > 0 ? `?ledger_ids=${encodeURIComponent(ledgerIds.join(','))}` : '';
+    return requestJson<ConsolidatedLedgersResponse>(`/api/v1/ledgers/consolidated${q}`);
   },
   commitImport: (
     items: Array<Record<string, unknown>>,
     mode: 'merge' | 'overwrite',
     ledger_id?: string,
-    available_cash?: number
+    available_cash?: number,
+    default_holding_days?: number
   ) =>
     requestJson<{ applied: boolean; committed_count: number; mode: string; undo_snapshot_id?: string | null; undo_summary?: string | null }>('/api/v1/import/commit', {
       method: 'POST',
-      body: JSON.stringify({ ledger_id, mode, items, available_cash }),
+      body: JSON.stringify({ ledger_id, mode, items, available_cash, default_holding_days }),
     }),
   reconcileManual: (updates: ReconcileHoldingInput[], ledger_id?: string) =>
     requestJson<{ applied: boolean; modified_count: number; undo_snapshot_id?: string | null; undo_summary?: string | null }>('/api/v1/holdings/reconcile', {
@@ -1900,3 +2230,92 @@ export const api = {
       `/api/v1/briefings/diagnostics${ledgerId ? `?ledger_id=${encodeURIComponent(ledgerId)}` : ''}`
     ),
 };
+
+export interface PrivateAuditHorizonStat {
+  samples?: number;
+  matured_samples?: number;
+  evaluated_count?: number;
+  pending_count?: number;
+  hit_count?: number;
+  win_count?: number;
+  hit_rate_pct?: number | null;
+  net_hit_rate_pct?: number | null;
+  win_rate_pct?: number | null;
+  avg_net_excess_pct?: number | null;
+  avg_net_return_pct?: number | null;
+  status?: string;
+  [key: string]: unknown;
+}
+
+export interface PrivateFourDimAuditResponse {
+  ledger_id: string;
+  chain_verified: boolean;
+  head_sha256: string;
+  total_snapshots: number;
+  verified_snapshots: number;
+  degraded_snapshots: number;
+  latest_snapshot_date: string;
+  maturity_stage: string;
+  quality_gate?: string;
+  same_denominator_verified?: boolean;
+  dim_a_advice_accuracy: {
+    status: string;
+    horizons: Partial<Record<'T+1' | 'T+5' | 'T+20', PrivateAuditHorizonStat>>;
+    lakehouse_subset?: Record<string, unknown>;
+    non_lakehouse_subset?: Record<string, unknown>;
+    hold_or_degraded_ratio_pct: number;
+    summary: string;
+  };
+  dim_b_prediction_boundary: {
+    latest_lag_trade_days: number;
+    lakehouse_coverage_pct: number;
+    ten_dim_valid_count: number;
+    degraded_ratio_pct: number;
+    latest_quality_gate?: string;
+    honest_boundary_note: string;
+  };
+  dim_c_risk_defense: {
+    live_max_drawdown_pct: number;
+    shadow_hold_max_drawdown_pct: number;
+    drawdown_saved_pct: number;
+    lock_period_warnings_count: number;
+    penalty_7d_blocks_count: number;
+    summary: string;
+  };
+  dim_d_money_making: {
+    baseline_date: string;
+    baseline_total_equity: number;
+    live_total_equity: number;
+    shadow_hold_total_equity: number;
+    live_ret_pct: number;
+    shadow_hold_ret_pct: number;
+    net_excess_ret_pct: number;
+    net_excess_yuan: number;
+    cumulative_friction_yuan: number;
+    verdict: string;
+  };
+  recent_snapshots: Array<{
+    trade_date?: string;
+    snapshot_date?: string;
+    tier?: string;
+    quality_gate?: string;
+    orders_count?: number;
+    total_equity?: number;
+    lag_trade_days?: number;
+    head_sha256?: string;
+    record_sha256?: string;
+    entry_sha256?: string;
+    summary?: string;
+    [key: string]: unknown;
+  }>;
+}
+
+export interface PrivateAuditSnapshotResponse {
+  recorded: boolean;
+  record_all_live: boolean;
+  tier: string;
+  recorded_count: number;
+  recorded_ledgers: Array<Record<string, unknown>>;
+  quality_gate: string;
+  head_sha256: string;
+}

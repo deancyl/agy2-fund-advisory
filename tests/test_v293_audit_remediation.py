@@ -123,7 +123,7 @@ def test_call_with_timeout_enforces_deadline():
 def test_lookthrough_duckdb_uses_context_and_no_leading_wildcard():
     src = (AGY2_DIR / "lookthrough_analyzer.py").read_text(encoding="utf-8")
     assert "with duckdb.connect(str(db_p), read_only=True) as conn:" in src
-    assert "WHERE [基金代码] IN (?, ?)" in src
+    assert 'WHERE "基金代码" IN (?, ?)' in src
     assert "LIKE ?" not in src or "[基金代码] LIKE ?" not in src
     assert "_get_northbound_avg_flow" in src
 

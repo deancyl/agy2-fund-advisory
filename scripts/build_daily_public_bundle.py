@@ -257,14 +257,31 @@ def _refresh_macro_and_valuation_subtables(data_dir: Path, skip_network: bool = 
         except Exception as exc:
             report["interbank_rates_sync"] = {"status": "degraded_kept_existing", "error": str(exc)}
 
-    # 统一新鲜度裁决（不论是否 skip_network 均纳入报告）
+    # 统一新鲜度裁决：联网模式严格对照真实 latest_completed_trade_date（禁止拿 nav_mat 自己比自己）
     nav_p = data_dir / "processed" / "market_elite_nav_matrix.parquet"
+    am_p = data_dir / "processed" / "aligned_matrix_total_return.parquet"
     ref_trade_date = ""
-    if nav_p.exists():
+    if not skip_network:
         try:
-            ref_trade_date = str(pd.to_datetime(pd.read_parquet(nav_p).index).max())[:10]
+            import remote_bundle_sync as _rbs
+            ref_trade_date = str(_rbs._resolve_latest_completed_trade_date() or "").strip()[:10]
         except Exception:
             ref_trade_date = ""
+    if not ref_trade_date:
+        cand_dates = []
+        if nav_p.exists():
+            try:
+                cand_dates.append(str(pd.to_datetime(pd.read_parquet(nav_p).index).max())[:10])
+            except Exception:
+                pass
+        if am_p.exists():
+            try:
+                _am = pd.read_parquet(am_p)
+                if "date" in _am.columns and not _am.empty:
+                    cand_dates.append(str(pd.to_datetime(_am["date"]).max())[:10])
+            except Exception:
+                pass
+        ref_trade_date = max(cand_dates) if cand_dates else ""
 
     freshness: Dict[str, Any] = {}
     for key, path_obj in (
@@ -321,10 +338,28 @@ def _verify_bundle_hygiene_before_packaging(data_dir: Path, network_report: Dict
     am_latest = str(pd.to_datetime(am_df["date"]).max())[:10] if "date" in am_df.columns else ""
     date_gap = check_table_freshness(min(nav_latest, am_latest), max(nav_latest, am_latest), max_lag_trade_days=5)
 
+    latest_completed_td = ""
+    if not skip_network:
+        try:
+            import remote_bundle_sync as _rbs
+            latest_completed_td = str(_rbs._resolve_latest_completed_trade_date() or "").strip()[:10]
+        except Exception:
+            latest_completed_td = ""
+    nav_vs_completed = check_table_freshness(nav_latest, latest_completed_td, max_lag_trade_days=2) if latest_completed_td else {"lag_trade_days": None, "is_fresh": True}
+
+    if not skip_network:
+        lk_sync = network_report.get("lakehouse_sync") or {}
+        if lk_sync.get("status") == "partial" and int(lk_sync.get("appended_days", 0) or 0) == 0 and nav_latest < am_latest:
+            raise RuntimeError(
+                f"Lakehouse sync stalled (status=partial, appended_days=0, nav_latest={nav_latest} < aligned_latest={am_latest}); aborting publish to prevent false-green stale bundle."
+            )
+
     return {
         "status": "passed",
         "nav_latest_date": nav_latest,
         "aligned_latest_date": am_latest,
+        "latest_completed_trade_date": latest_completed_td or None,
+        "nav_lag_vs_completed_trade_days": nav_vs_completed.get("lag_trade_days"),
         "dual_matrix_gap_trade_days": date_gap.get("lag_trade_days"),
         "dual_matrix_aligned": bool(date_gap.get("is_fresh")),
     }

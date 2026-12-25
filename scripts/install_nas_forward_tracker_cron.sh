@@ -8,11 +8,12 @@
 #     避开 GitHub Actions 22:15~03:00 的 data-latest 发布窗口，确保完整拉取基金+基准指数）。
 #   - 幂等写入（标记块防重复），支持 --install / --status / --uninstall / --run-now。
 #   - 支持 --include-private-audit 同步留存本地私有组合前向哈希链快照。
+#   - 支持 --record-private-ledgers 同步静默留存全部实盘账本四维回检快照。
 #   - 日志自动落盘 data/cache/nas_forward_tracker.log（>2MB 自动截断防占满 NAS 磁盘）。
 #
 # 快速用法：
 #   sh scripts/install_nas_forward_tracker_cron.sh --install
-#   sh scripts/install_nas_forward_tracker_cron.sh --install --container agy2wind --include-private-audit
+#   sh scripts/install_nas_forward_tracker_cron.sh --install --container agy2wind --include-private-audit --record-private-ledgers
 #   sh scripts/install_nas_forward_tracker_cron.sh --status
 #   sh scripts/install_nas_forward_tracker_cron.sh --run-now
 #   sh scripts/install_nas_forward_tracker_cron.sh --uninstall
@@ -26,6 +27,7 @@ CRON_EXPR="30 6 * * 2-6"
 REPO_DIR="/app"
 PYTHON_BIN="python3"
 INCLUDE_PRIVATE=0
+RECORD_PRIVATE_LEDGERS=0
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -38,8 +40,9 @@ while [ "$#" -gt 0 ]; do
         --repo-dir) REPO_DIR="$2"; shift ;;
         --python) PYTHON_BIN="$2"; shift ;;
         --include-private-audit) INCLUDE_PRIVATE=1 ;;
+        --record-private-ledgers) RECORD_PRIVATE_LEDGERS=1 ;;
         -h|--help)
-            sed -n '2,22p' "$0"
+            sed -n '2,23p' "$0"
             exit 0
             ;;
         *)
@@ -55,7 +58,10 @@ MARKER_END="# <<< AGY2_DAILY_FORWARD_TRACKER <<<"
 
 EXTRA_FLAG=""
 if [ "$INCLUDE_PRIVATE" -eq 1 ]; then
-    EXTRA_FLAG=" --include-private-audit"
+    EXTRA_FLAG="$EXTRA_FLAG --include-private-audit"
+fi
+if [ "$RECORD_PRIVATE_LEDGERS" -eq 1 ]; then
+    EXTRA_FLAG="$EXTRA_FLAG --record-private-ledgers"
 fi
 
 # Detect whether we are running inside the container or on the NAS host

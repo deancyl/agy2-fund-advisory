@@ -26,6 +26,7 @@ import {
   type BriefingPreferences,
   type BriefingSlot,
   type EnglishSourceMode,
+  type OcrCandidate,
 } from '../api/client';
 import { useWorkbench, type DataCenterTab, type MainTab } from '../context/WorkbenchContext';
 import { NumericInput } from './NumericInput';
@@ -60,11 +61,36 @@ interface EditableImportRow {
   selected: boolean;
   fund_code: string;
   fund_name: string;
+  share_class: string;
   market_value: number;
+  floating_pnl: number | null;
   shares: number;
   cost_price: number;
+  current_nav: number;
   holding_days: number;
+  match_score: number | null;
+  is_questionable: boolean;
+  candidates: OcrCandidate[];
+  raw_line: string;
   raw: Record<string, unknown>;
+}
+
+interface EditableOcrGroup {
+  gid: string;
+  account_name: string;
+  declared_total_mv: number | null;
+  declared_cash: number | null;
+  available_cash: number;
+  in_transit_notes: string[];
+  rows: EditableImportRow[];
+  elapsed_ms?: number;
+}
+
+function inferShareClass(name: string, explicit?: unknown): string {
+  const s = String(explicit ?? '').trim().toUpperCase();
+  if (s === 'A' || s === 'C') return s;
+  if (/(?:[（(]C类?[）)]|C(?:类|份额)?)$/i.test(name)) return 'C';
+  return 'A';
 }
 
 function normalizePreviewRows(items: Array<Record<string, unknown>>): EditableImportRow[] {
@@ -73,20 +99,61 @@ function normalizePreviewRows(items: Array<Record<string, unknown>>): EditableIm
     const name = String(it.fund_name || it.name || code).trim();
     const mv = Number(it.market_value ?? it.amount ?? 0);
     const sh = Number(it.shares ?? 0);
-    const cp = Number(it.cost_price ?? it.current_nav ?? 1);
+    const nav = Number(it.current_nav ?? (sh > 0 && mv > 0 ? mv / sh : it.cost_price ?? 1));
+    const safeNav = Number.isFinite(nav) && nav > 0 ? nav : 1;
+    const cp = Number(it.cost_price ?? safeNav);
+    const pnlRaw = it.floating_pnl ?? it.pnl;
+    const pnl = pnlRaw !== undefined && pnlRaw !== null && Number.isFinite(Number(pnlRaw)) ? Number(pnlRaw) : null;
     const hd = Number(it.holding_days ?? 30);
+    const scoreRaw = it.match_score;
+    const score = scoreRaw !== undefined && scoreRaw !== null && Number.isFinite(Number(scoreRaw)) ? Number(scoreRaw) : null;
+    const candidates = Array.isArray(it.candidates) ? (it.candidates as OcrCandidate[]).slice(0, 3) : [];
     return {
-      uid: `${code}_${idx}_${Date.now()}`,
+      uid: `${code}_${idx}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       selected: true,
       fund_code: code,
       fund_name: name,
+      share_class: inferShareClass(name, it.share_class),
       market_value: Number.isFinite(mv) ? mv : 0,
-      shares: Number.isFinite(sh) ? sh : 0,
-      cost_price: Number.isFinite(cp) && cp > 0 ? cp : 1,
+      floating_pnl: pnl,
+      shares: Number.isFinite(sh) && sh > 0 ? sh : safeNav > 0 ? Number((mv / safeNav).toFixed(4)) : 0,
+      cost_price: Number.isFinite(cp) && cp > 0 ? cp : safeNav,
+      current_nav: safeNav,
       holding_days: Number.isFinite(hd) && hd >= 0 ? Math.round(hd) : 30,
+      match_score: score,
+      is_questionable: Boolean(it.is_questionable) || (score !== null && score < 0.78),
+      candidates,
+      raw_line: String(it.raw_line || ''),
       raw: it,
     };
   });
+}
+
+function recalcRowForMarketValue(row: EditableImportRow, nextMvRaw: number): EditableImportRow {
+  const nextMv = Math.max(0, nextMvRaw);
+  const unitNav =
+    row.current_nav > 0
+      ? row.current_nav
+      : row.shares > 0 && row.market_value > 0
+      ? row.market_value / row.shares
+      : row.cost_price > 0
+      ? row.cost_price
+      : 1;
+  const nextShares = unitNav > 0 ? Number((nextMv / unitNav).toFixed(4)) : 0;
+  let nextCost = row.cost_price;
+  if (row.floating_pnl !== null && nextShares > 0) {
+    const costBasis = nextMv - row.floating_pnl;
+    if (costBasis > 0) {
+      nextCost = Number((costBasis / nextShares).toFixed(6));
+    }
+  }
+  return {
+    ...row,
+    market_value: nextMv,
+    shares: nextShares,
+    current_nav: unitNav,
+    cost_price: nextCost,
+  };
 }
 
 export function DataCenterModal() {
@@ -119,14 +186,19 @@ export function DataCenterModal() {
   // 导入子状态（100% 所见即所写：文本 & OCR 均先 preview 核对再 commit）
   const [importMethod, setImportMethod] = useState<'text' | 'ocr' | 'manual'>('text');
   const [writeMode, setWriteMode] = useState<'merge' | 'overwrite'>('merge');
+  const [assumeOldHolding, setAssumeOldHolding] = useState(true);
   const [rawText, setRawText] = useState('');
-  const [ocrFile, setOcrFile] = useState<File | null>(null);
+  const [ocrFiles, setOcrFiles] = useState<File[]>([]);
+  const [ocrGroups, setOcrGroups] = useState<EditableOcrGroup[]>([]);
   const [previewRows, setPreviewRows] = useState<EditableImportRow[]>([]);
+  const [importCashInput, setImportCashInput] = useState('');
   const [manualCode, setManualCode] = useState('');
   const [manualName, setManualName] = useState('');
   const [manualAmount, setManualAmount] = useState('');
+  const [manualPnl, setManualPnl] = useState('');
   const [manualCost, setManualCost] = useState('1.0');
   const [manualDays, setManualDays] = useState(30);
+  const [manualSearchResults, setManualSearchResults] = useState<Array<{ fund_code: string; fund_name: string }>>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
 
@@ -417,16 +489,69 @@ export function DataCenterModal() {
         setPreviewRows(rows);
         if (!rows.length) throw new Error('未识别出有效 6 位基金代码与金额，请检查格式');
       } else if (importMethod === 'ocr') {
-        if (!ocrFile) throw new Error('请先选择一张支付宝 / 天天基金持仓截图');
-        const res = await api.importOcr(ocrFile, 'preview', activeLedgerId);
-        const rows = normalizePreviewRows(res.items || []);
-        setPreviewRows(rows);
-        if (!rows.length) throw new Error('截图未识别出有效基金记录，请更换清晰截图或改用文本粘贴');
+        if (!ocrFiles.length) throw new Error('请先选择一张或多张支付宝 / 天天基金持仓截图');
+        if (ocrFiles.length === 1) {
+          const res = await api.importOcr(ocrFiles[0], 'preview', activeLedgerId);
+          const rows = normalizePreviewRows(res.items || []);
+          const cashVal = typeof res.declared_cash === 'number' && Number.isFinite(res.declared_cash) ? res.declared_cash : 0;
+          setOcrGroups([
+            {
+              gid: `grp_0_${Date.now()}`,
+              account_name: String(res.account_name || ocrFiles[0].name.replace(/\.[^.]+$/, '') || '导入账户'),
+              declared_total_mv: typeof res.declared_total_mv === 'number' ? res.declared_total_mv : null,
+              declared_cash: typeof res.declared_cash === 'number' ? res.declared_cash : null,
+              available_cash: cashVal,
+              in_transit_notes: Array.isArray(res.in_transit_notes) ? res.in_transit_notes : [],
+              rows,
+            },
+          ]);
+          setPreviewRows(rows);
+          if (!rows.length) throw new Error('截图未识别出有效基金记录，请更换清晰截图或改用文本粘贴');
+        } else {
+          const res = await api.parseOcrBatch(ocrFiles);
+          const groups: EditableOcrGroup[] = (res.accounts || []).map((acc, idx) => {
+            const cashVal = typeof acc.declared_cash === 'number' && Number.isFinite(acc.declared_cash) ? acc.declared_cash : 0;
+            return {
+              gid: `grp_${idx}_${Date.now()}`,
+              account_name: String(acc.account_name || `导入账户 ${idx + 1}`),
+              declared_total_mv: typeof acc.declared_total_mv === 'number' ? acc.declared_total_mv : null,
+              declared_cash: typeof acc.declared_cash === 'number' ? acc.declared_cash : null,
+              available_cash: cashVal,
+              in_transit_notes: Array.isArray(acc.in_transit_notes) ? acc.in_transit_notes : [],
+              rows: normalizePreviewRows((acc.items || []) as Array<Record<string, unknown>>),
+              elapsed_ms: acc.elapsed_ms,
+            };
+          });
+          setOcrGroups(groups);
+          setPreviewRows(groups.flatMap((g) => g.rows));
+          if (!groups.some((g) => g.rows.length > 0)) {
+            throw new Error('批量截图未识别出有效基金记录，请更换清晰截图或改用文本粘贴');
+          }
+        }
       }
     } catch (e) {
       setErr(e instanceof Error ? e.message : '解析预览失败');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleManualFuzzySearch = async (keyword: string) => {
+    const q = keyword.trim();
+    if (q.length < 2) {
+      setManualSearchResults([]);
+      return;
+    }
+    try {
+      const res = await api.searchFunds(q, 6);
+      setManualSearchResults(
+        (res.items || []).map((it) => ({
+          fund_code: String(it.code || ''),
+          fund_name: String(it.name || ''),
+        }))
+      );
+    } catch {
+      setManualSearchResults([]);
     }
   };
 
@@ -440,7 +565,12 @@ export function DataCenterModal() {
         const nav = Math.max(0.01, Number(manualCost) || 1.0);
         if (!/^\d{6}$/.test(code)) throw new Error('请输入 6 位数字基金代码');
         if (!amt || amt <= 0) throw new Error('请输入大于 0 的持有金额');
+        const pnlNum = manualPnl.trim() !== '' ? Number(manualPnl) : null;
         const shares = Number((amt / nav).toFixed(4));
+        const costPrice =
+          pnlNum !== null && Number.isFinite(pnlNum) && shares > 0 && amt - pnlNum > 0
+            ? Number(((amt - pnlNum) / shares).toFixed(6))
+            : nav;
         const safeDays = Math.max(0, Math.round(manualDays || 0));
         const res = await api.reconcileManual(
           [
@@ -448,8 +578,10 @@ export function DataCenterModal() {
               fund_code: code,
               fund_name: manualName.trim() || code,
               shares,
-              cost_price: nav,
+              cost_price: costPrice,
               current_nav: nav,
+              market_value: amt,
+              floating_pnl: pnlNum !== null && Number.isFinite(pnlNum) ? pnlNum : undefined,
               holding_days: safeDays,
             },
           ],
@@ -459,7 +591,74 @@ export function DataCenterModal() {
         setManualCode('');
         setManualName('');
         setManualAmount('');
+        setManualPnl('');
+        setManualSearchResults([]);
         setManualDays(30);
+        dialogRef.current?.close();
+        return;
+      }
+
+      // 批量多账户 OCR 核对提交
+      if (importMethod === 'ocr' && ocrGroups.length > 0) {
+        const defaultDays = assumeOldHolding ? 30 : 1;
+        const accountsPayload = ocrGroups
+          .map((g) => {
+            const validRows = g.rows.filter(
+              (r) => r.selected && /^\d{6}$/.test(r.fund_code) && (r.market_value > 0 || r.shares > 0)
+            );
+            return {
+              account_name: g.account_name.trim() || '导入账户',
+              ledger_id: ocrGroups.length === 1 ? activeLedgerId : undefined,
+              mode: writeMode,
+              available_cash: Number.isFinite(g.available_cash) ? Math.max(0, g.available_cash) : undefined,
+              default_holding_days: defaultDays,
+              items: validRows.map((r) => ({
+                ...r.raw,
+                fund_code: r.fund_code,
+                fund_name: r.fund_name || r.fund_code,
+                share_class: r.share_class,
+                market_value: r.market_value,
+                shares: r.shares,
+                cost_price: r.cost_price,
+                current_nav: r.current_nav,
+                floating_pnl: r.floating_pnl ?? undefined,
+                holding_days: r.holding_days,
+              })),
+            };
+          })
+          .filter((a) => a.items.length > 0);
+
+        if (!accountsPayload.length) throw new Error('请至少保留 1 条有效的基金记录');
+
+        if (accountsPayload.length === 1 && !(accountsPayload[0].account_name || '').trim()) {
+          const only = accountsPayload[0];
+          const res = await api.commitImport(
+            only.items,
+            writeMode,
+            activeLedgerId,
+            only.available_cash,
+            defaultDays
+          );
+          if (!res.applied) throw new Error('写入账本失败');
+          await notifyDataMutated(
+            res.undo_summary || `已按核对表精确写入 ${res.committed_count} 只基金（自动冷备）`,
+            res.undo_snapshot_id
+          );
+        } else {
+          const res = await api.commitBatchAccounts({
+            accounts: accountsPayload,
+            mode: writeMode,
+            default_holding_days: defaultDays,
+          });
+          if (!res.applied) throw new Error('分账写入失败');
+          await notifyDataMutated(
+            res.undo_summary || `已分账写入 ${res.committed_accounts} 个账户共 ${res.total_committed_items} 只持仓`,
+            res.undo_snapshot_id
+          );
+        }
+        setOcrGroups([]);
+        setPreviewRows([]);
+        setOcrFiles([]);
         dialogRef.current?.close();
         return;
       }
@@ -477,12 +676,23 @@ export function DataCenterModal() {
         ...r.raw,
         fund_code: r.fund_code,
         fund_name: r.fund_name || r.fund_code,
+        share_class: r.share_class,
         market_value: r.market_value,
         shares: r.shares,
         cost_price: r.cost_price,
+        current_nav: r.current_nav,
+        floating_pnl: r.floating_pnl ?? undefined,
         holding_days: r.holding_days,
       }));
-      const res = await api.commitImport(commitItems, writeMode, activeLedgerId);
+      const defaultDays = assumeOldHolding ? 30 : 1;
+      const parsedCash = importCashInput.trim() !== '' ? Number(importCashInput) : undefined;
+      const res = await api.commitImport(
+        commitItems,
+        writeMode,
+        activeLedgerId,
+        parsedCash !== undefined && Number.isFinite(parsedCash) ? Math.max(0, parsedCash) : undefined,
+        defaultDays
+      );
       if (!res.applied) throw new Error('写入账本失败');
       await notifyDataMutated(
         res.undo_summary || `已按核对表精确写入 ${res.committed_count} 只基金（自动冷备）`,
@@ -490,7 +700,9 @@ export function DataCenterModal() {
       );
       setPreviewRows([]);
       setRawText('');
-      setOcrFile(null);
+      setImportCashInput('');
+      setOcrFiles([]);
+      setOcrGroups([]);
       dialogRef.current?.close();
     } catch (e) {
       setErr(e instanceof Error ? e.message : '导入失败');
@@ -533,7 +745,13 @@ export function DataCenterModal() {
     });
   };
 
-  const selectedCount = previewRows.filter((r) => r.selected).length;
+  const selectedCount =
+    ocrGroups.length > 0
+      ? ocrGroups.reduce(
+          (sum, g) => sum + g.rows.filter((r) => r.selected && /^\d{6}$/.test(r.fund_code) && (r.market_value > 0 || r.shares > 0)).length,
+          0
+        )
+      : previewRows.filter((r) => r.selected).length;
 
   return (
     <dialog ref={dialogRef} aria-labelledby={titleId} className="mobile-bottom-sheet rounded-t-2xl md:rounded-lg shadow-2xl" data-testid="data-center-modal">
@@ -603,6 +821,7 @@ export function DataCenterModal() {
                       onClick={() => {
                         setImportMethod(id as 'text' | 'ocr' | 'manual');
                         setPreviewRows([]);
+                        setOcrGroups([]);
                         setErr('');
                       }}
                       className={`px-3 py-1.5 rounded text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
@@ -636,6 +855,25 @@ export function DataCenterModal() {
                         className="accent-blue-700"
                       />
                       <span>全量覆盖</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1 cursor-pointer ml-2 text-slate-600">
+                      <input
+                        type="checkbox"
+                        checked={assumeOldHolding}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setAssumeOldHolding(next);
+                          setPreviewRows((prev) => prev.map((r) => ({ ...r, holding_days: next ? 30 : 1 })));
+                          setOcrGroups((prev) =>
+                            prev.map((g) => ({
+                              ...g,
+                              rows: g.rows.map((r) => ({ ...r, holding_days: next ? 30 : 1 })),
+                            }))
+                          );
+                        }}
+                        className="accent-blue-700"
+                      />
+                      <span>存量老持仓（默认已满30天免7天罚息）</span>
                     </label>
                   </div>
                 )}
@@ -674,37 +912,349 @@ export function DataCenterModal() {
 
               {importMethod === 'ocr' && (
                 <div className="space-y-2.5">
-                  <label className="block border border-dashed border-slate-300 hover:border-blue-600 rounded-md p-5 text-center cursor-pointer bg-slate-50 transition-colors">
-                    <Upload className="w-5 h-5 text-slate-400 mx-auto mb-1.5" />
+                  <label className="block border border-dashed border-slate-300 hover:border-blue-600 rounded-md p-4 text-center cursor-pointer bg-slate-50 transition-colors">
+                    <Upload className="w-5 h-5 text-slate-400 mx-auto mb-1" />
                     <div className="font-semibold text-slate-700">
-                      {ocrFile ? `已选择：${ocrFile.name}` : '选择支付宝 / 天天基金持仓截图（PNG/JPG）'}
+                      {ocrFiles.length > 0
+                        ? `已选 ${ocrFiles.length} 张截图（可继续点击追加，不清空已有）`
+                        : '选择支付宝 / 天天基金 / 招行持仓截图（支持多图批量）'}
                     </div>
-                    <div className="text-[11px] text-slate-400 mt-0.5">纯本机离线 OCR，解析后先出核对表，确认无误再落盘</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">纯本机离线 OCR · 自动按账户分组核对 · 确认无误再落盘</div>
                     <input
                       type="file"
                       accept="image/*"
+                      multiple
                       className="hidden"
                       onChange={(e) => {
-                        setOcrFile(e.target.files?.[0] || null);
-                        setPreviewRows([]);
+                        const incoming = Array.from(e.target.files || []);
+                        if (incoming.length > 0) {
+                          setOcrFiles((prev) => [...prev, ...incoming]);
+                        }
+                        e.currentTarget.value = '';
                       }}
                     />
                   </label>
-                  {ocrFile && previewRows.length === 0 && (
+                  {ocrFiles.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {ocrFiles.map((f, idx) => (
+                        <span
+                          key={`${f.name}_${idx}`}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-[11px] text-slate-700"
+                        >
+                          <span className="max-w-[140px] truncate">{f.name}</span>
+                          <button
+                            type="button"
+                            onClick={() => setOcrFiles((prev) => prev.filter((_, i) => i !== idx))}
+                            className="text-slate-400 hover:text-red-600 cursor-pointer"
+                            aria-label={`移除截图 ${f.name}`}
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOcrFiles([]);
+                          setOcrGroups([]);
+                          setPreviewRows([]);
+                        }}
+                        className="text-[11px] text-slate-500 hover:text-red-600 underline cursor-pointer ml-1"
+                      >
+                        清空列表
+                      </button>
+                    </div>
+                  )}
+                  {ocrFiles.length > 0 && (
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void handleParsePreview()}
                       className="px-3 py-1.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold cursor-pointer"
                     >
-                      {busy ? '离线 OCR 识别中...' : '开始离线 OCR 识别预览'}
+                      {busy ? '离线 OCR 识别中...' : `开始批量离线 OCR 识别预览（${ocrFiles.length} 张）`}
                     </button>
                   )}
+
+                  {/* 按账户分组核对视图 + 申报总额校验告警条 */}
+                  {ocrGroups.map((grp) => {
+                    const grpSelected = grp.rows.filter((r) => r.selected);
+                    const sumMv = grpSelected.reduce((acc, r) => acc + r.market_value, 0);
+                    const diff = grp.declared_total_mv !== null ? Number((sumMv - grp.declared_total_mv).toFixed(2)) : null;
+                    const hasDiffWarn = diff !== null && Math.abs(diff) > 0.05;
+                    return (
+                      <div key={grp.gid} className="border border-slate-200 rounded-md overflow-hidden" data-testid="ocr-account-group">
+                        <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-slate-600">账户名</span>
+                            <input
+                              type="text"
+                              value={grp.account_name}
+                              onChange={(e) =>
+                                setOcrGroups((prev) =>
+                                  prev.map((x) => (x.gid === grp.gid ? { ...x, account_name: e.target.value } : x))
+                                )
+                              }
+                              className="h-6 px-2 rounded border border-slate-300 bg-white font-semibold text-slate-900 w-36"
+                            />
+                            <span className="text-slate-500">活期现金(¥)</span>
+                            <NumericInput
+                              min={0}
+                              fallback={0}
+                              value={grp.available_cash}
+                              onChange={(val) =>
+                                setOcrGroups((prev) =>
+                                  prev.map((x) => (x.gid === grp.gid ? { ...x, available_cash: Math.max(0, val) } : x))
+                                )
+                              }
+                              aria-label={`${grp.account_name} 活期现金`}
+                              className="w-24 h-6 px-1.5 rounded border border-slate-300 bg-white text-right tabular-nums"
+                            />
+                          </div>
+                          <span className="text-slate-500 tabular-nums">
+                            识别 {grpSelected.length}/{grp.rows.length} 只 · 合计 ¥{sumMv.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </span>
+                        </div>
+                        {grp.declared_total_mv !== null && (
+                          <div
+                            className={`px-3 py-1.5 border-b text-[11px] flex flex-wrap items-center justify-between gap-1 tabular-nums ${
+                              hasDiffWarn
+                                ? 'bg-amber-50 border-amber-200 text-amber-900 font-semibold'
+                                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            }`}
+                          >
+                            <span>
+                              {hasDiffWarn ? '⚠ ' : '✓ '}
+                              截图声明总额 ¥{grp.declared_total_mv.toLocaleString('zh-CN', { minimumFractionDigits: 2 })} vs 识别合计 ¥
+                              {sumMv.toLocaleString('zh-CN', { minimumFractionDigits: 2 })}
+                            </span>
+                            <span>误差 {diff !== null ? `${diff >= 0 ? '+' : ''}¥${diff.toFixed(2)}` : '¥0.00'}</span>
+                          </div>
+                        )}
+                        {grp.in_transit_notes.length > 0 && (
+                          <div className="px-3 py-1 bg-blue-50 border-b border-blue-100 text-[10px] text-blue-800">
+                            在途/隔离提示：{grp.in_transit_notes.join('；')}
+                          </div>
+                        )}
+                        <div className="max-h-56 overflow-y-auto overflow-x-auto">
+                          <table className="w-full text-xs text-left tabular-nums">
+                            <thead>
+                              <tr className="border-b border-slate-100 text-slate-500 bg-white">
+                                <th className="py-1.5 px-2 w-7">选</th>
+                                <th className="py-1.5 px-2">代码 / 份额</th>
+                                <th className="py-1.5 px-2">基金名称 / 候选切换</th>
+                                <th className="py-1.5 px-2 text-right">持有收益</th>
+                                <th className="py-1.5 px-2 text-right">持有天</th>
+                                <th className="py-1.5 px-2 text-right">金额 (¥)</th>
+                                <th className="py-1.5 px-2 text-right w-7">删</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {grp.rows.map((row) => (
+                                <tr
+                                  key={row.uid}
+                                  title={row.raw_line ? `OCR 原文：${row.raw_line}` : undefined}
+                                  className={
+                                    !row.selected
+                                      ? 'opacity-45 bg-slate-50'
+                                      : row.is_questionable
+                                      ? 'bg-amber-50/70'
+                                      : ''
+                                  }
+                                >
+                                  <td className="py-1.5 px-2">
+                                    <input
+                                      type="checkbox"
+                                      checked={row.selected}
+                                      onChange={(e) =>
+                                        setOcrGroups((prev) =>
+                                          prev.map((g) =>
+                                            g.gid !== grp.gid
+                                              ? g
+                                              : {
+                                                  ...g,
+                                                  rows: g.rows.map((x) =>
+                                                    x.uid === row.uid ? { ...x, selected: e.target.checked } : x
+                                                  ),
+                                                }
+                                          )
+                                        )
+                                      }
+                                      className="accent-blue-700"
+                                    />
+                                  </td>
+                                  <td className="py-1.5 px-2 whitespace-nowrap">
+                                    <span className="font-mono text-slate-700">{row.fund_code}</span>
+                                    <span
+                                      className={`ml-1 px-1 py-0.2 rounded text-[9px] font-bold ${
+                                        row.share_class === 'C'
+                                          ? 'bg-amber-100 text-amber-800'
+                                          : 'bg-blue-100 text-blue-800'
+                                      }`}
+                                    >
+                                      {row.share_class}
+                                    </span>
+                                  </td>
+                                  <td className="py-1.5 px-2 max-w-[180px]">
+                                    <div className="text-slate-900 font-medium truncate">
+                                      {row.is_questionable && <span className="text-amber-700 mr-1" title="低置信度识别，请人工复核">?</span>}
+                                      {row.fund_name}
+                                    </div>
+                                    {row.candidates.length > 0 && (
+                                      <select
+                                        value={row.fund_code}
+                                        onChange={(e) => {
+                                          const picked = row.candidates.find((c) => c.fund_code === e.target.value);
+                                          if (!picked) return;
+                                          setOcrGroups((prev) =>
+                                            prev.map((g) =>
+                                              g.gid !== grp.gid
+                                                ? g
+                                                : {
+                                                    ...g,
+                                                    rows: g.rows.map((x) =>
+                                                      x.uid === row.uid
+                                                        ? {
+                                                            ...x,
+                                                            fund_code: picked.fund_code,
+                                                            fund_name: picked.fund_name,
+                                                            share_class: inferShareClass(picked.fund_name, picked.share_class),
+                                                            is_questionable: false,
+                                                          }
+                                                        : x
+                                                    ),
+                                                  }
+                                            )
+                                          );
+                                        }}
+                                        className="mt-0.5 w-full h-5 px-1 rounded border border-amber-300 bg-white text-[10px] text-slate-700"
+                                      >
+                                        {row.candidates.map((c) => (
+                                          <option key={c.fund_code} value={c.fund_code}>
+                                            {c.fund_code} {c.fund_name}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    )}
+                                  </td>
+                                  <td
+                                    className={`py-1.5 px-2 text-right whitespace-nowrap ${
+                                      row.floating_pnl === null
+                                        ? 'text-slate-400'
+                                        : row.floating_pnl >= 0
+                                        ? 'text-[#C81E1E]'
+                                        : 'text-[#047857]'
+                                    }`}
+                                  >
+                                    {row.floating_pnl === null ? '--' : `${row.floating_pnl >= 0 ? '+' : ''}${row.floating_pnl.toFixed(2)}`}
+                                  </td>
+                                  <td className="py-1.5 px-2 text-right">
+                                    <NumericInput
+                                      min={0}
+                                      fallback={30}
+                                      value={row.holding_days}
+                                      onChange={(val) =>
+                                        setOcrGroups((prev) =>
+                                          prev.map((g) =>
+                                            g.gid !== grp.gid
+                                              ? g
+                                              : {
+                                                  ...g,
+                                                  rows: g.rows.map((x) =>
+                                                    x.uid === row.uid ? { ...x, holding_days: Math.max(0, Math.round(val)) } : x
+                                                  ),
+                                                }
+                                          )
+                                        )
+                                      }
+                                      className="w-14 h-6 px-1 rounded border border-slate-300 text-right tabular-nums"
+                                    />
+                                  </td>
+                                  <td className="py-1.5 px-2 text-right">
+                                    <NumericInput
+                                      min={0}
+                                      fallback={0}
+                                      value={row.market_value}
+                                      onChange={(val) =>
+                                        setOcrGroups((prev) =>
+                                          prev.map((g) =>
+                                            g.gid !== grp.gid
+                                              ? g
+                                              : {
+                                                  ...g,
+                                                  rows: g.rows.map((x) =>
+                                                    x.uid === row.uid ? recalcRowForMarketValue(x, val) : x
+                                                  ),
+                                                }
+                                          )
+                                        )
+                                      }
+                                      aria-label={`编辑 ${row.fund_code} 金额`}
+                                      className="w-24 h-6 px-1.5 rounded border border-slate-300 text-right font-semibold tabular-nums"
+                                    />
+                                  </td>
+                                  <td className="py-1.5 px-2 text-right">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setOcrGroups((prev) =>
+                                          prev.map((g) =>
+                                            g.gid !== grp.gid ? g : { ...g, rows: g.rows.filter((x) => x.uid !== row.uid) }
+                                          )
+                                        )
+                                      }
+                                      className="text-slate-400 hover:text-red-600 cursor-pointer"
+                                      aria-label={`移除预览行 ${row.fund_code}`}
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
               {importMethod === 'manual' && (
                 <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1 sm:col-span-2 relative">
+                    <span className="font-semibold text-slate-600">模糊搜索基金（名称 / 6 位代码）</span>
+                    <input
+                      type="text"
+                      value={manualName}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setManualName(v);
+                        void handleManualFuzzySearch(v);
+                      }}
+                      placeholder="输入关键词或代码自动检索，例如：沪深300 / 005561"
+                      className="w-full h-8 px-2.5 rounded-md bg-slate-50 border border-slate-200 focus:border-blue-600 focus:bg-white focus:outline-none"
+                    />
+                    {manualSearchResults.length > 0 && (
+                      <div className="mt-1 border border-slate-200 rounded-md bg-white shadow-sm divide-y divide-slate-100 max-h-36 overflow-y-auto">
+                        {manualSearchResults.map((hit) => (
+                          <button
+                            key={hit.fund_code}
+                            type="button"
+                            onClick={() => {
+                              setManualCode(hit.fund_code);
+                              setManualName(hit.fund_name);
+                              setManualSearchResults([]);
+                            }}
+                            className="w-full px-2.5 py-1.5 text-left hover:bg-blue-50 flex items-center justify-between gap-2 cursor-pointer"
+                          >
+                            <span className="truncate font-medium text-slate-800">{hit.fund_name}</span>
+                            <span className="font-mono text-[11px] text-slate-500 shrink-0">{hit.fund_code}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                   <label className="space-y-1">
                     <span className="font-semibold text-slate-600">6 位基金代码 *</span>
                     <input
@@ -728,17 +1278,18 @@ export function DataCenterModal() {
                     />
                   </label>
                   <label className="space-y-1">
-                    <span className="font-semibold text-slate-600">基金名称（选填）</span>
+                    <span className="font-semibold text-slate-600">持有收益 (¥，选填反算成本)</span>
                     <input
-                      type="text"
-                      value={manualName}
-                      onChange={(e) => setManualName(e.target.value)}
-                      placeholder="留空自动补全"
-                      className="w-full h-8 px-2.5 rounded-md bg-slate-50 border border-slate-200 focus:border-blue-600 focus:bg-white focus:outline-none"
+                      type="number"
+                      step="0.01"
+                      value={manualPnl}
+                      onChange={(e) => setManualPnl(e.target.value)}
+                      placeholder="如 +260 或 -120"
+                      className="w-full h-8 px-2.5 rounded-md bg-slate-50 border border-slate-200 focus:border-blue-600 focus:bg-white focus:outline-none tabular-nums"
                     />
                   </label>
                   <label className="space-y-1">
-                    <span className="font-semibold text-slate-600">成本净值（选填）</span>
+                    <span className="font-semibold text-slate-600">当前参考净值</span>
                     <input
                       type="number"
                       step="0.0001"
@@ -780,17 +1331,28 @@ export function DataCenterModal() {
                 </div>
               )}
 
-              {/* 所见即所写：可编辑预览核对表（移动端双行防裁切卡片 + 桌面端标准表格） */}
-              {previewRows.length > 0 && importMethod !== 'manual' && (
+              {/* 文本导入预览核对表（所见即所写：支持 available_cash 与联动重算 shares） */}
+              {previewRows.length > 0 && importMethod === 'text' && (
                 <div className="border border-slate-200 rounded-md overflow-hidden" data-testid="import-preview-table">
-                  <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-1 text-[11px]">
+                  <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                     <span className="font-bold text-slate-800">解析核对表（勾选 {selectedCount} / {previewRows.length} 条写入）</span>
-                    <span className="text-slate-400">可改金额或删误识别行</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-slate-500">可用现金(¥)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={importCashInput}
+                        onChange={(e) => setImportCashInput(e.target.value)}
+                        placeholder="留空不改"
+                        className="w-24 h-6 px-1.5 rounded border border-slate-300 bg-white text-right tabular-nums"
+                      />
+                    </div>
                   </div>
-                  {/* 移动端紧凑双行卡片（零横向溢出，金额末位与删除按钮 100% 可见） */}
+                  {/* 移动端紧凑双行卡片 */}
                   <div className="sm:hidden max-h-60 overflow-y-auto divide-y divide-slate-100">
                     {previewRows.map((row) => (
-                      <div key={row.uid} className={`p-2.5 space-y-1.5 ${row.selected ? 'bg-white' : 'opacity-45 bg-slate-50'}`}>
+                      <div key={row.uid} className={`p-2.5 space-y-1.5 ${row.selected ? (row.is_questionable ? 'bg-amber-50/70' : 'bg-white') : 'opacity-45 bg-slate-50'}`}>
                         <div className="flex items-start justify-between gap-2">
                           <label className="flex items-start gap-2 min-w-0 cursor-pointer">
                             <input
@@ -805,7 +1367,9 @@ export function DataCenterModal() {
                             />
                             <div className="min-w-0">
                               <div className="text-xs font-semibold text-slate-900 leading-snug break-all">{row.fund_name}</div>
-                              <div className="text-[11px] font-mono text-slate-400">{row.fund_code}</div>
+                              <div className="text-[11px] font-mono text-slate-400">
+                                {row.fund_code} · {row.share_class}类
+                              </div>
                             </div>
                           </label>
                           <button
@@ -818,28 +1382,25 @@ export function DataCenterModal() {
                           </button>
                         </div>
                         <div className="flex items-center justify-between gap-2 pl-5">
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-[11px] text-slate-500">持有</span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setPreviewRows((prev) =>
-                                  prev.map((x) =>
-                                    x.uid === row.uid
-                                      ? { ...x, holding_days: x.holding_days < 7 ? 15 : x.holding_days < 30 ? 30 : 3 }
-                                      : x
-                                  )
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewRows((prev) =>
+                                prev.map((x) =>
+                                  x.uid === row.uid
+                                    ? { ...x, holding_days: x.holding_days < 7 ? 15 : x.holding_days < 30 ? 30 : 3 }
+                                    : x
                                 )
-                              }
-                              className={`px-1.5 py-0.5 rounded text-[10px] border cursor-pointer ${
-                                row.holding_days < 7
-                                  ? 'bg-red-50 text-red-700 border-red-200'
-                                  : 'bg-slate-50 text-slate-600 border-slate-200'
-                              }`}
-                            >
-                              {row.holding_days}天 ↻
-                            </button>
-                          </div>
+                              )
+                            }
+                            className={`px-1.5 py-0.5 rounded text-[10px] border cursor-pointer ${
+                              row.holding_days < 7
+                                ? 'bg-red-50 text-red-700 border-red-200'
+                                : 'bg-slate-50 text-slate-600 border-slate-200'
+                            }`}
+                          >
+                            {row.holding_days}天 ↻
+                          </button>
                           <NumericInput
                             min={0}
                             fallback={0}
@@ -847,7 +1408,7 @@ export function DataCenterModal() {
                             onChange={(val) =>
                               setPreviewRows((prev) =>
                                 prev.map((x) =>
-                                  x.uid === row.uid ? { ...x, market_value: Math.max(0, val) } : x
+                                  x.uid === row.uid ? recalcRowForMarketValue(x, val) : x
                                 )
                               )
                             }
@@ -858,13 +1419,13 @@ export function DataCenterModal() {
                       </div>
                     ))}
                   </div>
-                  {/* 桌面端 6 列核对表 */}
+                  {/* 桌面端核对表 */}
                   <div className="hidden sm:block max-h-52 overflow-y-auto overflow-x-auto">
                     <table className="w-full text-xs text-left tabular-nums">
                       <thead>
                         <tr className="border-b border-slate-100 text-slate-500 bg-white">
                           <th className="py-1.5 px-2.5 w-8">选</th>
-                          <th className="py-1.5 px-2">代码</th>
+                          <th className="py-1.5 px-2">代码 / 份额</th>
                           <th className="py-1.5 px-2">基金名称</th>
                           <th className="py-1.5 px-2 text-right">持有天数</th>
                           <th className="py-1.5 px-2 text-right">金额 (¥)</th>
@@ -873,7 +1434,7 @@ export function DataCenterModal() {
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {previewRows.map((row) => (
-                          <tr key={row.uid} className={row.selected ? '' : 'opacity-45 bg-slate-50'}>
+                          <tr key={row.uid} title={row.raw_line ? `原文：${row.raw_line}` : undefined} className={row.selected ? (row.is_questionable ? 'bg-amber-50/70' : '') : 'opacity-45 bg-slate-50'}>
                             <td className="py-1.5 px-2.5">
                               <input
                                 type="checkbox"
@@ -886,7 +1447,12 @@ export function DataCenterModal() {
                                 className="accent-blue-700"
                               />
                             </td>
-                            <td className="py-1.5 px-2 font-mono text-slate-700">{row.fund_code}</td>
+                            <td className="py-1.5 px-2 font-mono text-slate-700 whitespace-nowrap">
+                              {row.fund_code}
+                              <span className={`ml-1 px-1 rounded text-[9px] font-bold ${row.share_class === 'C' ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-800'}`}>
+                                {row.share_class}
+                              </span>
+                            </td>
                             <td className="py-1.5 px-2 text-slate-900 font-medium truncate max-w-[160px]">{row.fund_name}</td>
                             <td className="py-1.5 px-2 text-right">
                               <NumericInput
@@ -912,7 +1478,7 @@ export function DataCenterModal() {
                                 onChange={(val) =>
                                   setPreviewRows((prev) =>
                                     prev.map((x) =>
-                                      x.uid === row.uid ? { ...x, market_value: Math.max(0, val) } : x
+                                      x.uid === row.uid ? recalcRowForMarketValue(x, val) : x
                                     )
                                   )
                                 }

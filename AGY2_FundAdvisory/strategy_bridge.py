@@ -10,6 +10,7 @@ import pickle
 """
 
 import os
+import re
 import sys
 import sqlite3
 import json
@@ -35,6 +36,13 @@ from islands.island_ensemble import strategy_fn, PARAMS
 from islands import island_momentum, island_erp, island_breadth
 import runtime_paths
 from domain_models import CORE_STRATEGY_POOL, EXTENDED_FUND_CATALOG, SECTOR_FUND_SELECTION, HoldingBatch, FundHolding, HoldingItem
+from lookthrough_analyzer import (
+    find_sibling_a_class_code,
+    find_sibling_a_class_info,
+    infer_lock_period_days,
+    detect_dual_ac_holdings,
+    summarize_locked_holdings,
+)
 from valuation_engine import fetch_realtime_fund_quote, fetch_realtime_index_quote, replace_restricted_funds_with_alternatives
 from data_loader import DataLoader
 
@@ -118,7 +126,7 @@ INDEX_TO_FUND_MAP: Dict[str, Dict[str, Any]] = {
         "role_desc": "小盘高弹性进攻波段仓 (0申购费+满30天0赎回费)"
     },
     "H00905": {
-        "fund_code": "001053",
+        "fund_code": "006382",
         "fund_name": "华夏中证500ETF联接C",
         "share_class": "C",
         "company": "华夏基金",
@@ -141,9 +149,9 @@ FUND_TO_PROXY_INDEX: Dict[str, str] = {
     "005561": "H30269", "005562": "H30269",
     "100032": "H00922", "008682": "H00922",
     "000216": "AU9999", "000217": "AU9999",
-    "050025": "SPX_CNY", "001071": "SPX_CNY",
+    "050025": "SPX_CNY", "017641": "SPX_CNY",
     "011613": "STAR50_STITCH", "011612": "STAR50_STITCH",
-    "001053": "H00905", "161017": "H00905",
+    "006382": "H00905", "161017": "H00905",
     "016634": "H00852", "016633": "H00852",
     "013841": "STAR50_STITCH", "013840": "STAR50_STITCH",
     "007339": "H00300", "110020": "H00300"
@@ -172,20 +180,20 @@ BENCHMARK_INDICES_MAP: Dict[str, Dict[str, str]] = {
 # ─── 全市场 7 大类型桶 18 只高流动性金牌底池 (供 3~15 只动态调节与离线秒级兜底) ───
 UNIVERSE_18_CHAMPION_POOL: List[Dict[str, Any]] = [
     {"code": "002351", "name": "易方达裕祥回报债券A", "bucket": "纯债固收", "index_col": "H11009", "alpha": 0.015, "share_class": "A", "risk_level": 1, "tag": "百亿固收旗舰"},
-    {"code": "000086", "name": "工银信用纯债债券A", "bucket": "纯债固收", "index_col": "H11009", "alpha": 0.011, "share_class": "A", "risk_level": 1, "tag": "高高等级信用债"},
+    {"code": "000086", "name": "南方稳利1年持有期债券A", "bucket": "纯债固收", "index_col": "H11009", "alpha": 0.011, "share_class": "A", "risk_level": 1, "tag": "高高等级信用债"},
     {"code": "018757", "name": "睿远稳益增强30天持有C", "bucket": "固收增强", "index_col": "H11009", "alpha": 0.018, "share_class": "C", "risk_level": 1, "tag": "稳健固收+标杆"},
-    {"code": "001015", "name": "华夏国证自由现金流ETF联接A", "bucket": "红利价值", "index_col": "H30269", "alpha": 0.022, "share_class": "A", "risk_level": 2, "tag": "现金流奶牛"},
+    {"code": "001015", "name": "华夏沪深300指数增强A", "bucket": "宽基核心", "index_col": "H00300", "alpha": 0.022, "share_class": "A", "risk_level": 3, "tag": "沪深300增强"},
     {"code": "005561", "name": "创金合信中证红利低波A", "bucket": "红利价值", "index_col": "H30269", "alpha": 0.024, "share_class": "A", "risk_level": 2, "tag": "低波防御中枢"},
     {"code": "100032", "name": "富国中证红利指数增强A", "bucket": "红利价值", "index_col": "H00922", "alpha": 0.028, "share_class": "A", "risk_level": 2, "tag": "十倍分红常青树"},
     {"code": "090010", "name": "大成中证红利指数A", "bucket": "红利价值", "index_col": "H00922", "alpha": 0.021, "share_class": "A", "risk_level": 2, "tag": "高股息价值先锋"},
     {"code": "000216", "name": "华安黄金易(ETF联接)A", "bucket": "黄金商品", "index_col": "AU9999", "alpha": 0.005, "share_class": "A", "risk_level": 2, "tag": "抗通胀避险真金"},
     {"code": "004253", "name": "国泰黄金ETF联接C", "bucket": "黄金商品", "index_col": "AU9999", "alpha": 0.003, "share_class": "C", "risk_level": 2, "tag": "零申购费黄金"},
     {"code": "050025", "name": "博时标普500ETF联接A", "bucket": "海外QDII", "index_col": "SPX_CNY", "alpha": 0.012, "share_class": "A", "risk_level": 3, "tag": "美股核心宽基"},
-    {"code": "001071", "name": "摩根标普500指数(QDII)A", "bucket": "海外QDII", "index_col": "SPX_CNY", "alpha": 0.010, "share_class": "A", "risk_level": 3, "tag": "全球跨国龙头"},
+    {"code": "017641", "name": "摩根标普500指数(QDII)A", "bucket": "海外QDII", "index_col": "SPX_CNY", "alpha": 0.010, "share_class": "A", "risk_level": 3, "tag": "全球跨国龙头"},
     {"code": "110020", "name": "易方达沪深300ETF联接A", "bucket": "宽基核心", "index_col": "H00300", "alpha": 0.014, "share_class": "A", "risk_level": 3, "tag": "A股蓝筹核心"},
     {"code": "000478", "name": "建信中证500指数增强A", "bucket": "宽基核心", "index_col": "H00905", "alpha": 0.032, "share_class": "A", "risk_level": 3, "tag": "中盘量化增强"},
     {"code": "004194", "name": "招商中证1000指数增强A", "bucket": "成长小盘", "index_col": "H00852", "alpha": 0.045, "share_class": "A", "risk_level": 4, "tag": "小盘量化超额王"},
-    {"code": "011860", "name": "天弘中证1000指数增强A", "bucket": "成长小盘", "index_col": "H00852", "alpha": 0.038, "share_class": "A", "risk_level": 4, "tag": "高弹性量化精选"},
+    {"code": "011860", "name": "南方中证1000ETF发起联接A", "bucket": "成长小盘", "index_col": "H00852", "alpha": 0.038, "share_class": "A", "risk_level": 4, "tag": "中证1000联接"},
     {"code": "011612", "name": "华夏科创50ETF联接A", "bucket": "科技先锋", "index_col": "STAR50_STITCH", "alpha": 0.025, "share_class": "A", "risk_level": 5, "tag": "硬科技长钱底仓"},
     {"code": "011613", "name": "华夏科创50ETF联接C", "bucket": "科技先锋", "index_col": "STAR50_STITCH", "alpha": 0.022, "share_class": "C", "risk_level": 5, "tag": "波段科技先锋"},
     {"code": "013841", "name": "银华集成电路混合C", "bucket": "科技先锋", "index_col": "STAR50_STITCH", "alpha": 0.042, "share_class": "C", "risk_level": 5, "tag": "国产芯片算力锐矛"},
@@ -336,33 +344,33 @@ SECTOR_FUND_SELECTION_BY_TIER: Dict[str, Dict[str, Dict[str, Any]]] = {
             "target_weight_pct": 50.0,
             "alternatives": [
                 {"code": "002351", "name": "易方达裕祥回报债券A (冠军)", "share_class": "A", "tag": "百亿纯债旗舰 / 回撤极小"},
-                {"code": "000086", "name": "工银信用纯债债券A", "share_class": "A", "tag": "高信用等级债券标杆"},
+                {"code": "000086", "name": "南方稳利1年持有期债券A", "share_class": "A", "tag": "高信用等级债券标杆"},
                 {"code": "018757", "name": "睿远稳益增强30天持有C", "share_class": "C", "tag": "稀缺限购稳健债基"},
-                {"code": "002352", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
+                {"code": "017420", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
             ],
             "top_alternatives": [
-                {"code": "000086", "name": "工银信用纯债债券A", "share_class": "A", "tag": "高信用等级债券标杆"},
+                {"code": "000086", "name": "南方稳利1年持有期债券A", "share_class": "A", "tag": "高信用等级债券标杆"},
                 {"code": "018757", "name": "睿远稳益增强30天持有C", "share_class": "C", "tag": "稀缺限购稳健债基"},
-                {"code": "002352", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
+                {"code": "017420", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
             ]
         },
         "BOND_SHIELD_2": {
             "sector_id": "BOND_SHIELD_2",
             "sector_name": "高信用纯债避风港赛道 (分散副核)",
             "champion_code": "000086",
-            "champion_name": "工银信用纯债债券A",
+            "champion_name": "南方稳利1年持有期债券A",
             "champion_reason": "高信用等级债券标杆，与易方达裕祥形成双核固收防御，有效平滑单基金久期摩擦与流动性风险。",
             "target_weight_pct": 20.0,
             "alternatives": [
-                {"code": "000086", "name": "工银信用纯债债券A (冠军)", "share_class": "A", "tag": "高信用等级纯债标杆"},
+                {"code": "000086", "name": "南方稳利1年持有期债券A (冠军)", "share_class": "A", "tag": "高信用等级纯债标杆"},
                 {"code": "002351", "name": "易方达裕祥回报债券A", "share_class": "A", "tag": "百亿纯债旗舰"},
                 {"code": "018757", "name": "睿远稳益增强30天持有C", "share_class": "C", "tag": "稀缺限购稳健债基"},
-                {"code": "002352", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
+                {"code": "017420", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
             ],
             "top_alternatives": [
                 {"code": "002351", "name": "易方达裕祥回报债券A", "share_class": "A", "tag": "百亿纯债旗舰"},
                 {"code": "018757", "name": "睿远稳益增强30天持有C", "share_class": "C", "tag": "稀缺限购稳健债基"},
-                {"code": "002352", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
+                {"code": "017420", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
             ]
         },
         "LOW_VOL_DEFENSE": {
@@ -414,14 +422,14 @@ SECTOR_FUND_SELECTION_BY_TIER: Dict[str, Dict[str, Dict[str, Any]]] = {
             "target_weight_pct": 35.0,
             "alternatives": [
                 {"code": "002351", "name": "易方达裕祥回报债券A (冠军)", "share_class": "A", "tag": "百亿纯债旗舰 / 回撤极小"},
-                {"code": "000086", "name": "工银信用纯债债券A", "share_class": "A", "tag": "高信用等级债券标杆"},
+                {"code": "000086", "name": "南方稳利1年持有期债券A", "share_class": "A", "tag": "高信用等级债券标杆"},
                 {"code": "018757", "name": "睿远稳益增强30天持有C", "share_class": "C", "tag": "稀缺限购稳健债基"},
-                {"code": "002352", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
+                {"code": "017420", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
             ],
             "top_alternatives": [
-                {"code": "000086", "name": "工银信用纯债债券A", "share_class": "A", "tag": "高信用等级债券标杆"},
+                {"code": "000086", "name": "南方稳利1年持有期债券A", "share_class": "A", "tag": "高信用等级债券标杆"},
                 {"code": "018757", "name": "睿远稳益增强30天持有C", "share_class": "C", "tag": "稀缺限购稳健债基"},
-                {"code": "002352", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
+                {"code": "017420", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
             ]
         },
         "LOW_VOL_DEFENSE": {
@@ -490,14 +498,14 @@ SECTOR_FUND_SELECTION_BY_TIER: Dict[str, Dict[str, Dict[str, Any]]] = {
             "target_weight_pct": 6.0,
             "alternatives": [
                 {"code": "050025", "name": "博时标普500ETF联接A (冠军)", "share_class": "A", "tag": "美股大盘蓝筹基准 (单日限额500)"},
-                {"code": "001071", "name": "摩根标普500指数A (备选)", "share_class": "A", "tag": "大额不限购标普替代方案"},
-                {"code": "017436", "name": "华安纳斯达克100ETF联接A", "share_class": "A", "tag": "海外高科技成长跨市场"},
-                {"code": "006075", "name": "广发纳斯达克100ETF联接A", "share_class": "A", "tag": "美股硬核科技宽基对冲"}
+                {"code": "017641", "name": "摩根标普500指数A (备选)", "share_class": "A", "tag": "大额不限购标普替代方案"},
+                {"code": "017436", "name": "华宝纳斯达克精选股票发起式(QDII)A", "share_class": "A", "tag": "海外高科技成长跨市场"},
+                {"code": "270042", "name": "广发纳斯达克100ETF联接人民币(QDII)A", "share_class": "A", "tag": "美股硬核科技宽基对冲"}
             ],
             "top_alternatives": [
-                {"code": "001071", "name": "摩根标普500指数A (备选)", "share_class": "A", "tag": "大额不限购标普替代方案"},
-                {"code": "017436", "name": "华安纳斯达克100ETF联接A", "share_class": "A", "tag": "海外高科技成长跨市场"},
-                {"code": "006075", "name": "广发纳斯达克100ETF联接A", "share_class": "A", "tag": "美股硬核科技宽基对冲"}
+                {"code": "017641", "name": "摩根标普500指数A (备选)", "share_class": "A", "tag": "大额不限购标普替代方案"},
+                {"code": "017436", "name": "华宝纳斯达克精选股票发起式(QDII)A", "share_class": "A", "tag": "海外高科技成长跨市场"},
+                {"code": "270042", "name": "广发纳斯达克100ETF联接人民币(QDII)A", "share_class": "A", "tag": "美股硬核科技宽基对冲"}
             ]
         }
     },
@@ -568,14 +576,14 @@ SECTOR_FUND_SELECTION_BY_TIER: Dict[str, Dict[str, Dict[str, Any]]] = {
             "target_weight_pct": 12.0,
             "alternatives": [
                 {"code": "002351", "name": "易方达裕祥回报债券A (冠军)", "share_class": "A", "tag": "百亿纯债旗舰 / 回撤极小"},
-                {"code": "000086", "name": "工银信用纯债债券A", "share_class": "A", "tag": "高信用等级债券标杆"},
+                {"code": "000086", "name": "南方稳利1年持有期债券A", "share_class": "A", "tag": "高信用等级债券标杆"},
                 {"code": "018757", "name": "睿远稳益增强30天持有C", "share_class": "C", "tag": "稀缺限购稳健债基"},
-                {"code": "002352", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
+                {"code": "017420", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
             ],
             "top_alternatives": [
-                {"code": "000086", "name": "工银信用纯债债券A", "share_class": "A", "tag": "高信用等级债券标杆"},
+                {"code": "000086", "name": "南方稳利1年持有期债券A", "share_class": "A", "tag": "高信用等级债券标杆"},
                 {"code": "018757", "name": "睿远稳益增强30天持有C", "share_class": "C", "tag": "稀缺限购稳健债基"},
-                {"code": "002352", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
+                {"code": "017420", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
             ]
         },
         "GLOBAL_HEDGE": {
@@ -587,14 +595,14 @@ SECTOR_FUND_SELECTION_BY_TIER: Dict[str, Dict[str, Dict[str, Any]]] = {
             "target_weight_pct": 6.0,
             "alternatives": [
                 {"code": "050025", "name": "博时标普500ETF联接A (冠军)", "share_class": "A", "tag": "美股大盘蓝筹基准 (单日限额500)"},
-                {"code": "001071", "name": "摩根标普500指数A (备选)", "share_class": "A", "tag": "大额不限购标普替代方案"},
-                {"code": "017436", "name": "华安纳斯达克100ETF联接A", "share_class": "A", "tag": "海外高科技成长跨市场"},
-                {"code": "006075", "name": "广发纳斯达克100ETF联接A", "share_class": "A", "tag": "美股硬核科技宽基对冲"}
+                {"code": "017641", "name": "摩根标普500指数A (备选)", "share_class": "A", "tag": "大额不限购标普替代方案"},
+                {"code": "017436", "name": "华宝纳斯达克精选股票发起式(QDII)A", "share_class": "A", "tag": "海外高科技成长跨市场"},
+                {"code": "270042", "name": "广发纳斯达克100ETF联接人民币(QDII)A", "share_class": "A", "tag": "美股硬核科技宽基对冲"}
             ],
             "top_alternatives": [
-                {"code": "001071", "name": "摩根标普500指数A (备选)", "share_class": "A", "tag": "大额不限购标普替代方案"},
-                {"code": "017436", "name": "华安纳斯达克100ETF联接A", "share_class": "A", "tag": "海外高科技成长跨市场"},
-                {"code": "006075", "name": "广发纳斯达克100ETF联接A", "share_class": "A", "tag": "美股硬核科技宽基对冲"}
+                {"code": "017641", "name": "摩根标普500指数A (备选)", "share_class": "A", "tag": "大额不限购标普替代方案"},
+                {"code": "017436", "name": "华宝纳斯达克精选股票发起式(QDII)A", "share_class": "A", "tag": "海外高科技成长跨市场"},
+                {"code": "270042", "name": "广发纳斯达克100ETF联接人民币(QDII)A", "share_class": "A", "tag": "美股硬核科技宽基对冲"}
             ]
         }
     },
@@ -621,12 +629,12 @@ SECTOR_FUND_SELECTION_BY_TIER: Dict[str, Dict[str, Dict[str, Any]]] = {
         "MIDCAP_GROWTH": {
             "sector_id": "MIDCAP_GROWTH",
             "sector_name": "中盘风格成长轮动赛道",
-            "champion_code": "001053",
+            "champion_code": "006382",
             "champion_name": "华夏中证500ETF联接C",
             "champion_reason": "中盘成长风格代表，0申购费持有满30天免赎回费，精准捕捉大小盘风格切换脉冲。",
             "target_weight_pct": 18.0,
             "alternatives": [
-                {"code": "001053", "name": "华夏中证500ETF联接C (冠军)", "share_class": "C", "tag": "中盘风格轮动先锋"},
+                {"code": "006382", "name": "华夏中证500ETF联接C (冠军)", "share_class": "C", "tag": "中盘风格轮动先锋"},
                 {"code": "161017", "name": "富国中证500ETF联接A", "share_class": "A", "tag": "中证500指数增强A"},
                 {"code": "016634", "name": "富国中证1000ETF联接C", "share_class": "C", "tag": "小盘高弹性波段仓"},
                 {"code": "011613", "name": "华夏科创50ETF联接C", "share_class": "C", "tag": "硬科技宽基进攻"}
@@ -684,14 +692,14 @@ SECTOR_FUND_SELECTION_BY_TIER: Dict[str, Dict[str, Dict[str, Any]]] = {
             "target_weight_pct": 8.0,
             "alternatives": [
                 {"code": "002351", "name": "易方达裕祥回报债券A (冠军)", "share_class": "A", "tag": "百亿纯债旗舰"},
-                {"code": "000086", "name": "工银信用纯债债券A", "share_class": "A", "tag": "高信用等级纯债标杆"},
+                {"code": "000086", "name": "南方稳利1年持有期债券A", "share_class": "A", "tag": "高信用等级纯债标杆"},
                 {"code": "018757", "name": "睿远稳益增强30天持有C", "share_class": "C", "tag": "稀缺稳健固收增强"},
-                {"code": "002352", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购满30天免赎债基"}
+                {"code": "017420", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购满30天免赎债基"}
             ],
             "top_alternatives": [
-                {"code": "000086", "name": "工银信用纯债债券A", "share_class": "A", "tag": "高信用等级纯债标杆"},
+                {"code": "000086", "name": "南方稳利1年持有期债券A", "share_class": "A", "tag": "高信用等级纯债标杆"},
                 {"code": "018757", "name": "睿远稳益增强30天持有C", "share_class": "C", "tag": "稀缺稳健固收增强"},
-                {"code": "002352", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购满30天免赎债基"}
+                {"code": "017420", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购满30天免赎债基"}
             ]
         },
         "GLOBAL_HEDGE": {
@@ -703,13 +711,13 @@ SECTOR_FUND_SELECTION_BY_TIER: Dict[str, Dict[str, Dict[str, Any]]] = {
             "target_weight_pct": 6.0,
             "alternatives": [
                 {"code": "050025", "name": "博时标普500ETF联接A (冠军)", "share_class": "A", "tag": "美股大盘蓝筹基准 (单日限额500)"},
-                {"code": "001071", "name": "摩根标普500指数A (备选)", "share_class": "A", "tag": "大额不限购标普替代方案"},
-                {"code": "017436", "name": "华安纳斯达克100ETF联接A", "share_class": "A", "tag": "海外全球科技成长"},
+                {"code": "017641", "name": "摩根标普500指数A (备选)", "share_class": "A", "tag": "大额不限购标普替代方案"},
+                {"code": "017436", "name": "华宝纳斯达克精选股票发起式(QDII)A", "share_class": "A", "tag": "海外全球科技成长"},
                 {"code": "006075", "name": "广发纳斯达克100ETF联接A", "share_class": "A", "tag": "美股硬核科技宽基"}
             ],
             "top_alternatives": [
-                {"code": "001071", "name": "摩根标普500指数A (备选)", "share_class": "A", "tag": "大额不限购标普替代方案"},
-                {"code": "017436", "name": "华安纳斯达克100ETF联接A", "share_class": "A", "tag": "海外全球科技成长"},
+                {"code": "017641", "name": "摩根标普500指数A (备选)", "share_class": "A", "tag": "大额不限购标普替代方案"},
+                {"code": "017436", "name": "华宝纳斯达克精选股票发起式(QDII)A", "share_class": "A", "tag": "海外全球科技成长"},
                 {"code": "006075", "name": "广发纳斯达克100ETF联接A", "share_class": "A", "tag": "美股硬核科技宽基"}
             ]
         }
@@ -744,12 +752,12 @@ SECTOR_FUND_SELECTION_BY_TIER: Dict[str, Dict[str, Dict[str, Any]]] = {
             "alternatives": [
                 {"code": "016634", "name": "富国中证1000ETF联接C (冠军)", "share_class": "C", "tag": "小盘高弹性反弹先锋"},
                 {"code": "016633", "name": "富国中证1000ETF联接A", "share_class": "A", "tag": "中证1000A类"},
-                {"code": "001053", "name": "华夏中证500ETF联接C", "share_class": "C", "tag": "中盘成长风格分化"},
+                {"code": "006382", "name": "华夏中证500ETF联接C", "share_class": "C", "tag": "中盘成长风格分化"},
                 {"code": "011613", "name": "华夏科创50ETF联接C", "share_class": "C", "tag": "硬科技宽基进攻"}
             ],
             "top_alternatives": [
                 {"code": "016633", "name": "富国中证1000ETF联接A", "share_class": "A", "tag": "中证1000A类"},
-                {"code": "001053", "name": "华夏中证500ETF联接C", "share_class": "C", "tag": "中盘成长风格分化"},
+                {"code": "006382", "name": "华夏中证500ETF联接C", "share_class": "C", "tag": "中盘成长风格分化"},
                 {"code": "011613", "name": "华夏科创50ETF联接C", "share_class": "C", "tag": "硬科技宽基进攻"}
             ]
         },
@@ -819,13 +827,13 @@ SECTOR_FUND_SELECTION_BY_TIER: Dict[str, Dict[str, Dict[str, Any]]] = {
             "target_weight_pct": 5.0,
             "alternatives": [
                 {"code": "050025", "name": "博时标普500ETF联接A (冠军)", "share_class": "A", "tag": "美股大盘蓝筹基准 (单日限额500)"},
-                {"code": "001071", "name": "摩根标普500指数A (备选)", "share_class": "A", "tag": "大额不限购标普替代方案"},
-                {"code": "017436", "name": "华安纳斯达克100ETF联接A", "share_class": "A", "tag": "海外全球科技成长"},
+                {"code": "017641", "name": "摩根标普500指数A (备选)", "share_class": "A", "tag": "大额不限购标普替代方案"},
+                {"code": "017436", "name": "华宝纳斯达克精选股票发起式(QDII)A", "share_class": "A", "tag": "海外全球科技成长"},
                 {"code": "006075", "name": "广发纳斯达克100ETF联接A", "share_class": "A", "tag": "美股硬核科技宽基"}
             ],
             "top_alternatives": [
-                {"code": "001071", "name": "摩根标普500指数A (备选)", "share_class": "A", "tag": "大额不限购标普替代方案"},
-                {"code": "017436", "name": "华安纳斯达克100ETF联接A", "share_class": "A", "tag": "海外全球科技成长"},
+                {"code": "017641", "name": "摩根标普500指数A (备选)", "share_class": "A", "tag": "大额不限购标普替代方案"},
+                {"code": "017436", "name": "华宝纳斯达克精选股票发起式(QDII)A", "share_class": "A", "tag": "海外全球科技成长"},
                 {"code": "006075", "name": "广发纳斯达克100ETF联接A", "share_class": "A", "tag": "美股硬核科技宽基"}
             ]
         }
@@ -3100,7 +3108,7 @@ class StrategyBridge:
         try:
             from portfolio_manager import PortfolioManager
             _pm = PortfolioManager()
-            for _fc in ["011613", "001053", "007339"]:
+            for _fc in ["011613", "006382", "007339"]:
                 _crd = _pm.get_fund_smart_money_crowding(_fc)
                 if _crd.get("crowding_warning"):
                     crowding_warning = True
@@ -3714,6 +3722,481 @@ class StrategyBridge:
         cls._cached_backtest_df = result_df
         return result_df
 
+    @staticmethod
+    def find_sibling_a_class_code(code: str, fund_name: str = "") -> Optional[str]:
+        """通用同基 C→A 映射函数（懒加载 fund_catalog.parquet 缓存）。"""
+        return find_sibling_a_class_code(code, fund_name)
+
+    @staticmethod
+    def find_sibling_a_class_info(code: str, fund_name: str = "") -> Optional[Dict[str, str]]:
+        """通用同基 C→A 映射详情。"""
+        return find_sibling_a_class_info(code, fund_name)
+
+    @staticmethod
+    def detect_dual_ac_holdings(current_holdings: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """自动识别全组合所有「同基 A+C 双持」重复持仓对并给出合并建议。"""
+        return detect_dual_ac_holdings(current_holdings or {})
+
+    @staticmethod
+    def get_locked_holdings_summary(current_holdings: Dict[str, Any]) -> Dict[str, Any]:
+        """显式统计全组合封闭/持有锁定期基金数、锁仓金额、占比与逐只明细。"""
+        return summarize_locked_holdings(current_holdings or {})
+
+    _LAKEHOUSE_CODES_CACHE: Dict[str, Any] = {"mtime": -1.0, "codes": set()}
+
+    ASSET_CLASS_PROXY_COMPONENTS: Dict[str, List[Tuple[str, float]]] = {
+        "纯债固收": [("H11009", 1.0)],
+        "黄金对冲": [("AU9999", 1.0)],
+        "美股海外对冲": [("SPX_CNY", 1.0)],
+        "A股红利低波": [("H30269", 1.0)],
+        "A股红利高股息": [("H00922", 1.0)],
+        "科技成长进攻": [("STAR50_STITCH", 1.0)],
+        "中小盘成长": [("H00852", 1.0)],
+        "中盘均衡": [("H00905", 1.0)],
+        "固收+/稳健FOF": [("H00300", 0.25), ("H11009", 0.75)],
+        "多元均衡FOF": [("H00300", 0.50), ("H11009", 0.50)],
+        "核心蓝筹": [("H00300", 1.0)],
+        "港股价值均衡": [("H00922", 0.50), ("SPX_CNY", 0.50)],
+        "资源商品周期": [("AU9999", 0.50), ("H00922", 0.50)],
+        "主动权益/均衡混合": [("H00300", 0.50), ("H00905", 0.50)],
+    }
+
+    @classmethod
+    def _get_lakehouse_fund_codes(cls) -> set:
+        """轻量获取 269 精英真净值湖仓覆盖的基金代码集合（仅读 Parquet 列头，带 mtime 缓存）。"""
+        nav_p = runtime_paths.resolve_data_file("processed/market_elite_nav_matrix.parquet")
+        if nav_p.exists():
+            try:
+                mt = float(nav_p.stat().st_mtime)
+                if cls._LAKEHOUSE_CODES_CACHE.get("mtime") == mt and cls._LAKEHOUSE_CODES_CACHE.get("codes"):
+                    return set(cls._LAKEHOUSE_CODES_CACHE["codes"])
+                codes: set = set()
+                try:
+                    import pyarrow.parquet as pq
+                    schema = pq.read_schema(nav_p)
+                    for name in schema.names:
+                        s = str(name or "").replace(".OF", "").strip()
+                        if s.isdigit() and len(s) <= 6:
+                            codes.add(s.zfill(6))
+                except Exception:
+                    df_cols = pd.read_parquet(nav_p).columns
+                    for name in df_cols:
+                        s = str(name or "").replace(".OF", "").strip()
+                        if s.isdigit() and len(s) <= 6:
+                            codes.add(s.zfill(6))
+                cls._LAKEHOUSE_CODES_CACHE = {"mtime": mt, "codes": set(codes)}
+                return codes
+            except Exception:
+                pass
+        meta_p = runtime_paths.resolve_data_file("processed/market_elite_meta.parquet")
+        if meta_p.exists():
+            try:
+                df_m = pd.read_parquet(meta_p, columns=["fund_code"])
+                return {str(c).replace(".OF", "").strip().zfill(6) for c in df_m["fund_code"].dropna().tolist()}
+            except Exception:
+                pass
+        return set()
+
+    @classmethod
+    def compute_lakehouse_coverage_stats(cls, fund_weights: Optional[Dict[str, float]]) -> Dict[str, Any]:
+        """核算组合权重中命中 269 真净值湖仓 vs 非湖仓代理外推的比例与诚实提示。"""
+        if not fund_weights:
+            return {
+                "lakehouse_weight_pct": 0.0,
+                "proxy_fallback_ratio_pct": 100.0,
+                "proxy_extrapolated_warning": "⚠️ 组合权重为空，达标率与蒙特卡洛基于默认基准外推，仅供参考。",
+                "lakehouse_fund_count": 0,
+                "proxy_fund_count": 0,
+            }
+        tot_w = sum(float(v) for v in fund_weights.values() if float(v) > 0)
+        if tot_w <= 0:
+            tot_w = 1.0
+        lh_codes = cls._get_lakehouse_fund_codes()
+        lh_w = 0.0
+        proxy_w = 0.0
+        lh_cnt = 0
+        proxy_cnt = 0
+        for raw_c, raw_w in fund_weights.items():
+            fw = float(raw_w)
+            if fw <= 0:
+                continue
+            code = str(raw_c).replace(".OF", "").strip().zfill(6)
+            nw = fw / tot_w
+            if code in lh_codes:
+                lh_w += nw
+                lh_cnt += 1
+            else:
+                proxy_w += nw
+                proxy_cnt += 1
+        lh_pct = round(lh_w * 100.0, 2)
+        proxy_pct = round(proxy_w * 100.0, 2)
+        warning = ""
+        if proxy_pct > 50.0:
+            warning = (
+                f"⚠️ 超半数持仓（{proxy_pct:.1f}%）不在269真净值湖仓，"
+                "达标率与蒙特卡洛基于大类代理指数外推，仅供参考。"
+            )
+        return {
+            "lakehouse_weight_pct": lh_pct,
+            "proxy_fallback_ratio_pct": proxy_pct,
+            "proxy_extrapolated_warning": warning,
+            "lakehouse_fund_count": lh_cnt,
+            "proxy_fund_count": proxy_cnt,
+        }
+
+    @classmethod
+    def _resolve_fund_proxy_components(
+        cls,
+        fcode: str,
+        fund_name: str = "",
+        df_mat_cols: Optional[set] = None,
+    ) -> Tuple[List[Tuple[str, float]], str]:
+        """按 PortfolioManager.classify_fund_asset_class 将任意基金映射至真实大类代理指数（支持复合权重，绝不盲落 H00300）。"""
+        code = str(fcode or "").replace(".OF", "").strip().zfill(6)
+        asset_cls = "主动权益/均衡混合"
+        try:
+            from portfolio_manager import PortfolioManager
+            asset_cls = PortfolioManager.classify_fund_asset_class(code, fund_name)
+        except Exception:
+            try:
+                from lookthrough_analyzer import LookthroughAnalyzerMixin
+                asset_cls = LookthroughAnalyzerMixin.classify_fund_asset_class(code, fund_name)
+            except Exception:
+                asset_cls = "主动权益/均衡混合"
+
+        comps = list(cls.ASSET_CLASS_PROXY_COMPONENTS.get(asset_cls, [("H00300", 0.50), ("H00905", 0.50)]))
+        if df_mat_cols is not None:
+            valid_comps = [(c, w) for c, w in comps if c in df_mat_cols]
+            if not valid_comps:
+                valid_comps = [("H00300", 1.0)]
+            else:
+                sw = sum(w for _, w in valid_comps)
+                if sw > 0:
+                    valid_comps = [(c, w / sw) for c, w in valid_comps]
+            comps = valid_comps
+        return comps, asset_cls
+
+    @staticmethod
+    def _is_qdii_fund_strict(code: str, fund_name: str = "") -> bool:
+        """判断是否属于跨境 QDII（申赎在途 T+4~T+7，且物理不支持场外 0 在途转换）。"""
+        c = str(code or "").strip().zfill(6)
+        n = str(fund_name or "")
+        ft = ""
+        try:
+            from lookthrough_analyzer import _lookup_catalog_and_elite_meta
+            meta = _lookup_catalog_and_elite_meta(c)
+            if meta:
+                if not n or n == c:
+                    n = str(meta.get("fund_name") or "")
+                ft = str(meta.get("fund_type") or "")
+        except Exception:
+            pass
+        text = f"{n} {ft}".upper()
+        if "QDII" in text or "海外股票" in ft:
+            return True
+        # 标普道琼斯编制的中国A股指数（如"南方标普中国A股大盘红利低波50ETF联接"）属纯A股基金，非跨境QDII
+        if "A股" in n and "QDII" not in text:
+            return False
+        if any(k in n for k in ("标普500", "标普信息", "标普生物", "标普医疗", "标普油气", "标普消费", "纳斯达克", "纳指", "美股", "日经", "德国", "法国", "越南", "印度", "亚太", "全球", "美国", "海外")):
+            return True
+        return c in {"050025", "006075", "017641", "019305", "040046", "014978", "270042", "006479", "017436", "017437", "161125", "096001", "008401", "539002", "018147"}
+
+    @classmethod
+    def _is_qdii_or_hk_connect(cls, code: str, fund_name: str = "") -> bool:
+        """判断是否属于 QDII 或港股通/恒生/沪港深（场外物理不支持 0 在途基金转换）。"""
+        if cls._is_qdii_fund_strict(code, fund_name):
+            return True
+        c = str(code or "").strip().zfill(6)
+        n = str(fund_name or "")
+        try:
+            from lookthrough_analyzer import _lookup_catalog_and_elite_meta
+            meta = _lookup_catalog_and_elite_meta(c)
+            if meta and (not n or n == c):
+                n = str(meta.get("fund_name") or "")
+        except Exception:
+            pass
+        return any(k in n for k in ("港股通", "港股", "恒生", "恒科", "沪港深", "中概"))
+
+    @staticmethod
+    def _inspect_fund_quota_and_aum(code: str, fund_name: str = "") -> Dict[str, Any]:
+        """
+        统一读取实时申购配额与基金规模元数据，彻底堵住买前安检与 C→A 漏检漏洞：
+        - 同步检查 status 含 "暂停"/"封闭"、is_suspended、daily_limit <= 0、daily_limit < 100.0；
+        - 兼容 FundMetadataManager 的 aum（亿元→百万元）与 aum_million / liquidation_risk。
+        """
+        c = str(code or "").strip().zfill(6)
+        meta_p: Dict[str, Any] = {}
+        disk_meta: Dict[str, Any] = {}
+        quota_info: Dict[str, Any] = {}
+        try:
+            from portfolio_manager import CORE_STRATEGY_POOL, fetch_realtime_fund_quota
+            meta_p = dict(CORE_STRATEGY_POOL.get(c, {}) or {})
+            try:
+                quota_info = fetch_realtime_fund_quota(c, use_cache=True) or {}
+            except Exception:
+                quota_info = {}
+        except Exception:
+            pass
+        try:
+            from cache_manager import FundMetadataManager
+            disk_meta = FundMetadataManager.get_fund_metadata(c, cache_only=True) or {}
+        except Exception:
+            disk_meta = {}
+
+        status_str = str(quota_info.get("status") or disk_meta.get("purchase_status") or "").strip()
+        raw_lim = quota_info.get("daily_limit")
+        if raw_lim is None:
+            raw_lim = meta_p.get("daily_limit", 1e11)
+        try:
+            daily_limit = float(raw_lim if raw_lim is not None else 1e11)
+        except Exception:
+            daily_limit = 1e11
+
+        # 精确解析单基规模（单位：百万元）：兼容 aum_million / scale_million / aum(亿元)
+        aum_million = 500.0
+        raw_aum_m = disk_meta.get("aum_million")
+        if raw_aum_m is None:
+            raw_aum_m = disk_meta.get("scale_million")
+        if raw_aum_m is not None:
+            try:
+                v_m = float(raw_aum_m)
+                if v_m > 0:
+                    aum_million = v_m
+            except Exception:
+                pass
+        elif disk_meta.get("aum") is not None:
+            try:
+                v_yi = float(disk_meta.get("aum"))
+                if v_yi > 0:
+                    aum_million = round(v_yi * 100.0, 2)
+            except Exception:
+                pass
+        elif meta_p.get("aum_million") is not None:
+            try:
+                v_p = float(meta_p.get("aum_million"))
+                if v_p > 0:
+                    aum_million = v_p
+            except Exception:
+                pass
+
+        liquidation_risk = bool(disk_meta.get("liquidation_risk") or (0.0 < aum_million < 50.0))
+        is_suspended = bool(
+            quota_info.get("is_suspended")
+            or disk_meta.get("is_suspended")
+            or meta_p.get("is_suspended", False)
+            or ("暂停" in status_str)
+            or ("封闭" in status_str)
+            or daily_limit <= 0.0
+            or daily_limit < 100.0
+        )
+        mgr_days = disk_meta.get("manager_departure_days")
+        if mgr_days is None:
+            mgr_days = meta_p.get("manager_departure_days", None)
+        fb_code = str(meta_p.get("fallback_code", "") or "005561")
+        return {
+            "fund_code": c,
+            "fund_name": fund_name,
+            "status": status_str,
+            "daily_limit": daily_limit,
+            "is_suspended": is_suspended,
+            "aum_million": aum_million,
+            "liquidation_risk": liquidation_risk,
+            "meta_source": str(disk_meta.get("source") or ""),
+            "manager_departure_days": mgr_days,
+            "fallback_code": fb_code,
+        }
+
+    @staticmethod
+    def _extract_index_track_signature(code: str, fund_name: str = "") -> Optional[str]:
+        """提取同质化宽基/风格指数跟踪签名，用于 full_market_solved 同指数防空转。"""
+        c = str(code or "").strip().zfill(6)
+        n = str(fund_name or "").strip()
+        if not n or n == c:
+            try:
+                from lookthrough_analyzer import _lookup_catalog_and_elite_meta
+                meta = _lookup_catalog_and_elite_meta(c)
+                if meta and meta.get("fund_name"):
+                    n = str(meta["fund_name"])
+            except Exception:
+                pass
+        if not n:
+            return None
+        # 仅对指数/联接/指增等被动及准被动同赛道标的生效，避免误伤主动管理基金
+        is_idx_like = any(k in n for k in ("指数", "联接", "ETF", "增强", "50", "100", "300", "500", "1000", "红利低波", "中证红利", "上海金", "黄金"))
+        if not is_idx_like:
+            return None
+        if any(k in n for k in ("红利低波", "红利低波动")):
+            return "idx_dividend_low_vol"
+        if "中证红利" in n:
+            return "idx_csi_dividend"
+        if "沪深300" in n:
+            return "idx_hs300"
+        if "中证500" in n:
+            return "idx_csi500"
+        if "中证1000" in n:
+            return "idx_csi1000"
+        if "科创50" in n or "科创板50" in n:
+            return "idx_star50"
+        if "标普500" in n:
+            return "idx_sp500"
+        if "纳斯达克100" in n or "纳指100" in n:
+            return "idx_nasdaq100"
+        if "黄金" in n or "上海金" in n:
+            return "idx_gold"
+        return None
+
+    @classmethod
+    def detect_c_to_a_opportunities(
+        cls,
+        current_holdings: Dict[str, Any],
+        min_holding_days: int = 30,
+        min_market_value: float = 500.0,
+    ) -> List[Dict[str, Any]]:
+        """
+        全市场通用长期 C→A 省费置换机会扫描（基于 data/master/fund_catalog.parquet 懒加载缓存）：
+        - 对持有满 >=30 天且市值 >=¥500 的 C 类份额，匹配同管理人同主体真实 A 类 6 位代码；
+        - 按真实 1 折申购补差费率（默认 0.12%）核算转换费用并附带原价费率参考（1.2%）与回本周期月数；
+        - 逐项核查 4 道物理/安全硬闸门（暂停申购、极严限购、QDII/港股通、最短持有期封闭基金、迷你清盘高危基）
+          与深度浮亏（<-10%）/ 回本过长（>12月），显式写入 auto_switch_blocked 与 auto_switch_blocked_reason。
+        """
+        if not current_holdings:
+            return []
+        opps: List[Dict[str, Any]] = []
+        for raw_code, h in current_holdings.items():
+            code = str(raw_code or getattr(h, "fund_code", "")).strip().zfill(6)
+            mv = float(getattr(h, "market_value", 0.0) or 0.0)
+            if mv < float(min_market_value):
+                continue
+            fn = str(getattr(h, "fund_name", "") or code).strip()
+            sc = str(getattr(h, "share_class", "") or "").upper()
+            h_days = int(getattr(h, "holding_days", 0) or 0)
+            if hasattr(h, "batches") and h.batches:
+                h_days = min((int(getattr(b, "holding_days", 0) or 0) for b in h.batches), default=h_days)
+            if h_days < int(min_holding_days):
+                continue
+
+            # 通用目录查同基 A 类（无论 share_class 字段是否缺失，均可由目录名自动识别 C 类）
+            a_info = find_sibling_a_class_info(code, fn)
+            if not a_info:
+                continue
+            if sc and sc != "C" and a_info.get("source") != "fund_catalog":
+                continue
+
+            a_code = a_info["a_code"]
+            a_name = a_info["a_name"]
+            lp_days_c = infer_lock_period_days(code, fn)
+            lp_days_a = infer_lock_period_days(a_code, a_name)
+            lp_days = max(lp_days_c, lp_days_a)
+            is_locked = bool(lp_days_c > 0 and h_days < lp_days_c)
+            has_lock_period = bool(lp_days > 0)
+
+            fee_rate = 0.0025 if "债" in (a_info.get("c_name") or fn) else 0.004
+            est_save = round(mv * fee_rate, 2)
+            discounted_fee_rate = 0.0012  # 1 折申购补差费率默认 0.12%
+            full_fee_rate = 0.012         # 原价申购费率参考（如银行渠道 1.20%）
+            est_fee = round(mv * discounted_fee_rate, 2)
+            full_fee_est = round(mv * full_fee_rate, 2)
+            payback_months_discounted = round((est_fee / est_save) * 12.0, 1) if est_save > 0 else 999.0
+            payback_months_full = round((full_fee_est / est_save) * 12.0, 1) if est_save > 0 else 999.0
+
+            pnl = float(getattr(h, "floating_pnl", 0.0) or 0.0)
+            pnl_pct = float(getattr(h, "floating_pnl_pct", 0.0) or 0.0)
+            is_in_loss = bool(pnl < -1e-6)
+            is_deep_loss = bool(pnl_pct < -10.0)
+            is_long_payback = bool(payback_months_discounted > 12.0)
+            is_dual = bool(a_code in current_holdings and float(getattr(current_holdings[a_code], "market_value", 0.0) or 0.0) > 0.0)
+
+            # 4 道硬闸门核查：暂停申购 / 极严限购 / QDII或港股通 / 最短持有期封闭基 / 迷你清盘高危基
+            a_sec = cls._inspect_fund_quota_and_aum(a_code, a_name)
+            c_sec = cls._inspect_fund_quota_and_aum(code, fn)
+            hard_block_reasons: List[str] = []
+            soft_block_reasons: List[str] = []
+
+            if a_sec["is_suspended"]:
+                lim_s = f"限额¥{a_sec['daily_limit']:.2f}" if a_sec["daily_limit"] < 100.0 else (a_sec["status"] or "暂停申购")
+                hard_block_reasons.append(f"目标A类({a_code})暂停申购或限额过低({lim_s})")
+            else:
+                d_lim = float(a_sec["daily_limit"])
+                if d_lim > 0 and (d_lim < mv / 3.0 or (d_lim < 1000.0 and mv > d_lim * 3.0)):
+                    days_need = int((mv + d_lim - 1e-6) // d_lim) + (1 if (mv % d_lim) > 1e-6 else 0)
+                    hard_block_reasons.append(f"目标A类({a_code})极严限购(¥{d_lim:,.0f}/日，需拆单约{max(4, days_need)}天)")
+
+            if cls._is_qdii_or_hk_connect(code, fn) or cls._is_qdii_or_hk_connect(a_code, a_name):
+                hard_block_reasons.append("QDII/港股通标的物理不支持场外0在途基金转换")
+
+            if has_lock_period:
+                if is_locked:
+                    hard_block_reasons.append(f"当前尚处{lp_days}天封闭锁定期内(已持{h_days}天)")
+                else:
+                    hard_block_reasons.append(f"最短持有期封闭基金({lp_days}天)，转入A类将重新锁定且多不支持转换")
+
+            # 迷你清盘基拦截（同基 C/A 任一实测规模 < 5000 万或触及清盘预警线）
+            min_aum_m = min(
+                float(a_sec["aum_million"]) if a_sec["aum_million"] > 0 else 500.0,
+                float(c_sec["aum_million"]) if c_sec["aum_million"] > 0 else 500.0,
+            )
+            if a_sec["liquidation_risk"] or c_sec["liquidation_risk"] or min_aum_m < 50.0:
+                hard_block_reasons.append(f"迷你清盘高危基(规模约{min_aum_m:.1f}百万元<5000万清盘警戒线)")
+
+            caution = ""
+            if is_deep_loss or is_long_payback:
+                caution = "深度浮亏/回本周期过长，慎折腾"
+                soft_block_reasons.append(caution)
+
+            all_block_reasons = hard_block_reasons + soft_block_reasons
+            auto_switch_blocked = bool(all_block_reasons)
+            auto_switch_blocked_reason = "；".join(all_block_reasons)
+
+            if is_locked:
+                loss_tip = (
+                    f"🔒 当前尚处 {lp_days} 天封闭持有期内（已持 {h_days} 天），到期解锁前不可转换或赎回"
+                )
+            elif auto_switch_blocked:
+                loss_tip = (
+                    f"🛡️ 仅保留诊断提示（已拦截自动换仓）：{auto_switch_blocked_reason}"
+                )
+            elif is_in_loss:
+                loss_tip = (
+                    f"⚠️ 当前处于账面浮亏 {pnl_pct:.2f}%（约 -¥{abs(pnl):,.2f}），1折补差费约 ¥{est_fee:.2f}（回本约 {payback_months_discounted:.1f} 个月；原价1.2%约 ¥{full_fee_est:.2f}/回本 {payback_months_full:.1f} 月），建议确认长期持有再转换"
+                )
+            else:
+                loss_tip = (
+                    f"🟢 已满30天免赎回费，1折转换补差费约 ¥{est_fee:.2f}（约 {payback_months_discounted:.1f} 个月回本；银行原价1.2%约 ¥{full_fee_est:.2f}/回本 {payback_months_full:.1f} 月）"
+                )
+
+            opps.append({
+                "c_code": code,
+                "c_name": fn,
+                "a_code": a_code,
+                "a_name": a_name,
+                "market_value": round(mv, 2),
+                "holding_days": h_days,
+                "lock_period_days": lp_days,
+                "is_locked": is_locked,
+                "has_lock_period": has_lock_period,
+                "floating_pnl": round(pnl, 2),
+                "floating_pnl_pct": round(pnl_pct, 2),
+                "is_in_floating_loss": is_in_loss,
+                "is_deep_floating_loss": is_deep_loss,
+                "annual_fee_rate_pct": round(fee_rate * 100.0, 2),
+                "estimated_annual_fee_saving": est_save,
+                "est_fee": est_fee,
+                "discounted_fee_rate_pct": round(discounted_fee_rate * 100.0, 2),
+                "full_fee_rate_pct": round(full_fee_rate * 100.0, 2),
+                "full_fee_est": full_fee_est,
+                "payback_months_discounted": payback_months_discounted,
+                "payback_months_full": payback_months_full,
+                "caution": caution,
+                "auto_switch_blocked": auto_switch_blocked,
+                "hard_switch_blocked": bool(hard_block_reasons),
+                "auto_switch_blocked_reason": auto_switch_blocked_reason,
+                "is_dual_ac_held": is_dual,
+                "loss_caution_tip": loss_tip,
+            })
+
+        opps.sort(key=lambda x: x["market_value"], reverse=True)
+        return opps
+
     @classmethod
     def generate_ai_rebalance_orders(
         cls,
@@ -3766,6 +4249,19 @@ class StrategyBridge:
             except Exception:
                 pending_take_profit = None
 
+        # 全市场通用体检前置：扫描所有 C→A 省费机会、同基 A+C 双持对与封闭锁定期统计
+        c_to_a_opportunities = cls.detect_c_to_a_opportunities(current_holdings)
+        opp_by_c_code = {op["c_code"]: op for op in c_to_a_opportunities}
+        dual_ac_holdings = detect_dual_ac_holdings(current_holdings)
+        locked_holdings_summary = summarize_locked_holdings(current_holdings)
+
+        # 解析实盘调仓场景模式与新增/提现资金参数 (R3)
+        scenario_mode = kwargs.get("scenario_mode", "standard")
+        new_cash_amount = float(kwargs.get("new_cash_amount", 0.0) or 0.0)
+        withdraw_cash_amount = float(kwargs.get("withdraw_cash_amount", 0.0) or 0.0)
+        freeze_reserved_cash = bool(kwargs.get("freeze_reserved_cash", True))
+        core_anchor_code = kwargs.get("core_anchor_code")
+
         c_replace = kwargs.get("c_replace")
         if c_replace is None:
             try:
@@ -3773,13 +4269,14 @@ class StrategyBridge:
                 c_replace = st.session_state.get("tab2_c_replace")
             except Exception:
                 c_replace = None
+
+        is_combat29 = (getattr(pm, "ledger_id", "") == "combat_29_funds") or (
+            "011613" in current_holdings and "110020" in current_holdings and len(current_holdings) == 29
+        )
         if not c_replace and target_weights_funds:
-            # combat_29_funds 在非空目标权重调仓下默认激活 c_replace="011613"（若持有 011613 且满30天免赎或属于 combat_29 实战账本）
+            # 保持 combat_29_funds 兼容：若持有 011613 且满30天免赎或属于 combat_29 实战账本则激活
             h_1613 = current_holdings.get("011613")
             h_days_1613 = getattr(h_1613, "holding_days", 0) if h_1613 else 0
-            is_combat29 = (getattr(pm, "ledger_id", "") == "combat_29_funds") or (
-                "011613" in current_holdings and "110020" in current_holdings and len(current_holdings) >= 20
-            )
             if (is_combat29 and "011613" in current_holdings) or ("011613" in current_holdings and h_days_1613 >= 30):
                 c_replace = "011613"
 
@@ -3797,41 +4294,118 @@ class StrategyBridge:
                 else:
                     target_weights_funds[shield_code] = cut_tw
 
-        a_replace_target = None
-        if c_replace and target_weights_funds:
-            c_code_clean = str(c_replace).strip().zfill(6)
-            A_C_PAIR_MAP = {
-                "011613": "011612", "011612": "011613",
-                "005562": "005561", "005561": "005562",
-                "002352": "002351", "002351": "002352",
-                "000217": "000216", "000216": "000217",
-                "013841": "008888", "013403": "013402"
-            }
-            a_replace_target = A_C_PAIR_MAP.get(c_code_clean, "011612")
-            c_w = target_weights_funds.pop(c_code_clean, 0.0)
-            if c_w <= 0.0 and c_code_clean in current_holdings:
-                # 若目标权重池尚未包含对应的 A 类置换标的，则按当前 C 类市值占比迁入并归一化；若已包含则避免重复叠加
-                if target_weights_funds.get(a_replace_target, 0.0) <= 0.0:
-                    tot_eq_calc = sum(getattr(h, 'market_value', 0.0) for h in current_holdings.values()) + available_cash
-                    c_mv = getattr(current_holdings[c_code_clean], 'market_value', 0.0)
-                    c_w = round(c_mv / tot_eq_calc, 4) if tot_eq_calc > 0 else 0.0
-                    target_weights_funds[a_replace_target] = round(target_weights_funds.get(a_replace_target, 0.0) + c_w, 4)
-                    w_tot = sum(target_weights_funds.values())
-                    if w_tot > 0:
-                        target_weights_funds = {k: round(v / w_tot, 4) for k, v in target_weights_funds.items()}
-            elif c_w > 0.0:
-                target_weights_funds[a_replace_target] = round(target_weights_funds.get(a_replace_target, 0.0) + c_w, 4)
+        # 构建通用多组 C→A 映射表 c_replace_pairs: {c_code -> a_code}
+        A_C_PAIR_MAP = {
+            "011613": "011612", "011612": "011613",
+            "005562": "005561", "005561": "005562",
+            "017420": "002351", "002351": "017420",
+            "000217": "000216", "000216": "000217",
+            "013841": "008888", "013403": "013402",
+        }
+        c_replace_pairs: Dict[str, str] = {}
+        explicit_c_codes: List[str] = []
+        if c_replace:
+            if isinstance(c_replace, (list, tuple, set)):
+                explicit_c_codes = [str(x).strip().zfill(6) for x in c_replace if str(x).strip()]
+            else:
+                explicit_c_codes = [str(c_replace).strip().zfill(6)]
 
-        # ── G23 碎片尾仓防逆向加仓硬约束 (市值 < 200 元且已满免赎期的碎片尾仓强制清零目标占比) ──
+        for c_code_clean in explicit_c_codes:
+            h_obj = current_holdings.get(c_code_clean)
+            h_fn = getattr(h_obj, "fund_name", "") if h_obj is not None else ""
+            a_tgt = find_sibling_a_class_code(c_code_clean, h_fn) or A_C_PAIR_MAP.get(c_code_clean)
+            if not a_tgt or a_tgt == c_code_clean:
+                continue
+            op_meta = opp_by_c_code.get(c_code_clean)
+            if op_meta:
+                # 物理/安全硬闸门一律拦截（暂停申购、极严限购、QDII/港股通、锁定期封闭基、迷你清盘基）
+                if op_meta.get("hard_switch_blocked"):
+                    continue
+                # 非 combat_29 显式兼容场景下，深度浮亏/回本过长同样不自动塞进 PRIORITY_1_SWITCH
+                if op_meta.get("auto_switch_blocked") and not (is_combat29 and c_code_clean == "011613"):
+                    continue
+            else:
+                # 即使未入 opps（如 <500 或 <30d），显式传入时仍校验目标 A 类硬闸门
+                mv_exp = float(getattr(h_obj, "market_value", 0.0) or 0.0) if h_obj else 0.0
+                a_sec_exp = cls._inspect_fund_quota_and_aum(a_tgt, "")
+                c_sec_exp = cls._inspect_fund_quota_and_aum(c_code_clean, h_fn)
+                lp_exp = max(infer_lock_period_days(c_code_clean, h_fn), infer_lock_period_days(a_tgt, ""))
+                d_lim_exp = float(a_sec_exp["daily_limit"])
+                if (
+                    a_sec_exp["is_suspended"]
+                    or (d_lim_exp > 0 and (d_lim_exp < mv_exp / 3.0 or (d_lim_exp < 1000.0 and mv_exp > d_lim_exp * 3.0)))
+                    or cls._is_qdii_or_hk_connect(c_code_clean, h_fn)
+                    or cls._is_qdii_or_hk_connect(a_tgt, "")
+                    or lp_exp > 0
+                    or a_sec_exp["liquidation_risk"]
+                    or c_sec_exp["liquidation_risk"]
+                ):
+                    continue
+            c_replace_pairs[c_code_clean] = a_tgt
+
+        # 全市场通用自动 C→A 覆盖（非 combat_29_funds 且 standard 模式）：
+        # 必须 100% 通过 4 道硬闸门 + 深度浮亏/回本周期校验，未通过者仅保留在 c_to_a_opportunities 诊断列表！
+        auto_c_replace = bool(kwargs.get("auto_c_replace", True))
+        if auto_c_replace and scenario_mode == "standard" and target_weights_funds and not is_combat29:
+            for op in c_to_a_opportunities:
+                if op.get("is_locked") or op.get("auto_switch_blocked"):
+                    continue
+                cc = op["c_code"]
+                ac = op["a_code"]
+                if cc in target_weights_funds or op.get("is_dual_ac_held"):
+                    c_replace_pairs[cc] = ac
+
+        a_to_c_sources: Dict[str, List[str]] = {}
+        c_replace_exact_sell: Dict[str, float] = {}
+        c_replace_exact_fee: Dict[str, float] = {}
+        if c_replace_pairs and target_weights_funds:
+            tot_eq_calc = sum(float(getattr(h, "market_value", 0.0) or 0.0) for h in current_holdings.values()) + float(available_cash or 0.0)
+            need_renorm = False
+            locked_c_replace_a_weights: Dict[str, float] = {}
+            for c_code_clean, a_tgt in list(c_replace_pairs.items()):
+                a_to_c_sources.setdefault(a_tgt, []).append(c_code_clean)
+                c_mv = float(getattr(current_holdings[c_code_clean], "market_value", 0.0) or 0.0) if c_code_clean in current_holdings else 0.0
+                c_fee = round(c_mv * 0.0012, 2)
+                c_replace_exact_sell[c_code_clean] = round(c_mv, 2)
+                c_replace_exact_fee[c_code_clean] = c_fee
+                c_w = target_weights_funds.pop(c_code_clean, 0.0)
+                if c_w <= 0.0 and c_code_clean in current_holdings:
+                    if target_weights_funds.get(a_tgt, 0.0) <= 0.0 or c_code_clean in explicit_c_codes:
+                        c_w = round(c_mv / tot_eq_calc, 4) if tot_eq_calc > 0 else 0.0
+                        if c_w > 0.0:
+                            target_weights_funds[a_tgt] = round(target_weights_funds.get(a_tgt, 0.0) + c_w, 4)
+                            need_renorm = True
+                elif c_w > 0.0:
+                    target_weights_funds[a_tgt] = round(target_weights_funds.get(a_tgt, 0.0) + c_w, 4)
+                if c_mv > 0 and tot_eq_calc > 0:
+                    locked_c_replace_a_weights[a_tgt] = round(locked_c_replace_a_weights.get(a_tgt, 0.0) + c_mv / tot_eq_calc, 4)
+            # 禁止 need_renorm 缩水 c_replace 等额转换份额：只对非转换目标的剩余权重做归一化
+            if need_renorm:
+                w_tot = sum(target_weights_funds.values())
+                if w_tot > 1.0 + 1e-4:
+                    fixed_sum = sum(target_weights_funds.get(k, 0.0) for k in a_to_c_sources)
+                    other_keys = [k for k in target_weights_funds if k not in a_to_c_sources]
+                    other_sum = sum(target_weights_funds[k] for k in other_keys)
+                    rem_budget = max(0.0, 1.0 - fixed_sum)
+                    if other_keys and other_sum > 0 and rem_budget > 0:
+                        for k in other_keys:
+                            target_weights_funds[k] = round(target_weights_funds[k] / other_sum * rem_budget, 4)
+                    elif w_tot > 0 and not other_keys:
+                        target_weights_funds = {k: round(v / w_tot, 4) for k, v in target_weights_funds.items()}
+
+        # ── G23 碎片尾仓防逆向加仓硬约束 (市值 < 200 元且已满免赎期且未处封闭锁定期的碎片尾仓强制清零目标占比) ──
         released_tail_weight = 0.0
         for code_t, h_t in current_holdings.items():
-            if a_replace_target and code_t == a_replace_target:
+            if code_t in a_to_c_sources:
                 continue  # C转A目标标的承接替换资金，绝不能被尾仓逻辑清空！
-            mv_t = getattr(h_t, 'market_value', 0.0)
-            h_days_t = getattr(h_t, 'holding_days', 400)
+            mv_t = float(getattr(h_t, 'market_value', 0.0) or 0.0)
+            fn_t = str(getattr(h_t, 'fund_name', '') or code_t)
+            h_days_t = int(getattr(h_t, 'holding_days', 400) or 0)
             if hasattr(h_t, 'batches') and h_t.batches:
-                h_days_t = min((getattr(b, 'holding_days', 400) for b in h_t.batches), default=400)
-            if 0 < mv_t < 200.0 and h_days_t >= 7:
+                h_days_t = min((int(getattr(b, 'holding_days', 400) or 0) for b in h_t.batches), default=400)
+            lp_days_t = infer_lock_period_days(code_t, fn_t)
+            is_locked_t = bool(lp_days_t > 0 and 0 <= h_days_t < lp_days_t)
+            if 0 < mv_t < 200.0 and h_days_t >= 7 and not is_locked_t:
                 if code_t in target_weights_funds:
                     w_rel = target_weights_funds.pop(code_t, 0.0)
                     released_tail_weight += w_rel
@@ -3853,19 +4427,93 @@ class StrategyBridge:
                     target_weights_funds.get("002351", 0.0) + target_weights_funds.pop("000086", 0.0), 4
                 )
 
-        # 解析实盘调仓场景模式与新增/提现资金参数 (R3)
-        scenario_mode = kwargs.get("scenario_mode", "standard")
-        new_cash_amount = float(kwargs.get("new_cash_amount", 0.0) or 0.0)
-        withdraw_cash_amount = float(kwargs.get("withdraw_cash_amount", 0.0) or 0.0)
-        freeze_reserved_cash = bool(kwargs.get("freeze_reserved_cash", True))
-        core_anchor_code = kwargs.get("core_anchor_code")
+        # ── P1 同指数/同细分类等价持仓防空转（如已重仓红利低波A 005561 而目标推荐另一只红利低波A 008114）──
+        same_index_churn_avoided: List[Dict[str, Any]] = []
+        same_index_held_notes: Dict[str, str] = {}
+        if scenario_mode == "standard" and not bool(kwargs.get("disable_same_index_guard", False)) and current_holdings and target_weights_funds:
+            _tot_mv_sig = sum(float(getattr(hx, "market_value", 0.0) or 0.0) for hx in current_holdings.values()) + float(available_cash or 0.0)
+            if _tot_mv_sig > 0:
+                held_by_sig: Dict[str, List[Tuple[str, Any, float]]] = {}
+                for hc, hobj in current_holdings.items():
+                    if hc in c_replace_pairs:
+                        continue
+                    hmv = float(getattr(hobj, "market_value", 0.0) or 0.0)
+                    if hmv < 1000.0 or (hmv / _tot_mv_sig) < 0.03:
+                        continue
+                    hfn = str(getattr(hobj, "fund_name", "") or hc)
+                    sig = cls._extract_index_track_signature(hc, hfn)
+                    if sig:
+                        held_by_sig.setdefault(sig, []).append((hc, hobj, hmv))
 
-        # 若未提供 pm 实例，自动根据当前持仓与资金构造临时 PortfolioManager 驱动场景推演
+                for sig_k in held_by_sig:
+                    held_by_sig[sig_k].sort(key=lambda x: x[2], reverse=True)
+
+                for tgt_c in list(target_weights_funds.keys()):
+                    if tgt_c in a_to_c_sources:
+                        continue
+                    h_tgt = current_holdings.get(tgt_c)
+                    mv_tgt = float(getattr(h_tgt, "market_value", 0.0) or 0.0) if h_tgt else 0.0
+                    if mv_tgt >= 200.0:
+                        continue  # 已持有该目标基，无需替换
+                    tgt_name = ""
+                    try:
+                        from lookthrough_analyzer import _lookup_catalog_and_elite_meta
+                        _tm = _lookup_catalog_and_elite_meta(tgt_c)
+                        tgt_name = str(_tm.get("fund_name") or "")
+                    except Exception:
+                        tgt_name = ""
+                    tgt_sig = cls._extract_index_track_signature(tgt_c, tgt_name)
+                    if not tgt_sig or tgt_sig not in held_by_sig:
+                        continue
+                    tgt_sc = "C" if (tgt_name.endswith("C") or tgt_c.endswith("3") or tgt_c.endswith("7")) else "A"
+                    # 寻找同指数且份额类别等价（如 A 对 A，或已持低费 A 对目标 C）的重仓存量标的
+                    matched_held = None
+                    for hc, hobj, hmv in held_by_sig[tgt_sig]:
+                        if hc == tgt_c:
+                            continue
+                        hsc = str(getattr(hobj, "share_class", "A") or "A").upper()
+                        # 若已持 C 而目标是同指数 A 且有意省费，不阻断；同为 A 或同为 C 或已持 A 目标 C 则属等价空转
+                        if hsc == "C" and tgt_sc == "A":
+                            continue
+                        matched_held = (hc, hobj, hmv, hsc)
+                        break
+                    if not matched_held:
+                        continue
+                    hc, hobj, hmv, hsc = matched_held
+                    h_days_h = int(getattr(hobj, "holding_days", 0) or 0)
+                    if hasattr(hobj, "batches") and hobj.batches:
+                        h_days_h = min((int(getattr(b, "holding_days", 0) or 0) for b in hobj.batches), default=h_days_h)
+                    sell_fee_r = 0.005 if ((hsc == "A" and h_days_h < 180) or (hsc == "C" and h_days_h < 30)) else 0.0
+                    buy_fee_r = 0.0015 if tgt_sc == "A" else 0.0
+                    transit_r = 0.0030 if cls._is_qdii_fund_strict(hc, getattr(hobj, "fund_name", "")) else 0.0015
+                    total_friction_r = sell_fee_r + buy_fee_r + transit_r
+                    est_annual_gain_r = 0.0005  # 同指数同份额默认费率/跟踪微差约 5bps
+                    if total_friction_r > est_annual_gain_r:
+                        w_move = target_weights_funds.pop(tgt_c, 0.0)
+                        target_weights_funds[hc] = round(target_weights_funds.get(hc, 0.0) + w_move, 4)
+                        est_saved_yuan = round(min(hmv, w_move * _tot_mv_sig) * (sell_fee_r + buy_fee_r), 2)
+                        note_str = (
+                            f"♻️【同指数防空转保护】目标推荐同跟踪标的 {tgt_c}({tgt_name or tgt_c})，"
+                            f"但双向换仓摩擦({total_friction_r*100:.2f}%)高于预期增益，已自动保留存量 {hc} 免折腾（预计省显性费约 ¥{est_saved_yuan:,.2f}）"
+                        )
+                        same_index_held_notes[hc] = note_str
+                        same_index_churn_avoided.append({
+                            "held_code": hc,
+                            "held_name": str(getattr(hobj, "fund_name", "") or hc),
+                            "replaced_target_code": tgt_c,
+                            "replaced_target_name": tgt_name or tgt_c,
+                            "index_signature": tgt_sig,
+                            "friction_rate_pct": round(total_friction_r * 100.0, 2),
+                            "est_friction_saved_yuan": est_saved_yuan,
+                            "reason": note_str,
+                        })
+
+        # 若未提供 pm 实例，自动根据当前持仓深拷贝构造临时 PortfolioManager（严禁原地篡改调用方持仓）
         if pm is None:
             try:
                 from portfolio_manager import PortfolioManager
-                pm = PortfolioManager()
-                pm.holdings = dict(current_holdings)
+                pm = PortfolioManager(db_path=":memory:", ledger_json_path="temp_rebalance_sandbox.json")
+                pm.holdings = copy.deepcopy(current_holdings)
                 pm.available_cash = float(available_cash)
                 pm._recalculate_totals()
             except Exception:
@@ -4013,6 +4661,15 @@ class StrategyBridge:
                     safe_shares = total_holding_shares
 
             # 判定动作与路由（区分四大场景模式）
+            is_tail_item = False
+            is_c_replace_item = False
+            c_replace_target_code = ""
+            safety_blocked = False
+            is_qdii_item = cls._is_qdii_fund_strict(code, fund_name)
+            settlement_days_hint = "T+4~T+7" if is_qdii_item else ""
+            c_switch_fee_meta: Dict[str, Any] = {}
+            lp_days_cur = infer_lock_period_days(code, fund_name)
+            is_lock_period_active = bool(lp_days_cur > 0 and 0 <= h_holding_days < lp_days_cur)
             if scenario_mode == "new_cash_only":
                 # 新资注入免赎补仓：卖出严格为 0，零赎回费，仅增量买入补短板
                 target_equity_new = total_market_val + new_cash_amount
@@ -4037,19 +4694,30 @@ class StrategyBridge:
                     t_w = round(mv / target_equity_new, 4) if target_equity_new > 0 else c_w
                     diff_w = round(t_w - c_w, 4)
             elif scenario_mode == "withdraw_cash_only":
-                # 智能低损耗提现：买入严格为 0，按免赎优先级赎回，严禁卖出<7天标的
+                # 智能低损耗提现：买入严格为 0，按免赎优先级赎回，严禁卖出<7天及锁定期内标的
                 target_equity_wd = max(1.0, total_market_val - withdraw_cash_amount)
                 if code in sell_action_map:
-                    s_act = sell_action_map[code]
-                    s_amt = float(s_act["amount"])
-                    action = "SELL"
-                    diff_amount = -s_amt
-                    est_fee = float(s_act.get("redemption_fee", round(s_amt * 0.005, 2)))
-                    route_code = routes_by_code.get(code, ("SELL_TO_CASH", est_fee))[0]
-                    action_text = f"建议减仓 -¥{s_amt:,.2f}"
-                    safety_warning = s_act.get("staged_advice", "【智能低损耗提现】优先级排布卖出，规避惩罚费率")
-                    t_w = round(max(0.0, mv - s_amt) / target_equity_wd, 4)
-                    diff_w = round(t_w - c_w, 4)
+                    if is_lock_period_active:
+                        action = "HOLD"
+                        diff_amount = 0.0
+                        est_fee = 0.0
+                        route_code = "NO_ACTION"
+                        safety_blocked = True
+                        action_text = f"封闭锁定期拦截 (已持{h_holding_days}/{lp_days_cur}天)"
+                        safety_warning = f"🔒【封闭锁定期拦截】该基金含 {lp_days_cur} 天封闭持有期（当前已持 {h_holding_days} 天），锁定期内不可赎回，已阻断提现卖出！"
+                        t_w = round(mv / target_equity_wd, 4)
+                        diff_w = round(t_w - c_w, 4)
+                    else:
+                        s_act = sell_action_map[code]
+                        s_amt = float(s_act["amount"])
+                        action = "SELL"
+                        diff_amount = -s_amt
+                        est_fee = float(s_act.get("redemption_fee", round(s_amt * 0.005, 2)))
+                        route_code = routes_by_code.get(code, ("SELL_TO_CASH", est_fee))[0]
+                        action_text = f"建议减仓 -¥{s_amt:,.2f}"
+                        safety_warning = s_act.get("staged_advice", "【智能低损耗提现】优先级排布卖出，规避惩罚费率")
+                        t_w = round(max(0.0, mv - s_amt) / target_equity_wd, 4)
+                        diff_w = round(t_w - c_w, 4)
                 else:
                     action = "HOLD"
                     diff_amount = 0.0
@@ -4066,16 +4734,27 @@ class StrategyBridge:
             elif scenario_mode == "sweep_tail_and_c_class":
                 # 尾部碎片与C类一键归拢
                 if code in sell_action_map:
-                    s_act = sell_action_map[code]
-                    s_amt = float(s_act["amount"])
-                    action = "SELL"
-                    diff_amount = -s_amt
-                    est_fee = float(s_act.get("redemption_fee", round(s_amt * 0.005, 2)))
-                    route_code = "SELL_TO_CASH"
-                    action_text = f"建议减仓 -¥{s_amt:,.2f}"
-                    safety_warning = s_act.get("staged_advice", "【碎片与C类归拢】尾部碎片及高费率C类清仓，资金集中流入核心底仓")
-                    t_w = 0.0
-                    diff_w = round(t_w - c_w, 4)
+                    if is_lock_period_active:
+                        action = "HOLD"
+                        diff_amount = 0.0
+                        est_fee = 0.0
+                        route_code = "NO_ACTION"
+                        safety_blocked = True
+                        action_text = f"封闭锁定期拦截 (已持{h_holding_days}/{lp_days_cur}天)"
+                        safety_warning = f"🔒【封闭锁定期拦截】该基金含 {lp_days_cur} 天封闭持有期（当前已持 {h_holding_days} 天），到期解锁前不可清仓！"
+                        t_w = c_w
+                        diff_w = 0.0
+                    else:
+                        s_act = sell_action_map[code]
+                        s_amt = float(s_act["amount"])
+                        action = "SELL"
+                        diff_amount = -s_amt
+                        est_fee = float(s_act.get("redemption_fee", round(s_amt * 0.005, 2)))
+                        route_code = "SELL_TO_CASH"
+                        action_text = f"建议减仓 -¥{s_amt:,.2f}"
+                        safety_warning = s_act.get("staged_advice", "【碎片与C类归拢】尾部碎片及高费率C类清仓，资金集中流入核心底仓")
+                        t_w = 0.0
+                        diff_w = round(t_w - c_w, 4)
                 elif code in buy_action_map:
                     b_act = buy_action_map[code]
                     b_amt = float(b_act["amount"])
@@ -4096,17 +4775,64 @@ class StrategyBridge:
                     safety_warning = ""
                     t_w = c_w
                     diff_w = 0.0
-            elif c_replace and code == c_code_clean and diff_w < 0:
-                action = "SELL"
-                action_text = f"🔄 C转A零费率置换 (-¥{abs(diff_amount):,.2f})"
-                safety_warning = "🔄【C转A零费率置换】高费率C类份额择机置换为A类底仓，节约年化销售服务费！"
-                est_fee = 0.0
-                route_code = "PRIORITY_1_SWITCH"
-            elif c_replace and a_replace_target and code == a_replace_target and diff_w > 0:
+            elif code in c_replace_pairs and (diff_w < 0 or mv > 0):
+                a_tgt = c_replace_pairs[code]
+                if is_lock_period_active:
+                    action = "HOLD"
+                    diff_amount = 0.0
+                    est_fee = 0.0
+                    route_code = "NO_ACTION"
+                    safety_blocked = True
+                    action_text = f"锁定期未满 (暂缓C转A)"
+                    safety_warning = f"🔒【封闭锁定期拦截】该基金含 {lp_days_cur} 天封闭持有期（已持 {h_holding_days} 天），到期前暂缓 C→A 置换"
+                else:
+                    action = "SELL"
+                    is_c_replace_item = True
+                    c_replace_target_code = a_tgt
+                    exact_sell_amt = round(c_replace_exact_sell.get(code, mv), 2)
+                    if exact_sell_amt <= 0:
+                        exact_sell_amt = round(abs(diff_amount), 2)
+                    diff_amount = -exact_sell_amt
+                    est_fee = round(c_replace_exact_fee.get(code, round(exact_sell_amt * 0.0012, 2)), 2)
+                    full_fee_est = round(exact_sell_amt * 0.012, 2)
+                    op_meta = opp_by_c_code.get(code)
+                    ann_save = float(op_meta["estimated_annual_fee_saving"]) if op_meta else round(exact_sell_amt * 0.004, 2)
+                    pb_disc = round((est_fee / ann_save) * 12.0, 1) if ann_save > 0 else 999.0
+                    pb_full = round((full_fee_est / ann_save) * 12.0, 1) if ann_save > 0 else 999.0
+                    c_switch_fee_meta = {
+                        "discounted_fee_rate_pct": 0.12,
+                        "full_fee_rate_pct": 1.20,
+                        "full_fee_est": full_fee_est,
+                        "payback_months_discounted": pb_disc,
+                        "payback_months_full": pb_full,
+                    }
+                    action_text = f"🔄 C转A置换 (-¥{exact_sell_amt:,.2f}) -> {a_tgt} (1折补差费约¥{est_fee:.2f})"
+                    if op_meta:
+                        safety_warning = (
+                            f"🔄【C转A置换】置换为同基A类 {a_tgt}：预计年省销售服务费 ¥{ann_save:,.2f}，"
+                            f"1折申购补差费约 ¥{est_fee:,.2f}（约 {pb_disc:.1f} 月回本；原价1.2%约 ¥{full_fee_est:,.2f}/回本 {pb_full:.1f} 月）"
+                        )
+                        if op_meta.get("is_in_floating_loss"):
+                            safety_warning += f" ｜ {op_meta['loss_caution_tip']}"
+                    else:
+                        safety_warning = (
+                            f"🔄【C转A置换】置换为同基A类 {a_tgt}，1折申购补差费约 ¥{est_fee:,.2f}（原价1.2%参考约 ¥{full_fee_est:,.2f}）"
+                        )
+                    route_code = "PRIORITY_1_SWITCH"
+            elif code in a_to_c_sources:
+                src_cs = ",".join(a_to_c_sources[code])
+                matched_sell = round(sum(c_replace_exact_sell.get(cc, 0.0) for cc in a_to_c_sources[code]), 2)
+                matched_fee = round(sum(c_replace_exact_fee.get(cc, 0.0) for cc in a_to_c_sources[code]), 2)
+                # 严禁 need_renorm 缩水：等额转换必须保持 buy_amount == sell_amount - est_fee（若有额外增配则不低于等额转换额）
+                exact_net_buy = round(max(0.0, matched_sell - matched_fee), 2)
+                final_buy_amt = round(max(exact_net_buy, diff_amount), 2) if diff_w > 0 else exact_net_buy
                 action = "BUY"
-                action_text = f"🔄 C转A零费率置换 (+¥{abs(diff_amount):,.2f})"
-                safety_warning = "🔄【C转A零费率置换】承接C类置换过来的长线低费率A类份额！"
-                est_fee = 0.0
+                is_c_replace_item = True
+                c_replace_target_code = src_cs
+                diff_amount = final_buy_amt
+                action_text = f"🔄 C转A等额置换 (+¥{final_buy_amt:,.2f}) <- {src_cs}"
+                safety_warning = f"🔄【C转A等额置换】全额承接同基C类（{src_cs}）扣除补差费后的转换资金（¥{exact_net_buy:,.2f}），严禁缩水变相减仓！"
+                est_fee = 0.0  # 1 折补差费已在对应 C 类转换卖单上诚实核算，避免双边重复计费
                 route_code = "PRIORITY_1_SWITCH"
             elif code in locked_funds_set and diff_w < 0:
                 action = "HOLD"
@@ -4124,31 +4850,57 @@ class StrategyBridge:
                 route_code = "NO_ACTION"
                 action_text = f"暂缓赎回 (差{days_left}天立省赎回费¥{saved_fee:,.2f})"
                 safety_warning = f"⏳【温和免伤暂缓】该C类标的已持有 {h_holding_days} 天，差 {days_left} 天即满30天免赎，已自动暂缓赎回，立省 ¥{saved_fee:,.2f} 元！"
-            elif h is not None and 0 < mv < 200.0 and (all_batches_safe or h_holding_days >= 7):
-                # G23 碎片尾仓强制清仓归拢分支（突破 3% 缓冲带，严禁加仓）
+            elif h is not None and 0 < mv < 200.0 and (all_batches_safe or h_holding_days >= 7) and not is_lock_period_active:
+                # G23 碎片尾仓强制清仓归拢分支（诚实核算真实阶梯赎回费 + QDII 到账提醒）
                 action = "SELL"
+                is_tail_item = True
                 t_w = 0.0
                 diff_w = round(0.0 - c_w, 4)
                 diff_amount = -mv
+                sc_up = str(share_class or "A").upper()
+                if (sc_up == "A" and h_holding_days < 180) or (sc_up == "C" and h_holding_days < 30):
+                    est_fee = round(mv * 0.005, 2)
+                    fee_tip = f"预计赎回费 ¥{est_fee:.2f} (0.5%，{'A类未满180天' if sc_up == 'A' else 'C类未满30天'})"
+                else:
+                    est_fee = 0.0
+                    fee_tip = "已满免赎期 (赎回费 ¥0.00)"
                 action_text = f"建议清仓归拢 -¥{mv:,.2f}"
                 route_code = "SELL_TO_CASH"
+                safety_warning = f"🧹【碎片尾仓清仓归拢】当前持仓市值不足200元，清仓归拢至核心底仓（{fee_tip}）"
+                if is_qdii_item:
+                    safety_warning += " ｜ 🌐【QDII尾仓在途提醒】跨境QDII赎回到账需 T+4~T+7 个交易日"
+            elif h is not None and 0 < mv < 200.0 and is_lock_period_active:
+                action = "HOLD"
+                diff_amount = 0.0
                 est_fee = 0.0
-                safety_warning = "🧹【碎片尾仓免赎清仓】当前持仓市值不足200元且已满免赎期，强制清仓归拢至核心底仓，杜绝资金碎片化！"
+                route_code = "NO_ACTION"
+                safety_blocked = True
+                action_text = f"锁定期未满 (待解锁清尾)"
+                safety_warning = f"🔒【封闭锁定期拦截】该碎片仓含 {lp_days_cur} 天封闭持有期（当前约 {h_holding_days} 天），到期解锁后优先清仓归拢"
             elif abs(diff_w) < buffer_ratio: # 缓冲区（自适应统一 min_buffer_pct）
                 action = "HOLD"
                 action_text = "维持当前仓位"
                 est_fee = 0.0
                 route_code = "NO_ACTION"
             elif diff_w > 0:
-                if 0 < mv < 200.0:
+                if 0 < mv < 200.0 and not is_lock_period_active and (all_batches_safe or h_holding_days >= 7):
                     action = "SELL"
+                    is_tail_item = True
                     t_w = 0.0
                     diff_w = round(0.0 - c_w, 4)
                     diff_amount = -mv
+                    sc_up = str(share_class or "A").upper()
+                    if (sc_up == "A" and h_holding_days < 180) or (sc_up == "C" and h_holding_days < 30):
+                        est_fee = round(mv * 0.005, 2)
+                        fee_tip = f"预计赎回费 ¥{est_fee:.2f} (0.5%，{'A类未满180天' if sc_up == 'A' else 'C类未满30天'})"
+                    else:
+                        est_fee = 0.0
+                        fee_tip = "已满免赎期 (赎回费 ¥0.00)"
                     action_text = f"建议清仓归拢 -¥{mv:,.2f}"
                     route_code = "SELL_TO_CASH"
-                    est_fee = 0.0
-                    safety_warning = "🧹【碎片尾仓免赎清仓】当前持仓市值不足200元且已满免赎期，严禁逆向加仓！强制清仓归拢至核心底仓！"
+                    safety_warning = f"🧹【碎片尾仓清仓归拢】当前持仓市值不足200元，严禁逆向加仓！清仓归拢至核心底仓（{fee_tip}）"
+                    if is_qdii_item:
+                        safety_warning += " ｜ 🌐【QDII尾仓在途提醒】跨境QDII赎回到账需 T+4~T+7 个交易日"
                 else:
                     action = "BUY"
                     if code in routes_by_code:
@@ -4160,8 +4912,20 @@ class StrategyBridge:
             else:
                 action = "SELL"
                 desired_sell_shares = round(abs(diff_amount) / current_nav, 2)
+                # P0: 封闭锁定期硬红线拦截（彻底杜绝 full_market_solved 卖出 180 天锁仓 FOF）
+                if is_lock_period_active:
+                    action = "HOLD"
+                    diff_amount = 0.0
+                    est_fee = 0.0
+                    route_code = "NO_ACTION"
+                    safety_blocked = True
+                    action_text = f"封闭锁定期拦截 (已持{h_holding_days}/{lp_days_cur}天)"
+                    safety_warning = (
+                        f"🔒【封闭锁定期拦截】该基金含 {lp_days_cur} 天封闭持有期（当前已持 {h_holding_days} 天，"
+                        f"距解锁还剩 {max(1, lp_days_cur - h_holding_days)} 天），锁定期内物理不可赎回，已强力阻断本次卖出！"
+                    )
                 # 7天惩罚期红线对两种模式一律生效（工作区铁律 #2）；强行模式仅取消 3% 缓冲区
-                if h and hasattr(h, 'batches') and h.batches:
+                elif h and hasattr(h, 'batches') and h.batches:
                     if safe_shares <= 1e-4:
                         # 全处于惩罚期，阻断卖出
                         action = "HOLD"
@@ -4169,6 +4933,7 @@ class StrategyBridge:
                         diff_amount = 0.0
                         est_fee = 0.0
                         route_code = "NO_ACTION"
+                        safety_blocked = True
                         safety_warning = "🔴【7天安全红线拦截】全部份额未满7天，已强力阻断本次卖出，防止触发1.50%惩罚扣费！"
                     elif (safe_shares < desired_sell_shares - 1e-4) and not all_batches_safe and h_holding_days < 7:
                         # 部分批次安全，裁剪卖出金额至免惩罚上限
@@ -4191,11 +4956,15 @@ class StrategyBridge:
                     diff_amount = 0.0
                     est_fee = 0.0
                     route_code = "NO_ACTION"
+                    safety_blocked = True
                     safety_warning = "🔴【7天安全红线拦截】全部份额未满7天，已强力阻断本次卖出，防止触发1.50%惩罚扣费！"
                 else:
                     action_text = f"建议减仓 -¥{abs(diff_amount):,.2f}"
                     route_code = routes_by_code.get(code, ("SELL_TO_CASH", round(abs(diff_amount) * 0.005, 2)))[0]
                     est_fee = round(abs(diff_amount) * 0.005, 2)
+
+            if code in same_index_held_notes:
+                safety_warning = (str(safety_warning or "") + " ｜ " + same_index_held_notes[code]).strip(" ｜")
 
             # 防御：若所有批次或当前标的持有 >= 7 天，绝对不允许出现任何未满7天或部分批次误报警
             if (all_batches_safe or h_holding_days >= 7) and safety_warning:
@@ -4247,35 +5016,24 @@ class StrategyBridge:
             if is_defensive and diff_w > 0:
                 advice_share += f" ｜ 🛡️【极端防御】{defensive_advice}"
 
-            # 课题 5: 买前四项硬安检真实接入主链路 (防暂停申购/限额为0/清盘线/经理离任)
+            # 课题 5: 买前四项硬安检真实接入主链路 (彻底修复漏检 status=="暂停申购" / daily_limit<100 / aum亿元口径)
             buy_safety_note = ""
-            safety_blocked = False
+            intended_buy_amount = round(float(diff_amount), 2) if (action == "BUY" and diff_amount > 0) else 0.0
             if action == "BUY" or diff_amount > 100.0:
                 try:
                     from data_resilience_guard import inspect_buy_candidate_safety
-                    from portfolio_manager import CORE_STRATEGY_POOL, fetch_realtime_fund_quota
-                    from cache_manager import FundMetadataManager
-                    _meta_p = dict(CORE_STRATEGY_POOL.get(code, {}) or {})
-                    try:
-                        _disk_meta = FundMetadataManager.get_fund_metadata(code, cache_only=True) or {}
-                    except Exception:
-                        _disk_meta = {}
-                    try:
-                        _quota_info = fetch_realtime_fund_quota(code, use_cache=True) or {}
-                    except Exception:
-                        _quota_info = {}
-
-                    _d_lim = float(_quota_info.get("daily_limit") if _quota_info.get("daily_limit") is not None else (_meta_p.get("daily_limit", 1e11) or 1e11))
-                    _aum_m = float(_disk_meta.get("aum_million") or _disk_meta.get("scale_million") or _meta_p.get("aum_million", 500.0) or 500.0)
-                    _is_susp = bool(_quota_info.get("is_suspended") or _disk_meta.get("is_suspended") or _meta_p.get("is_suspended", False) or _d_lim <= 0.0)
-                    _mgr_days = _disk_meta.get("manager_departure_days") if _disk_meta.get("manager_departure_days") is not None else _meta_p.get("manager_departure_days", None)
-                    _fb_code = str(_meta_p.get("fallback_code", "") or "005561")
+                    _sec_info = cls._inspect_fund_quota_and_aum(code, fund_name)
+                    _d_lim = float(_sec_info["daily_limit"])
+                    _aum_m = float(_sec_info["aum_million"])
+                    _is_susp = bool(_sec_info["is_suspended"])
+                    _mgr_days = _sec_info["manager_departure_days"]
+                    _fb_code = str(_sec_info["fallback_code"] or "005561")
                     _sec_chk = inspect_buy_candidate_safety(
                         fund_code=code,
                         fund_name=fund_name,
                         is_suspended=_is_susp,
-                        daily_limit=_d_lim,
-                        aum_million=_aum_m,
+                        daily_limit=(0.0 if _d_lim < 100.0 else _d_lim),
+                        aum_million=(min(_aum_m, 49.0) if _sec_info["liquidation_risk"] else _aum_m),
                         manager_departure_days=_mgr_days,
                         fallback_code=_fb_code,
                     )
@@ -4283,6 +5041,8 @@ class StrategyBridge:
                     if isinstance(_sec_chk, dict) and not is_safe:
                         safety_blocked = True
                         _reasons = "; ".join(_sec_chk.get("blocking_reasons") or _sec_chk.get("reasons", []))
+                        if 0.0 < _d_lim < 100.0 and "限额" not in _reasons:
+                            _reasons = (_reasons + f"; 单日限额仅¥{_d_lim:.2f}(<¥100)").strip("; ")
                         buy_safety_note = f"买前安检拦截: {_reasons}"
                         if _sec_chk.get("fallback_code") or _sec_chk.get("recommended_fallback"):
                             _fb = _sec_chk.get("fallback_code") or _sec_chk.get("recommended_fallback")
@@ -4291,6 +5051,9 @@ class StrategyBridge:
                         safety_warning = (safety_warning + " | " + buy_safety_note).strip(" |")
                         action = "HOLD"
                         diff_amount = 0.0
+                        est_fee = 0.0
+                        route_code = "NO_ACTION"
+                        route_priority_display = ROUTE_NAME_MAP.get(route_code, route_code)
                 except Exception:
                     pass
 
@@ -4366,22 +5129,206 @@ class StrategyBridge:
                 "crowding_warning": crowding_warning,
                 "crowding_degree": crowding_degree,
                 "crowding_tip": crowding_tip,
-                "caution_advice": caution_advice
+                "caution_advice": caution_advice,
+                "is_tail": bool(is_tail_item),
+                "is_c_replace": bool(is_c_replace_item),
+                "c_replace_target_code": c_replace_target_code,
+                "is_qdii": bool(is_qdii_item),
+                "settlement_days_hint": settlement_days_hint,
+                "intended_buy_amount": intended_buy_amount,
+                **c_switch_fee_meta,
             })
 
-        # 按需调整绝对金额排序
+        # ── 后置成对联动硬核验（物理杜绝“拦截 BUY 却放行 SELL”卖空踏空事故）──
+        if c_replace_pairs:
+            item_by_code = {str(it.get("fund_code") or ""): it for it in items}
+            for cc, ac in list(c_replace_pairs.items()):
+                c_it = item_by_code.get(cc)
+                a_it = item_by_code.get(ac)
+                a_failed = (
+                    a_it is None
+                    or a_it.get("action") != "BUY"
+                    or float(a_it.get("amount", 0.0) or 0.0) <= 0.0
+                    or bool(a_it.get("safety_blocked"))
+                )
+                c_failed = (
+                    c_it is None
+                    or c_it.get("action") != "SELL"
+                    or float(c_it.get("amount", 0.0) or 0.0) <= 0.0
+                    or bool(c_it.get("safety_blocked"))
+                )
+                if a_failed:
+                    if c_it is not None and c_it.get("action") == "SELL":
+                        c_it["action"] = "HOLD"
+                        c_it["diff_amount"] = 0.0
+                        c_it["amount"] = 0.0
+                        c_it["sell_amount"] = 0.0
+                        c_it["est_fee"] = 0.0
+                        c_it["route_priority"] = ROUTE_NAME_MAP["NO_ACTION"]
+                        c_it["safety_blocked"] = True
+                        c_it["is_c_replace"] = False
+                        c_it["action_text"] = f"暂缓C转A (目标A类 {ac} 不可买入)"
+                        pair_tip = f"🛡️【成对联动防踏空拦截】目标A类 {ac} 已被买前安检或规则拦截，已同步回退卖出 {cc} 为 HOLD，杜绝卖空踏空！"
+                        c_it["safety_warning"] = (str(c_it.get("safety_warning") or "") + " ｜ " + pair_tip).strip(" ｜")
+                    if a_it is not None:
+                        a_it["is_c_replace"] = False
+                    if cc in opp_by_c_code:
+                        opp_by_c_code[cc]["auto_switch_blocked"] = True
+                        if not opp_by_c_code[cc].get("auto_switch_blocked_reason"):
+                            opp_by_c_code[cc]["auto_switch_blocked_reason"] = f"目标A类({ac})未通过买前安检，已成对回退防止卖空踏空"
+                    c_replace_pairs.pop(cc, None)
+                elif c_failed:
+                    # 若 C 类卖单未能执行且 A 类仅承接该单一 C 类转换，同步回退 A 类为 HOLD
+                    if a_it is not None and len(a_to_c_sources.get(ac, [])) <= 1:
+                        a_it["action"] = "HOLD"
+                        a_it["diff_amount"] = 0.0
+                        a_it["amount"] = 0.0
+                        a_it["buy_amount"] = 0.0
+                        a_it["est_fee"] = 0.0
+                        a_it["route_priority"] = ROUTE_NAME_MAP["NO_ACTION"]
+                        a_it["safety_blocked"] = True
+                        a_it["is_c_replace"] = False
+                        a_it["action_text"] = f"暂缓C转A (源C类 {cc} 不可卖出)"
+                    if c_it is not None:
+                        c_it["is_c_replace"] = False
+                    c_replace_pairs.pop(cc, None)
+
+        # 按需调整绝对金额排序并补齐锁定期标注
+        for it in items:
+            lp_days = infer_lock_period_days(str(it.get("fund_code") or ""), str(it.get("fund_name") or ""))
+            it["lock_period_days"] = lp_days
+            if lp_days > 0:
+                if it.get("action") == "BUY" or float(it.get("intended_buy_amount", 0.0) or 0.0) > 0.0:
+                    lock_tip = f"🔒【持有锁定期提醒】该基金含 {lp_days} 天封闭持有期，买入后期内不可提前赎回"
+                    if lock_tip not in str(it.get("safety_warning") or ""):
+                        it["safety_warning"] = (str(it.get("safety_warning") or "") + " ｜ " + lock_tip).strip(" ｜")
+                elif it.get("action") == "SELL" and 0 <= int(it.get("holding_days", -1)) < lp_days:
+                    lock_tip = f"🔒【锁定期未满提醒】该基金含 {lp_days} 天持有期（当前约 {it.get('holding_days')} 天），未到期批次不可提前赎回"
+                    if lock_tip not in str(it.get("safety_warning") or ""):
+                        it["safety_warning"] = (str(it.get("safety_warning") or "") + " ｜ " + lock_tip).strip(" ｜")
+
+        # ── 资金闭环硬校验（standard 模式禁止产出无资金来源的巨额买单；同基 C→A 转换自闭环资金不互相挤占）──
+        actionable_sell_proceeds = round(
+            sum(max(0.0, float(it["amount"]) - float(it.get("est_fee", 0.0))) for it in items if it.get("action") == "SELL"),
+            2,
+        )
+        available_funding_pool = round(effective_avail_cash + actionable_sell_proceeds, 2)
+        raw_total_buy = round(sum(float(it["amount"]) for it in items if it.get("action") == "BUY"), 2)
+        # 若非 c_replace 目标买单因买前安检被拦但同时资金池本身不足以覆盖其理想买入额，叠加诚实披露资金缺口与资金闭环拦截
+        blocked_intended_other_buys = [
+            it for it in items
+            if it.get("action") == "HOLD"
+            and bool(it.get("safety_blocked"))
+            and not bool(it.get("is_c_replace"))
+            and float(it.get("intended_buy_amount", 0.0) or 0.0) > 100.0
+        ]
+        intended_total_buy = round(
+            raw_total_buy + sum(float(it.get("intended_buy_amount", 0.0) or 0.0) for it in blocked_intended_other_buys),
+            2,
+        )
+        funding_gap = round(max(0.0, intended_total_buy - available_funding_pool), 2)
+
+        if scenario_mode == "standard" and funding_gap > 10.0:
+            c_switch_sell_pool = round(
+                sum(max(0.0, float(it["amount"]) - float(it.get("est_fee", 0.0))) for it in items if it.get("action") == "SELL" and it.get("is_c_replace")),
+                2,
+            )
+            c_switch_buy_raw = round(
+                sum(float(it["amount"]) for it in items if it.get("action") == "BUY" and it.get("is_c_replace")),
+                2,
+            )
+            other_sell_proceeds = round(max(0.0, actionable_sell_proceeds - c_switch_sell_pool), 2)
+            # 配对 C→A 转换优先由自身 C 类卖出资金闭环承接；剩余资金池供给非转换类买入
+            matched_c_switch_buy = min(c_switch_sell_pool, c_switch_buy_raw)
+            excess_c_switch_sell = max(0.0, c_switch_sell_pool - c_switch_buy_raw)
+            other_funding_pool = round(effective_avail_cash + other_sell_proceeds + excess_c_switch_sell, 2)
+            other_buy_items = [it for it in items if it.get("action") == "BUY" and not it.get("is_c_replace")]
+            other_buy_raw = round(sum(float(it["amount"]) for it in other_buy_items), 2)
+
+            # 对因买前安检已拦截、但同时资金池也严重不足的目标买单叠加资金闭环拦截标记
+            if other_funding_pool < 100.0 and blocked_intended_other_buys:
+                for it in blocked_intended_other_buys:
+                    orig_amt = round(float(it.get("intended_buy_amount", 0.0) or 0.0), 2)
+                    if orig_amt > other_funding_pool + 10.0:
+                        it["ideal_buy_amount"] = orig_amt
+                        it["funding_blocked"] = True
+                        gap_tip = (
+                            f"💰【资金闭环拦截】当前可用现金+可执行卖出回笼仅 ¥{other_funding_pool:,.2f}，"
+                            f"不足以覆盖 ¥{orig_amt:,.2f} 买入计划（部分卖出可能被7天锁拦截或无现金）；"
+                            "请先确认老仓持有天数、补充现金或待解锁后再执行！"
+                        )
+                        if "资金闭环拦截" not in str(it.get("safety_warning") or ""):
+                            it["safety_warning"] = (str(it.get("safety_warning") or "") + " ｜ " + gap_tip).strip(" ｜")
+
+            # 若 C→A 买单总额超过 C→A 卖单回笼，则先对 C→A 买单按自身回笼等比校准
+            if c_switch_buy_raw > c_switch_sell_pool + 1.0 and c_switch_buy_raw > 0:
+                c_scale = c_switch_sell_pool / c_switch_buy_raw
+                for it in items:
+                    if it.get("action") == "BUY" and it.get("is_c_replace"):
+                        orig_amt = round(float(it.get("amount", 0.0)), 2)
+                        new_amt = round(orig_amt * c_scale, 2)
+                        it["ideal_buy_amount"] = orig_amt
+                        it["diff_amount"] = new_amt
+                        it["amount"] = new_amt
+                        it["buy_amount"] = new_amt
+                        it["action_text"] = f"🔄 C转A零费率置换 (+¥{new_amt:,.2f})"
+
+            if other_buy_raw > other_funding_pool + 10.0:
+                if other_funding_pool < 100.0:
+                    for it in other_buy_items:
+                        orig_amt = round(float(it.get("amount", 0.0)), 2)
+                        it["ideal_buy_amount"] = orig_amt
+                        it["funding_blocked"] = True
+                        it["action"] = "HOLD"
+                        it["diff_amount"] = 0.0
+                        it["amount"] = 0.0
+                        it["buy_amount"] = 0.0
+                        it["est_fee"] = 0.0
+                        it["action_text"] = f"暂缓买入 (缺资金 ¥{orig_amt:,.2f})"
+                        gap_tip = (
+                            f"💰【资金闭环拦截】当前可用现金+可执行卖出回笼仅 ¥{other_funding_pool:,.2f}，"
+                            f"不足以覆盖 ¥{orig_amt:,.2f} 买入计划（部分卖出可能被7天锁拦截或无现金）；"
+                            "请先确认老仓持有天数、补充现金或待解锁后再执行！"
+                        )
+                        it["safety_warning"] = (str(it.get("safety_warning") or "") + " ｜ " + gap_tip).strip(" ｜")
+                else:
+                    scale_ratio = other_funding_pool / max(other_buy_raw, 1e-6)
+                    for it in other_buy_items:
+                        orig_amt = round(float(it.get("amount", 0.0)), 2)
+                        new_amt = round(orig_amt * scale_ratio, 2)
+                        it["ideal_buy_amount"] = orig_amt
+                        it["funding_scaled"] = True
+                        it["diff_amount"] = new_amt
+                        it["amount"] = new_amt
+                        it["buy_amount"] = new_amt
+                        it["action_text"] = f"建议买入 +¥{new_amt:,.2f} (资金裁剪)"
+                        scale_tip = f"💰【资金闭环裁剪】已按可用资金池（¥{other_funding_pool:,.2f}）等比裁剪，若需一步到位需外部追加 ¥{funding_gap:,.2f}"
+                        it["safety_warning"] = (str(it.get("safety_warning") or "") + " ｜ " + scale_tip).strip(" ｜")
+
         items.sort(key=lambda x: abs(x["diff_amount"]), reverse=True)
 
         any_crowd_warn = any(it.get("crowding_warning") for it in items)
 
-        total_sell = sum(it["amount"] for it in items if it.get("action") == "SELL")
-        total_buy = sum(it["amount"] for it in items if it.get("action") == "BUY")
-        total_red_fee = sum(float(it.get("est_fee", 0.0)) for it in items if it.get("action") == "SELL")
+        total_sell = round(sum(float(it["amount"]) for it in items if it.get("action") == "SELL"), 2)
+        total_buy = round(sum(float(it["amount"]) for it in items if it.get("action") == "BUY"), 2)
+        total_red_fee = round(sum(float(it.get("est_fee", 0.0)) for it in items if it.get("action") == "SELL"), 2)
+        total_buy_fee = round(sum(float(it.get("est_fee", 0.0)) for it in items if it.get("action") == "BUY"), 2)
         if scenario_mode == "new_cash_only":
             total_sell = 0.0
             total_red_fee = 0.0
         elif scenario_mode == "withdraw_cash_only":
             total_buy = 0.0
+            total_buy_fee = 0.0
+
+        funding_summary = {
+            "available_cash": round(effective_avail_cash, 2),
+            "sell_proceeds_est": actionable_sell_proceeds,
+            "available_funding_pool": available_funding_pool,
+            "ideal_buy_amount": raw_total_buy,
+            "executable_buy_amount": round(total_buy, 2),
+            "funding_gap": funding_gap,
+            "funding_balanced": bool(total_buy <= available_funding_pool + 1.0),
+        }
 
         return {
             "total_equity": round(total_equity, 2),
@@ -4398,6 +5345,14 @@ class StrategyBridge:
             "total_sell_amount": round(total_sell, 2),
             "total_buy_amount": round(total_buy, 2),
             "total_redemption_fee": round(total_red_fee, 2),
+            "total_buy_fee": round(total_buy_fee, 2),
+            "total_est_fee": round(total_red_fee + total_buy_fee, 2),
+            "funding_summary": funding_summary,
+            "c_to_a_opportunities": c_to_a_opportunities,
+            "c_replace_pairs": c_replace_pairs,
+            "same_index_churn_avoided": same_index_churn_avoided,
+            "dual_ac_holdings": dual_ac_holdings,
+            "locked_holdings_summary": locked_holdings_summary,
             "scenario_mode": scenario_mode,
             "pm_plan": pm_plan
         }
@@ -4503,7 +5458,7 @@ class StrategyBridge:
         if market_snapshot is not None and isinstance(market_snapshot, dict):
             # 课题 2: 陈旧数据截面中立化校验 (超过 5 个自然日 / 约 3 个交易日)
             from datetime import datetime as _dt_fresh
-            _snap_date_str = str(market_snapshot.get("date") or market_snapshot.get("as_of_date") or "").strip()[:10]
+            _snap_date_str = str(market_snapshot.get("date") or market_snapshot.get("as_of_date") or market_snapshot.get("latest_date") or market_snapshot.get("trade_date") or "").strip()[:10]
             _is_sb_stale = False
             if _snap_date_str:
                 try:
@@ -4525,6 +5480,8 @@ class StrategyBridge:
             opt_iv = float(market_snapshot.get("option_iv_pct", market_snapshot.get("option_iv", 19.4))) if not _is_sb_stale else 19.4
             momentum_exhaustion_warning = bool(market_snapshot.get("momentum_exhaustion_warning", False)) if not _is_sb_stale else False
 
+            m_code = ""
+            m_name = ""
             if _is_sb_stale:
                 regime = "OSCILLATING"
             else:
@@ -4641,7 +5598,7 @@ class StrategyBridge:
                 },
                 "C3": {
                     "011613": round(0.16 + 0.16 * (p_mom - 0.25), 4), # 科创50 动态联动动量专家
-                    "001053": round(0.12 + 0.08 * (p_mom - 0.25), 4), # 中证500
+                    "006382": round(0.12 + 0.08 * (p_mom - 0.25), 4), # 中证500
                     "100032": round(0.24 - 0.12 * (p_mom - 0.25), 4), # 中证红利
                     "005561": round(0.16 - 0.08 * (p_mom - 0.25), 4), # 红利低波
                     "050025": 0.06, # 标普500 6%
@@ -4650,7 +5607,7 @@ class StrategyBridge:
                 },
                 "C4": {
                     "011613": 0.32, # 科创50 32%
-                    "001053": 0.20, # 中证500 20%
+                    "006382": 0.20, # 中证500 20%
                     "100032": 0.24, # 中证红利 24%
                     "050025": 0.06, # 标普500 6%
                     "000216": 0.10, # 黄金 10%
@@ -4740,7 +5697,7 @@ class StrategyBridge:
                 "C3": c3_dynamic,
                 "C4": {
                     "011613": 0.30, # 科创50 30%
-                    "001053": 0.18, # 中证500 18%
+                    "006382": 0.18, # 中证500 18%
                     "100032": 0.24, # 中证红利 24%
                     "000216": 0.14, # 黄金 14%
                     "002351": 0.08, # 纯债 8%
@@ -4813,13 +5770,13 @@ class StrategyBridge:
                 w_star = round(shift_w * 0.60, 4)  # 60% 增配华夏科创50C (011613)
                 w_500 = round(shift_w * 0.40, 4)   # 40% 增配创金合信中证500C (001053)
                 adjusted_weights["011613"] = round(adjusted_weights.get("011613", 0.0) + w_star, 4)
-                adjusted_weights["001053"] = round(adjusted_weights.get("001053", 0.0) + w_500, 4)
+                adjusted_weights["006382"] = round(adjusted_weights.get("006382", 0.0) + w_500, 4)
 
         # 闭环 3：右侧极端超买与动量衰竭阶梯止盈 (Right-Side Profit-Taking & Momentum Exhaustion Defense)
         # 1. 当进攻标的出现 bias_20 >= +6.5% 或触发 crowding_warning == True 时，执行右侧阶梯止盈；
         # 2. 当触发 momentum_exhaustion_warning == True (三联动量衰竭) 时，执行右侧止盈防追高防线；
         # 主动将高波动成长仓位削减 35% 并落袋转入纯债 (002351/000086) 与红利低波 (005561)
-        growth_codes = ["011613", "001053", "016634", "013841", "007339"]
+        growth_codes = ["011613", "006382", "016634", "013841", "007339"]
         has_extreme_overbought = (bias_20 >= 6.5) or (bias_20_star >= 6.5)
         if market_snapshot:
             for gc in growth_codes:
@@ -4882,7 +5839,7 @@ class StrategyBridge:
         if cur_equity_sum > max_eq:
             diff = cur_equity_sum - max_eq
             # 优先从战术增配的高弹性宽基成长中平抑，严格保护海外多元对冲 (050025) 与高股息压舱石 (100032, 005561)
-            tactical_codes = [c for c in ["011613", "001053", "016634", "013841", "007339"] if c in adjusted_weights]
+            tactical_codes = [c for c in ["011613", "006382", "016634", "013841", "007339"] if c in adjusted_weights]
             trimmed_tac = 0.0
             for tc in tactical_codes:
                 avail = adjusted_weights[tc]
@@ -5251,9 +6208,8 @@ class StrategyBridge:
         # 补充常见基金与 29 基实战存量标的映射（纯债基金一律映射至 H11009 真实全收益）
         code_to_col_alpha.update({
             "002351": ("H11009", 0.0),
-            "002352": ("H11009", 0.0),
+            "017420": ("H11009", 0.0),
             "000086": ("H11009", 0.0),
-            "000058": ("H00905", 0.0),
             "018756": ("H11009", 0.0),
             "018757": ("H11009", 0.0),
             "511010": ("H11009", 0.0),
@@ -5271,7 +6227,7 @@ class StrategyBridge:
             "161725": ("H00300", 0.0),
             "005827": ("H00300", 0.0),
             "016634": ("H00852", 0.0),
-            "001053": ("H00905", 0.0),
+            "006382": ("H00905", 0.0),
             "050025": ("SPX_CNY", 0.0),
             "016441": ("H00922", 0.0),
             "013841": ("STAR50_STITCH", 0.0),
@@ -5280,14 +6236,17 @@ class StrategyBridge:
             "008682": ("H00922", 0.0),
             "002611": ("AU9999", 0.0),
             "019260": ("H00300", 0.0),
-            "001071": ("SPX_CNY", 0.0),
+            "017641": ("SPX_CNY", 0.0),
             "006113": ("H30269", 0.0),
             "004854": ("H00905", 0.0),
             "001595": ("H00300", 0.0),
             "001551": ("H00905", 0.0),
         })
+        df_mat_cols = set(df_mat.columns)
+        fund_names_map: Dict[str, str] = dict(kwargs.get("fund_names") or {})
+        proxy_mapping_audit: Dict[str, Dict[str, Any]] = {}
 
-        def _synth_nav_from_weights(w_dict: Dict[str, float]) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        def _synth_nav_from_weights(w_dict: Dict[str, float], record_audit: bool = False) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
             if not w_dict:
                 base_bt = cls.get_backtest_nav_for_tier(tier, target_return_pct=target_return_pct)
                 s_nav = base_bt["strategy_nav"].values
@@ -5297,25 +6256,46 @@ class StrategyBridge:
             tot_w = sum(float(v) for v in w_dict.values() if float(v) > 0)
             if tot_w <= 0:
                 tot_w = 1.0
-            norm_w = {str(k).strip(): float(v) / tot_w for k, v in w_dict.items() if float(v) > 0}
+            norm_w = {str(k).strip().zfill(6): float(v) / tot_w for k, v in w_dict.items() if float(v) > 0}
 
             port_ret = np.zeros(n_days)
             w_eq, w_bd, w_gd = 0.0, 0.0, 0.0
+            ret_cache: Dict[str, np.ndarray] = {}
             for fcode, fw in norm_w.items():
-                col_name, _ = code_to_col_alpha.get(fcode, ("H00300", 0.0))
-                if col_name not in df_mat.columns:
-                    col_name = "H00300"
-                s_arr = df_mat[col_name].astype(float).values
-                r_arr = np.zeros(n_days)
-                r_arr[1:] = s_arr[1:] / np.maximum(s_arr[:-1], 1e-8) - 1.0
-                port_ret += fw * r_arr
-
-                if col_name in ["930609", "H11009"]:
-                    w_bd += fw
-                elif col_name == "AU9999":
-                    w_gd += fw
+                if fcode in code_to_col_alpha:
+                    c_direct = code_to_col_alpha[fcode][0]
+                    comps = [(c_direct if c_direct in df_mat_cols else "H00300", 1.0)]
+                    a_cls_lbl = "direct_map"
                 else:
-                    w_eq += fw
+                    # 彻底消除非湖仓基金静默变 H00300 黑洞：按 PortfolioManager.classify_fund_asset_class 映射真实大类代理
+                    comps, a_cls_lbl = cls._resolve_fund_proxy_components(
+                        fcode,
+                        fund_name=str(fund_names_map.get(fcode, "") or ""),
+                        df_mat_cols=df_mat_cols,
+                    )
+                if record_audit:
+                    proxy_mapping_audit[fcode] = {
+                        "asset_class": a_cls_lbl,
+                        "proxy_components": comps,
+                        "weight_pct": round(fw * 100.0, 2),
+                    }
+                for col_name, comp_w in comps:
+                    eff_w = fw * float(comp_w)
+                    if eff_w <= 0:
+                        continue
+                    if col_name not in ret_cache:
+                        s_arr = df_mat[col_name].astype(float).values
+                        r_arr = np.zeros(n_days)
+                        r_arr[1:] = s_arr[1:] / np.maximum(s_arr[:-1], 1e-8) - 1.0
+                        ret_cache[col_name] = r_arr
+                    port_ret += eff_w * ret_cache[col_name]
+
+                    if col_name in ("930609", "H11009"):
+                        w_bd += eff_w
+                    elif col_name == "AU9999":
+                        w_gd += eff_w
+                    else:
+                        w_eq += eff_w
 
             p_nav = np.cumprod(1.0 + port_ret)
             p_cummax = np.maximum.accumulate(p_nav)
@@ -5328,7 +6308,8 @@ class StrategyBridge:
                 np.full(n_days, w_gd),
             )
 
-        p_nav, p_dd, w_eq_arr, w_bd_arr, w_gd_arr = _synth_nav_from_weights(fund_weights)
+        p_nav, p_dd, w_eq_arr, w_bd_arr, w_gd_arr = _synth_nav_from_weights(fund_weights, record_audit=True)
+        cov_stats = cls.compute_lakehouse_coverage_stats(fund_weights)
         cash_ret_daily = 0.018 / 250.0
         p_ret = np.zeros(n_days)
         p_ret[1:] = p_nav[1:] / np.maximum(p_nav[:-1], 1e-8) - 1.0
@@ -5396,6 +6377,10 @@ class StrategyBridge:
         df_res.attrs["disclaimer"] = disclaimer_text
         df_res.attrs["is_real_ledger"] = is_real
         df_res.attrs["c3_comparison_available"] = "c3_dynamic_nav" in df_res.columns
+        df_res.attrs["lakehouse_weight_pct"] = cov_stats["lakehouse_weight_pct"]
+        df_res.attrs["proxy_fallback_ratio_pct"] = cov_stats["proxy_fallback_ratio_pct"]
+        df_res.attrs["proxy_extrapolated_warning"] = cov_stats["proxy_extrapolated_warning"]
+        df_res.attrs["proxy_mapping_audit"] = proxy_mapping_audit
         setattr(df_res, "disclaimer", disclaimer_text)
         return df_res
 
@@ -5710,7 +6695,7 @@ class StrategyBridge:
 
         # 从 0 起步标准建仓清单：仅在未显式指定自定义/全市场N只基金权重时，确保默认 5 只核心底仓兜底
         if tier in ["C2", "C3"] and not _explicit_weights:
-            has_spx = any(c in target_weights_funds and target_weights_funds[c] > 1e-4 for c in ["050025", "001071", "017436"])
+            has_spx = any(c in target_weights_funds and target_weights_funds[c] > 1e-4 for c in ["050025", "017641", "017436"])
             if not has_spx:
                 spx_w = 0.06
                 if "002351" in target_weights_funds and target_weights_funds["002351"] >= 0.20:
@@ -6105,11 +7090,11 @@ class StrategyBridge:
             "100032": "H00922", "008682": "H00922",
             "005561": "H30269", "005562": "H30269",
             "000216": "AU9999", "000217": "AU9999",
-            "002351": "H11009", "002352": "H11009", "018757": "H11009",
-            "050025": "SPX_CNY", "001071": "SPX_CNY",
+            "002351": "H11009", "017420": "H11009", "018757": "H11009",
+            "050025": "SPX_CNY", "017641": "SPX_CNY",
             "011612": "STAR50_STITCH", "011613": "STAR50_STITCH",
             "016633": "H00852", "016634": "H00852",
-            "001053": "H00905", "161017": "H00905",
+            "006382": "H00905", "161017": "H00905",
             "007339": "H00300", "110020": "H00300"
         }
 
@@ -6117,11 +7102,11 @@ class StrategyBridge:
             "100032": 5.2, "008682": 5.2,
             "005561": 5.5, "005562": 5.5,
             "000216": 0.0, "000217": 0.0,
-            "002351": 2.6, "002352": 2.6, "018757": 2.6,
-            "050025": 1.5, "001071": 1.5,
+            "002351": 2.6, "017420": 2.6, "018757": 2.6,
+            "050025": 1.5, "017641": 1.5,
             "011612": 0.8, "011613": 0.8,
             "016633": 1.1, "016634": 1.1,
-            "001053": 1.6, "161017": 1.6,
+            "006382": 1.6, "161017": 1.6,
             "007339": 2.8, "110020": 2.8
         }
 
@@ -6285,7 +7270,7 @@ class StrategyBridge:
 
             # QDII 限购拆单核验
             d_limit = meta.get("daily_limit")
-            if (d_limit is None or d_limit > 10000.0) and fcode in ["017436", "017437", "001071", "050025"]:
+            if (d_limit is None or d_limit > 10000.0) and fcode in ["017436", "017437", "017641", "050025"]:
                 d_limit = 1000.0
             if d_limit and d_limit > 0:
                 if allocated_m > d_limit:
@@ -6315,11 +7300,11 @@ class StrategyBridge:
             "100032": 5.2, "008682": 5.2,
             "005561": 5.5, "005562": 5.5,
             "000216": 0.0, "000217": 0.0,
-            "002351": 2.6, "002352": 2.6, "018757": 2.6,
-            "050025": 1.5, "001071": 1.5,
+            "002351": 2.6, "017420": 2.6, "018757": 2.6,
+            "050025": 1.5, "017641": 1.5,
             "011612": 0.8, "011613": 0.8,
             "016633": 1.1, "016634": 1.1,
-            "001053": 1.6, "161017": 1.6,
+            "006382": 1.6, "161017": 1.6,
             "007339": 2.8, "110020": 2.8,
             "017436": 1.2, "510300": 2.8,
             "588000": 0.8, "161725": 1.5,
@@ -6334,16 +7319,16 @@ class StrategyBridge:
             df_mat = cls.load_matrix()
             n_days = len(df_mat)
             code_to_col = {
-                "002351": "H11009", "002352": "H11009", "000086": "H11009", "018756": "H11009", "511010": "H11009",
+                "002351": "H11009", "017420": "H11009", "000086": "H11009", "018756": "H11009", "511010": "H11009",
                 "005561": "H30269", "005562": "H30269", "006113": "H30269",
                 "100032": "H00922", "018757": "H00922", "016441": "H00922", "008682": "H00922",
                 "110020": "H00300", "510300": "H00300", "161725": "H00300", "005827": "H00300",
                 "012832": "H00300", "012769": "H00300", "019260": "H00300", "001595": "H00300",
                 "011613": "STAR50_STITCH", "011612": "STAR50_STITCH", "588000": "STAR50_STITCH", "013841": "STAR50_STITCH",
                 "000216": "AU9999", "000217": "AU9999", "002611": "AU9999",
-                "017436": "SPX_CNY", "050025": "SPX_CNY", "001071": "SPX_CNY",
+                "017436": "SPX_CNY", "050025": "SPX_CNY", "017641": "SPX_CNY",
                 "016634": "H00852", "016633": "H00852",
-                "001053": "H00905", "004854": "H00905", "001551": "H00905", "000058": "H00905", "161017": "H00905"
+                "006382": "H00905", "004854": "H00905", "001551": "H00905", "000058": "H00905", "161017": "H00905"
             }
             port_ret = np.zeros(n_days)
             for fcode, fw in weights.items():
@@ -6426,12 +7411,12 @@ class StrategyBridge:
             "005561": 5681.55, "110020": 5279.05, "017436": 4536.85,
             "002351": 4101.71, "100032": 2432.90, "011613": 2072.52,
             "000216": 1023.71, "161725": 524.24,  "000217": 395.73,
-            "005827": 124.14,  "016634": 89.60,   "001053": 76.00,
-            "050025": 52.07,   "002352": 50.00,   "016441": 44.56,
+            "005827": 124.14,  "016634": 89.60,   "006382": 76.00,
+            "050025": 52.07,   "017420": 50.00,   "016441": 44.56,
             "013841": 42.07,   "012832": 34.50,   "012769": 28.67,
             "008682": 8.98,    "011612": 3.95,    "002611": 2.10,
             "019260": 1.85,    "000086": 1.50,    "018757": 1.35,
-            "001071": 1.25,    "006113": 1.15,    "004854": 1.45,
+            "017641": 1.25,    "006113": 1.15,    "004854": 1.45,
             "001595": 1.06,    "001551": 0.59
         }
         total_mv = sum(raw_mv.values())
@@ -6537,7 +7522,7 @@ class StrategyBridge:
                 "funds": [
                     {"code": "005561", "name": "创金合信中证红利低波动指数A", "weight_pct": 30.49},
                     {"code": "110020", "name": "易方达沪深300ETF联接A", "weight_pct": 21.80},
-                    {"code": "017436", "name": "华安纳斯达克100ETF联接A", "weight_pct": 17.05},
+                    {"code": "017436", "name": "华宝纳斯达克精选股票发起式(QDII)A", "weight_pct": 17.05},
                     {"code": "002351", "name": "易方达裕祥回报债券A", "weight_pct": 17.54},
                     {"code": "011612", "name": "华夏上证科创板50成份ETF联接A", "weight_pct": 7.79},
                     {"code": "000216", "name": "华安黄金ETF联接A", "weight_pct": 5.33}
@@ -6636,8 +7621,49 @@ class StrategyBridge:
                                 if h_days < 365:
                                     all_sells_fee_free = False
 
-        # 四维诊断字典
-        # 1. market_position_reason
+        # 四维诊断字典（同步检查 snapshot 日期与 269 精英湖仓 latest_date，取最小值计算真实滞后）
+        m_code = str(snapshot.get("market_state_code") or snapshot.get("regime") or "").upper()
+        _snap_date_s = str(snapshot.get("date") or snapshot.get("as_of_date") or snapshot.get("latest_date") or snapshot.get("trade_date") or "").strip()[:10]
+        _lh_date_s = ""
+        try:
+            import market_lakehouse as _mlh
+            _lh_st = _mlh.get_lakehouse_status() or {}
+            _lh_date_s = str(_lh_st.get("latest_date") or "").strip()[:10]
+        except Exception:
+            _lh_date_s = ""
+
+        _cand_dates: List[Tuple[datetime, str]] = []
+        for _ds in (_snap_date_s, _lh_date_s):
+            if _ds and len(_ds) == 10:
+                try:
+                    _cand_dates.append((datetime.strptime(_ds, "%Y-%m-%d"), _ds))
+                except Exception:
+                    pass
+        if _cand_dates:
+            _cand_dates.sort(key=lambda x: x[0])
+            _eff_ref_date_s = _cand_dates[0][1]
+        else:
+            _eff_ref_date_s = _snap_date_s or _lh_date_s
+
+        _snap_lag_td = 0
+        _is_snap_stale = False
+        if _eff_ref_date_s:
+            try:
+                from trading_calendar import CalendarParser as _CalP
+                _cp = _CalP()
+                _snap_d = datetime.strptime(_eff_ref_date_s, "%Y-%m-%d").date()
+                _today_d = datetime.now().date()
+                if _snap_d < _today_d:
+                    _tc = _cp.total_count() if callable(getattr(_cp, "total_count", None)) else int(getattr(_cp, "total_count", 0) or 0)
+                    if _tc > 0:
+                        _snap_lag_td = max(0, int(_cp.count_trade_days(_snap_d, _today_d)) - 1)
+                    else:
+                        _snap_lag_td = max(0, (_today_d - _snap_d).days - 2)
+                    _is_snap_stale = (_snap_lag_td > 3)
+            except Exception:
+                _is_snap_stale = False
+
+        # 1. market_position_reason（严禁 SEVERE_BEAR 下因短线 bias_20 > 1.2 误报“右侧进攻明朗”）
         if bias_20 <= -4.5 and erp_percentile >= 75.0:
             market_position_reason = f"大盘处于左侧极度超卖吸筹区 (20日均线乖离率 {bias_20:.1f}%, ERP估值分位 {erp_percentile:.1f}%)，具备底部逆向增配高弹性宽基条件。"
         elif bias_20 >= 6.5:
@@ -6645,9 +7671,15 @@ class StrategyBridge:
         elif -1.5 <= bias_20 <= 1.2:
             market_position_reason = f"大盘现价处于 MA20 迟滞震荡噪音带 (20日均线乖离率 {bias_20:+.1f}%)，未形成有效进攻突破 (进攻突破线: {surge_line:.1f})，建议锁定仓位不折腾。"
         elif bias_20 > 1.2:
-            market_position_reason = f"大盘形成右侧向上有效突破 (20日均线乖离率 {bias_20:+.1f}%)，脱离均线噪音带，进攻信号明朗。"
+            if "BEAR" in m_code:
+                market_position_reason = f"大盘中长期均线仍处弱势防守区间（{m_code}），虽短线反抽高于 MA20 (乖离率 {bias_20:+.1f}%)，属熊市反抽而非趋势反转，仍以防御控仓为主。"
+            else:
+                market_position_reason = f"大盘形成右侧向上有效突破 (20日均线乖离率 {bias_20:+.1f}%)，脱离均线噪音带，进攻信号明朗。"
         else:
             market_position_reason = f"大盘跌破 MA20 防守迟滞线 (20日均线乖离率 {bias_20:+.1f}%)，防守预警触发。"
+
+        if _is_snap_stale:
+            market_position_reason = f"⚠️【基线/湖仓数据滞后约 {_snap_lag_td} 个交易日（真实截至 {_eff_ref_date_s}）】" + market_position_reason
 
         # 2. clock_window_reason
         if w_type == "GOLDEN_WINDOW":
@@ -6695,6 +7727,9 @@ class StrategyBridge:
         if has_forbidden_penalty_sell:
             verdict_level = "FORBIDDEN"
             verdict_title = "🔴 今日不宜调仓·高损预警：持仓包含未满7天份额，强行卖出将触发1.5%惩罚费"
+        elif _is_snap_stale:
+            verdict_level = "HOLD_ON"
+            verdict_title = f"🟡 今日建议先同步数据：基线/湖仓行情滞后约 {_snap_lag_td} 个交易日（真实截至 {_eff_ref_date_s}），暂缓择时调仓"
         elif (-1.5 <= bias_20 <= 1.2) or (d_max < b_ratio) or (w_type in ["POST_MARKET_DELAYED", "NON_TRADING_DAY"]) or has_approaching_cliff:
             verdict_level = "HOLD_ON"
             if -1.5 <= bias_20 <= 1.2 and d_max < b_ratio:
@@ -6718,7 +7753,11 @@ class StrategyBridge:
             "d_max": round(d_max, 4),
             "bias_20": round(bias_20, 2),
             "window_type": w_type,
-            "active_tier": active_tier
+            "active_tier": active_tier,
+            "effective_ref_date": _eff_ref_date_s,
+            "lakehouse_latest_date": _lh_date_s,
+            "data_lag_trade_days": _snap_lag_td,
+            "is_data_stale": _is_snap_stale,
         }
 
     @classmethod
@@ -6808,7 +7847,7 @@ class StrategyBridge:
             A_C_PAIR_MAP = {
                 "011613": "011612", "011612": "011613",
                 "005562": "005561", "005561": "005562",
-                "002352": "002351", "002351": "002352",
+                "017420": "002351", "002351": "017420",
                 "000217": "000216", "000216": "000217",
                 "013841": "008888", "013403": "013402"
             }
@@ -6829,22 +7868,22 @@ class StrategyBridge:
             "100032": "H00922", "008682": "H00922",
             "005561": "H30269", "005562": "H30269",
             "000216": "AU9999", "000217": "AU9999",
-            "002351": "H11009", "002352": "H11009", "018757": "H11009",
-            "050025": "SPX_CNY", "001071": "SPX_CNY",
+            "002351": "H11009", "017420": "H11009", "018757": "H11009",
+            "050025": "SPX_CNY", "017641": "SPX_CNY",
             "011612": "STAR50_STITCH", "011613": "STAR50_STITCH",
             "016633": "H00852", "016634": "H00852",
-            "001053": "H00905", "161017": "H00905",
+            "006382": "H00905", "161017": "H00905",
             "007339": "H00300", "110020": "H00300"
         }
         dividend_yield_map = {
             "100032": 5.2, "008682": 5.2,
             "005561": 5.5, "005562": 5.5,
             "000216": 0.0, "000217": 0.0,
-            "002351": 2.6, "002352": 2.6, "018757": 2.6,
-            "050025": 1.5, "001071": 1.5,
+            "002351": 2.6, "017420": 2.6, "018757": 2.6,
+            "050025": 1.5, "017641": 1.5,
             "011612": 0.8, "011613": 0.8,
             "016633": 1.1, "016634": 1.1,
-            "001053": 1.6, "161017": 1.6,
+            "006382": 1.6, "161017": 1.6,
             "007339": 2.8, "110020": 2.8
         }
 
@@ -6936,16 +7975,19 @@ class StrategyBridge:
 
                     if diff_amount < -10.0:
                         desired_shares = min(h_shares, round(abs(diff_amount) / nav, 2))
-                        if code in locked_funds_set:
+                        h_fn_sim = getattr(h, 'fund_name', meta.get("fund_name", "")) if h else meta.get("fund_name", "")
+                        h_days_sim = 30
+                        if h and hasattr(h, 'batches') and h.batches:
+                            h_days_sim = min((getattr(b, 'holding_days', 0) for b in h.batches), default=0)
+                        elif h and hasattr(h, 'holding_days'):
+                            h_days_sim = getattr(h, 'holding_days', 0)
+                        lp_sim = infer_lock_period_days(code, h_fn_sim)
+                        is_locked_sim = bool(lp_sim > 0 and 0 <= h_days_sim < lp_sim)
+                        if code in locked_funds_set or is_locked_sim:
                             sell_shares = 0.0
                         elif is_gentle:
-                            h_days = 30
-                            if h and hasattr(h, 'batches') and h.batches:
-                                h_days = min((getattr(b, 'holding_days', 0) for b in h.batches), default=0)
-                            elif h and hasattr(h, 'holding_days'):
-                                h_days = getattr(h, 'holding_days', 0)
                             s_class = getattr(h, 'share_class', meta.get("share_class", "A"))
-                            if s_class == "C" and 23 <= h_days < 30:
+                            if s_class == "C" and 23 <= h_days_sim < 30:
                                 sell_shares = 0.0
                             else:
                                 penalty_free_shares = pm.get_penalty_free_redeemable_shares(code) if hasattr(pm, 'get_penalty_free_redeemable_shares') else h_shares
@@ -6956,7 +7998,7 @@ class StrategyBridge:
                             sell_shares = desired_shares
 
                         sell_amt = round(sell_shares * nav, 2)
-                        if sell_shares > 0 or (not is_gentle and code not in locked_funds_set):
+                        if sell_shares > 0 or (not is_gentle and code not in locked_funds_set and not is_locked_sim):
                             sell_actions.append({
                                 "action": "SELL",
                                 "fund_code": code,

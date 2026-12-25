@@ -19,6 +19,404 @@ import time
 
 _LT_LOGGER = logging.getLogger(__name__)
 _NORTHBOUND_AVG_CACHE: Dict[str, Any] = {"ts": 0.0, "val": None}
+_CATALOG_ELITE_META_CACHE: Dict[str, Any] = {
+    "loaded": False,
+    "catalog": {},
+    "elite": {},
+    "norm_name_to_symbol": {},
+}
+_SHARE_CLASS_SUFFIX_RE = re.compile(
+    r"([ACDEI])(?:类)?((?:\(?人民币\)?|\(?美元现汇\)?|\(?美元现钞\)?|\(?美元\)?|\(?港元\)?|\(?港币\)?)?)$"
+)
+
+
+def _normalize_catalog_fund_name(name: str) -> str:
+    return (
+        str(name or "")
+        .strip()
+        .replace("（", "(")
+        .replace("）", ")")
+        .replace(" ", "")
+    )
+
+
+def _ensure_catalog_elite_meta_loaded() -> None:
+    if _CATALOG_ELITE_META_CACHE["loaded"]:
+        return
+    cat_map: Dict[str, Dict[str, str]] = {}
+    elite_map: Dict[str, Dict[str, str]] = {}
+    norm_name_to_sym: Dict[str, Tuple[str, str]] = {}
+    try:
+        cat_p = runtime_paths.resolve_data_file("master/fund_catalog.parquet")
+        if cat_p.exists():
+            df_cat = pd.read_parquet(cat_p, columns=["symbol", "fund_name", "fund_type"])
+            for row in df_cat.itertuples(index=False):
+                sym = str(row.symbol).strip().zfill(6)
+                fn = str(row.fund_name or "").strip()
+                ft = str(row.fund_type or "").strip()
+                cat_map[sym] = {
+                    "fund_name": fn,
+                    "fund_type": ft,
+                }
+                if fn:
+                    nn = _normalize_catalog_fund_name(fn)
+                    if nn and nn not in norm_name_to_sym:
+                        norm_name_to_sym[nn] = (sym, fn)
+    except Exception:
+        pass
+    try:
+        el_p = runtime_paths.resolve_data_file("processed/market_elite_meta.parquet")
+        if el_p.exists():
+            df_el = pd.read_parquet(el_p)
+            c_col = "fund_code" if "fund_code" in df_el.columns else ("symbol" if "symbol" in df_el.columns else None)
+            if c_col:
+                for _, row in df_el.iterrows():
+                    sym = str(row.get(c_col, "")).strip().zfill(6)
+                    elite_map[sym] = {
+                        "fund_name": str(row.get("fund_name", "") or "").strip(),
+                        "bucket_10": str(row.get("bucket_10", "") or "").strip().lower(),
+                        "asset_class": str(row.get("asset_class", "") or "").strip().lower(),
+                    }
+    except Exception:
+        pass
+    _CATALOG_ELITE_META_CACHE["catalog"] = cat_map
+    _CATALOG_ELITE_META_CACHE["elite"] = elite_map
+    _CATALOG_ELITE_META_CACHE["norm_name_to_symbol"] = norm_name_to_sym
+    _CATALOG_ELITE_META_CACHE["loaded"] = True
+
+
+def _lookup_catalog_and_elite_meta(code: str) -> Dict[str, str]:
+    """懒加载本地 fund_catalog.parquet 与 market_elite_meta.parquet 元数据（进程级缓存，零热路径读盘）。"""
+    c = str(code or "").strip().zfill(6)
+    if not c:
+        return {}
+    _ensure_catalog_elite_meta_loaded()
+
+    out: Dict[str, str] = {}
+    el_info = _CATALOG_ELITE_META_CACHE["elite"].get(c)
+    cat_info = _CATALOG_ELITE_META_CACHE["catalog"].get(c)
+    if cat_info:
+        out.update(cat_info)
+    if el_info:
+        if not out.get("fund_name") and el_info.get("fund_name"):
+            out["fund_name"] = el_info["fund_name"]
+        out["bucket_10"] = el_info.get("bucket_10", "")
+        out["asset_class"] = el_info.get("asset_class", "")
+    return out
+
+
+def _canonical_fund_base_and_class(fund_name: str) -> Tuple[str, str]:
+    """剥离末尾份额字母（含 `C人民币`/`A(人民币)` 变体），返回 `(标准化主体名, 份额字母)`。"""
+    n = _normalize_catalog_fund_name(fund_name)
+    m = _SHARE_CLASS_SUFFIX_RE.search(n)
+    if m:
+        return (n[:m.start()] + m.group(2), m.group(1))
+    return (n, "")
+
+
+def find_sibling_a_class_info(code: str, fund_name: str = "") -> Optional[Dict[str, str]]:
+    """
+    基于本地 fund_catalog.parquet（进程级懒加载缓存）通用检索同管理人同主体基金的 A 类兄弟份额。
+    支持末尾 `C` / `C类` / `C人民币` / `C(人民币)` 等全市场标准命名变体。
+    """
+    c = str(code or "").strip().zfill(6)
+    if not c:
+        return None
+    _ensure_catalog_elite_meta_loaded()
+    cat_map = _CATALOG_ELITE_META_CACHE["catalog"]
+    norm_map = _CATALOG_ELITE_META_CACHE["norm_name_to_symbol"]
+
+    cat_entry = cat_map.get(c) or {}
+    c_name = str(cat_entry.get("fund_name") or fund_name or "").strip()
+    if not c_name:
+        return None
+
+    # 优先尝试目录标准名，若未命中则回退调用方传入名称
+    candidate_names = [c_name]
+    if fund_name and str(fund_name).strip() and str(fund_name).strip() != c_name:
+        candidate_names.append(str(fund_name).strip())
+
+    for raw_n in candidate_names:
+        n = _normalize_catalog_fund_name(raw_n)
+        m = _SHARE_CLASS_SUFFIX_RE.search(n)
+        if not m or m.group(1) != "C":
+            continue
+        prefix = n[:m.start()]
+        curr = m.group(2)
+        a_cands = [f"{prefix}A{curr}", f"{prefix}A类{curr}"]
+        if curr:
+            a_cands.append(f"{prefix}{curr}")
+        else:
+            a_cands.append(prefix)
+        for cand in a_cands:
+            hit = norm_map.get(cand)
+            if hit and hit[0] != c:
+                return {
+                    "c_code": c,
+                    "c_name": c_name,
+                    "a_code": hit[0],
+                    "a_name": hit[1],
+                    "source": "fund_catalog",
+                }
+
+    # 兜底：若核心策略池声明了同源 alt_code 且为 A 类
+    pool_meta = CORE_STRATEGY_POOL.get(c) or EXTENDED_FUND_CATALOG.get(c)
+    if pool_meta and str(pool_meta.get("share_class", "")).upper() == "C":
+        alt_c = str(pool_meta.get("alt_code") or "").strip().zfill(6)
+        if alt_c and alt_c != c:
+            alt_cat = cat_map.get(alt_c) or CORE_STRATEGY_POOL.get(alt_c) or {}
+            alt_n = str(alt_cat.get("fund_name") or alt_c)
+            return {
+                "c_code": c,
+                "c_name": c_name,
+                "a_code": alt_c,
+                "a_name": alt_n,
+                "source": "core_pool",
+            }
+    return None
+
+
+def find_sibling_a_class_code(code: str, fund_name: str = "") -> Optional[str]:
+    """通用同基 C→A 映射函数：返回同管理人同主体 A 类 6 位基金代码，未命中返回 None。"""
+    info = find_sibling_a_class_info(code, fund_name)
+    return info["a_code"] if info else None
+
+
+def infer_lock_period_days(fund_code: str, fund_name: str = "") -> int:
+    """识别公募基金封闭/最短持有锁定期天数（支持阿拉伯数字与中文数字：30天/三个月/6个月/一年持有/定开）。"""
+    c = str(fund_code or "").strip().zfill(6)
+    meta_lock = int((CORE_STRATEGY_POOL.get(c, {}) or {}).get("lock_period_days") or 0)
+    if meta_lock > 0:
+        return meta_lock
+
+    cand_names: List[str] = []
+    fn_s = str(fund_name or "").strip()
+    if fn_s and fn_s != c:
+        cand_names.append(fn_s)
+    cat_info = _lookup_catalog_and_elite_meta(c) if c else {}
+    cat_fn = str(cat_info.get("fund_name") or "").strip()
+    if cat_fn and cat_fn not in cand_names:
+        cand_names.append(cat_fn)
+
+    cn_month_map = {
+        "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6,
+        "七": 7, "八": 8, "九": 9, "十": 10, "十一": 11, "十二": 12, "十八": 18,
+    }
+    cn_day_map = {"七": 7, "十四": 14, "三十": 30, "六十": 60, "九十": 90, "一百八十": 180}
+    cn_year_map = {"一": 1, "二": 2, "两": 2, "三": 3, "五": 5, "1": 1, "2": 2, "3": 3, "5": 5}
+
+    for name_s in cand_names:
+        m_d = re.search(r"(\d+)\s*[天日](?:滚动)?(?:持有|定开)", name_s)
+        if m_d:
+            return int(m_d.group(1))
+        m_dc = re.search(r"(一百八十|九十|六十|三十|十四|七)\s*[天日](?:滚动)?(?:持有|定开)", name_s)
+        if m_dc:
+            return cn_day_map.get(m_dc.group(1), 30)
+        m_m = re.search(r"(\d+)\s*个?月(?:滚动)?(?:持有|定开)", name_s)
+        if m_m:
+            return int(m_m.group(1)) * 30
+        m_mc = re.search(r"(十八|十二|十一|一|二|两|三|四|五|六|七|八|九|十)\s*个?月(?:滚动)?(?:持有|定开)", name_s)
+        if m_mc:
+            return cn_month_map.get(m_mc.group(1), 3) * 30
+        m_y = re.search(r"([一二两三五1235])\s*年(?:滚动)?(?:持有|定开)", name_s)
+        if m_y:
+            return cn_year_map.get(m_y.group(1), 1) * 365
+        if "定开" in name_s or "定期开放" in name_s:
+            return 90
+    return 0
+
+
+def detect_dual_ac_holdings(holdings: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """
+    自动识别组合中「同基 A+C 双持」重复持仓对，输出合并建议与估算年省费用。
+    """
+    if not holdings:
+        return []
+    _ensure_catalog_elite_meta_loaded()
+    cat_map = _CATALOG_ELITE_META_CACHE["catalog"]
+
+    groups: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    code_entries: Dict[str, Dict[str, Any]] = {}
+    for raw_code, h in holdings.items():
+        mv = float(getattr(h, "market_value", 0.0) or 0.0)
+        if mv <= 0.0:
+            continue
+        code = str(raw_code or getattr(h, "fund_code", "")).strip().zfill(6)
+        raw_fn = str(getattr(h, "fund_name", "") or "").strip()
+        cat_fn = str((cat_map.get(code) or {}).get("fund_name") or "").strip()
+        use_fn = cat_fn or raw_fn or code
+        base, sc_from_name = _canonical_fund_base_and_class(use_fn)
+        sc = (sc_from_name or str(getattr(h, "share_class", "") or "")).upper()
+        entry = {
+            "fund_code": code,
+            "fund_name": raw_fn or use_fn,
+            "catalog_name": use_fn,
+            "share_class": sc,
+            "market_value": round(mv, 2),
+            "holding_days": int(getattr(h, "holding_days", 0) or 0),
+            "base_name": base,
+        }
+        code_entries[code] = entry
+        groups[base].append(entry)
+
+    pairs: List[Dict[str, Any]] = []
+    seen_pairs: set = set()
+
+    for base_name, items in groups.items():
+        if len(items) < 2:
+            continue
+        a_items = [x for x in items if x["share_class"] != "C"]
+        c_items = [x for x in items if x["share_class"] == "C"]
+        if not a_items or not c_items:
+            continue
+        for a_it in a_items:
+            for c_it in c_items:
+                pkey = (a_it["fund_code"], c_it["fund_code"])
+                if pkey in seen_pairs:
+                    continue
+                seen_pairs.add(pkey)
+                c_mv = c_it["market_value"]
+                a_mv = a_it["market_value"]
+                comb = round(a_mv + c_mv, 2)
+                fee_rate = 0.0025 if "债" in c_it["catalog_name"] else 0.004
+                est_save = round(c_mv * fee_rate, 2)
+                if c_mv < 200.0:
+                    suggestion = (
+                        f"同基 A/C 双持（A类 {a_it['fund_code']} ¥{a_mv:,.2f} + C类碎片 {c_it['fund_code']} ¥{c_mv:,.2f}）："
+                        f"C类为 <¥200 碎片尾仓，满免赎期后直接清仓归拢即可，无需重复持有"
+                    )
+                else:
+                    suggestion = (
+                        f"同基 A/C 双持（A类 {a_it['fund_code']} ¥{a_mv:,.2f} + C类 {c_it['fund_code']} ¥{c_mv:,.2f}，合计 ¥{comb:,.2f}）："
+                        f"建议 C 类满30天免赎后择机合并至同基 A 类 {a_it['fund_code']}，减少重复管理并预计年省销售服务费约 ¥{est_save:,.2f}"
+                    )
+                pairs.append({
+                    "base_name": base_name,
+                    "a_code": a_it["fund_code"],
+                    "a_name": a_it["fund_name"],
+                    "a_market_value": a_mv,
+                    "c_code": c_it["fund_code"],
+                    "c_name": c_it["fund_name"],
+                    "c_market_value": c_mv,
+                    "c_holding_days": c_it["holding_days"],
+                    "combined_market_value": comb,
+                    "estimated_annual_fee_saving": est_save,
+                    "suggestion": suggestion,
+                })
+
+    # 补充：通过 sibling C→A 映射反查可能因名称缩写略异而未落入同 base 的双持对
+    for code, entry in code_entries.items():
+        if entry["share_class"] != "C":
+            continue
+        a_code = find_sibling_a_class_code(code, entry["fund_name"])
+        if a_code and a_code in code_entries:
+            pkey = (a_code, code)
+            if pkey in seen_pairs:
+                continue
+            seen_pairs.add(pkey)
+            a_it = code_entries[a_code]
+            c_mv = entry["market_value"]
+            a_mv = a_it["market_value"]
+            comb = round(a_mv + c_mv, 2)
+            fee_rate = 0.0025 if "债" in entry["catalog_name"] else 0.004
+            est_save = round(c_mv * fee_rate, 2)
+            suggestion = (
+                f"同基 A/C 双持（A类 {a_code} ¥{a_mv:,.2f} + C类 {code} ¥{c_mv:,.2f}，合计 ¥{comb:,.2f}）："
+                + ("C类为碎片尾仓，满免赎期后直接清仓归拢" if c_mv < 200.0
+                   else f"建议 C 类满30天免赎后合并至同基 A 类 {a_code}（年省销售服务费约 ¥{est_save:,.2f}）")
+            )
+            pairs.append({
+                "base_name": entry["base_name"],
+                "a_code": a_code,
+                "a_name": a_it["fund_name"],
+                "a_market_value": a_mv,
+                "c_code": code,
+                "c_name": entry["fund_name"],
+                "c_market_value": c_mv,
+                "c_holding_days": entry["holding_days"],
+                "combined_market_value": comb,
+                "estimated_annual_fee_saving": est_save,
+                "suggestion": suggestion,
+            })
+
+    pairs.sort(key=lambda x: x["combined_market_value"], reverse=True)
+    return pairs
+
+
+def summarize_locked_holdings(holdings: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    显式统计全组合含封闭/最短持有锁定期条款的基金汇总：
+    锁定期基金数、锁仓总金额、占持仓市值比、当前未解锁金额及逐只明细。
+    """
+    if not holdings:
+        return {
+            "locked_fund_count": 0,
+            "active_locked_count": 0,
+            "locked_total_amount": 0.0,
+            "locked_weight_pct": 0.0,
+            "active_locked_amount": 0.0,
+            "active_locked_weight_pct": 0.0,
+            "total_market_value": 0.0,
+            "items": [],
+            "summary_text": "当前为空仓组合，无封闭持有锁定期限制。",
+        }
+
+    total_mv = sum(
+        float(getattr(h, "market_value", 0.0) or 0.0)
+        for h in holdings.values()
+        if float(getattr(h, "market_value", 0.0) or 0.0) > 0.0
+    )
+    items: List[Dict[str, Any]] = []
+    locked_mv = 0.0
+    active_locked_mv = 0.0
+
+    for raw_code, h in holdings.items():
+        mv = float(getattr(h, "market_value", 0.0) or 0.0)
+        if mv <= 0.0:
+            continue
+        code = str(raw_code or getattr(h, "fund_code", "")).strip().zfill(6)
+        fn = str(getattr(h, "fund_name", "") or code).strip()
+        lp_days = infer_lock_period_days(code, fn)
+        if lp_days <= 0:
+            continue
+        h_days = int(getattr(h, "holding_days", 0) or 0)
+        rem_days = max(0, lp_days - h_days)
+        is_active = bool(h_days < lp_days)
+        locked_mv += mv
+        if is_active:
+            active_locked_mv += mv
+        items.append({
+            "fund_code": code,
+            "fund_name": fn,
+            "market_value": round(mv, 2),
+            "weight_pct": round((mv / total_mv * 100.0), 2) if total_mv > 0 else 0.0,
+            "lock_period_days": lp_days,
+            "holding_days": h_days,
+            "remaining_lock_days": rem_days,
+            "is_currently_locked": is_active,
+        })
+
+    items.sort(key=lambda x: x["market_value"], reverse=True)
+    locked_wt_pct = round((locked_mv / total_mv * 100.0), 2) if total_mv > 0 else 0.0
+    active_wt_pct = round((active_locked_mv / total_mv * 100.0), 2) if total_mv > 0 else 0.0
+    active_cnt = sum(1 for x in items if x["is_currently_locked"])
+    summary_text = (
+        f"🔒 组合含 {len(items)} 只封闭/持有锁定期基金，合计 ¥{locked_mv:,.2f}（占持仓市值 {locked_wt_pct:.1f}%），"
+        f"其中当前未满锁定期 {active_cnt} 只（¥{active_locked_mv:,.2f}，占 {active_wt_pct:.1f}%），期内不可提前赎回"
+        if items
+        else "🟢 组合不含封闭/最短持有锁定期基金，流动性约束良好。"
+    )
+    return {
+        "locked_fund_count": len(items),
+        "active_locked_count": active_cnt,
+        "locked_total_amount": round(locked_mv, 2),
+        "locked_weight_pct": locked_wt_pct,
+        "active_locked_amount": round(active_locked_mv, 2),
+        "active_locked_weight_pct": active_wt_pct,
+        "total_market_value": round(total_mv, 2),
+        "items": items,
+        "summary_text": summary_text,
+    }
 
 
 def _get_northbound_avg_flow(conn: Any, ttl_sec: float = 60.0) -> Optional[float]:
@@ -134,7 +532,7 @@ FUND_INDEX_PRICE_MAP: Dict[str, str] = {
     "002610": "AU9999",
     "002611": "AU9999",
     "050025": "SPX_CNY",
-    "001071": "SPX_CNY",
+    "017641": "SPX_CNY",
     "017436": "SPX_CNY",
     "017437": "SPX_CNY",
     "006075": "SPX_CNY",
@@ -230,7 +628,7 @@ FUND_LOOK_THROUGH_DATA: Dict[str, Dict[str, Any]] = {
         "top_stocks_weights": [7.1, 6.9, 6.2, 3.8, 3.5, 2.5, 1.9, 1.6, 1.5, 1.4],
         "top_stocks": ["苹果 (AAPL)", "微软 (MSFT)", "英伟达 (NVDA)", "亚马逊 (AMZN)", "Alphabet (GOOGL)", "Meta (META)", "伯克希尔 (BRK.B)", "礼来 (LLY)", "博通 (AVGO)", "特斯拉 (TSLA)"]
     },
-    "001071": {
+    "017641": {
         "industries": {"海外科技与信息": 32.0, "海外金融与保险": 13.5, "海外医药与医疗": 12.0, "海外消费与零售": 14.5, "海外工业与通信": 18.0, "美元与现金": 10.0},
         "top_stocks_weights": [7.1, 6.9, 6.2, 3.8, 3.5, 2.5, 1.9, 1.6, 1.5, 1.4],
         "top_stocks": ["苹果 (AAPL)", "微软 (MSFT)", "英伟达 (NVDA)", "亚马逊 (AMZN)", "Alphabet (GOOGL)", "Meta (META)", "伯克希尔 (BRK.B)", "礼来 (LLY)", "博通 (AVGO)", "特斯拉 (TSLA)"]
@@ -296,9 +694,10 @@ FUND_LOOK_THROUGH_DATA: Dict[str, Dict[str, Any]] = {
         "top_stocks": ["中芯国际", "海光信息", "韦尔股份", "北方华创", "圣邦股份", "兆易创新", "卓胜微", "长电科技", "中微公司", "澜起科技"]
     },
     "000058": {
-        "industries": {"电子与先进制造": 35.0, "医药生物": 18.0, "新能源与汽车": 16.0, "计算机软件": 15.0, "现金与固收": 16.0},
-        "top_stocks_weights": [6.5, 5.8, 5.2, 4.8, 4.2, 3.8, 3.5, 3.1, 2.8, 2.3],
-        "top_stocks": ["立讯精密", "顺丰控股", "牧原股份", "海康威视", "比亚迪", "天齐锂业", "赣锋锂业", "科大讯飞", "亿纬锂能", "恩捷股份"]
+        "fund_name": "国联安安泰灵活配置混合A",
+        "industries": {"电子与先进制造": 28.0, "医药生物": 16.0, "基础化工与制造": 15.0, "银行与金融": 12.0, "现金与固收": 29.0},
+        "top_stocks_weights": [5.2, 4.8, 4.3, 3.9, 3.5, 3.1, 2.8, 2.5, 2.2, 1.9],
+        "top_stocks": ["宁德时代", "立讯精密", "美的集团", "招商银行", "迈瑞医疗", "紫金矿业", "万华化学", "海康威视", "长江电力", "中国神华"]
     },
     "006163": {
         "industries": {"电子与先进制造": 35.0, "医药生物": 18.0, "新能源与汽车": 16.0, "计算机软件": 15.0, "现金与固收": 16.0},
@@ -552,8 +951,19 @@ class LookthroughAnalyzerMixin:
                 stock_sets[c] = set()
                 pending_external_funds.append(c)
 
+        dual_ac_holdings = detect_dual_ac_holdings(target_holdings)
+
         if len(active_funds) < 2:
             early_alerts = []
+            for d_pair in dual_ac_holdings:
+                early_alerts.append({
+                    "fund1": d_pair["a_code"],
+                    "fund2": d_pair["c_code"],
+                    "overlap": 1.0,
+                    "level": "warning",
+                    "type": "dual_ac_holding",
+                    "warning_msg": f"⚠️ **同基 A/C 双持重复**：{d_pair['suggestion']}",
+                })
             for c_p in pending_external_funds:
                 fn_p = getattr(target_holdings.get(c_p), "fund_name", c_p) or c_p
                 early_alerts.append({
@@ -568,6 +978,7 @@ class LookthroughAnalyzerMixin:
                 "matrix": np.array([[1.0]]) if active_funds else np.zeros((0, 0)),
                 "alerts": early_alerts,
                 "exempt_pairs": [],
+                "dual_ac_holdings": dual_ac_holdings,
                 "common_stocks_details": [],
                 "pending_external_funds": pending_external_funds,
                 "excluded_non_equity": excluded_non_equity,
@@ -596,12 +1007,12 @@ class LookthroughAnalyzerMixin:
         exempt_pairs = []
 
         EXEMPT_OVERLAP_PAIRS = {
-            frozenset({"050025", "001071"}), # 标普500官方限购拆单伴生组
+            frozenset({"050025", "017641"}), # 标普500官方限购拆单伴生组
             frozenset({"100032", "005561"}), # 策略推荐双红利底仓协同组合 (红利增强 + 红利低波)
             frozenset({"011612", "011613"}), # 华夏科创50 A/C 同源份额
             frozenset({"100032", "008682"}), # 富国红利增强 A/C 同源份额
             frozenset({"000216", "000217"}), # 华安黄金 A/C 同源份额
-            frozenset({"002351", "002352"}), # 易方达裕祥 A/C 同源份额
+            frozenset({"002351", "017420"}), # 易方达裕祥 A/C 同源份额
             frozenset({"002610", "002611"}), # 博时黄金 A/C 同源份额
             frozenset({"016633", "016634"}), # 富国1000 A/C 同源份额
             frozenset({"110020", "007339"}), # 易方达300 A/C 同源份额
@@ -722,6 +1133,17 @@ class LookthroughAnalyzerMixin:
 
         max_total_overlap = round(float(max(all_off_diag)), 2) if all_off_diag else 0.0
 
+        # 注入同基 A/C 双持重复提醒（全市场通用目录识别，不污染 max_non_diag_unexcused）
+        for d_pair in dual_ac_holdings:
+            alerts.append({
+                "fund1": d_pair["a_code"],
+                "fund2": d_pair["c_code"],
+                "overlap": 1.0,
+                "level": "warning",
+                "type": "dual_ac_holding",
+                "warning_msg": f"⚠️ **同基 A/C 双持重复**：{d_pair['suggestion']}",
+            })
+
         # 注入待穿透外部主动基提示至 alerts (level='info'，供单测与前端隔离消费)
         for c_pend in pending_external_funds:
             fn_pend = getattr(target_holdings.get(c_pend), "fund_name", c_pend) or c_pend
@@ -739,6 +1161,7 @@ class LookthroughAnalyzerMixin:
             "alerts": alerts,
             "matrix_notes": matrix_notes,
             "exempt_pairs": exempt_pairs,
+            "dual_ac_holdings": dual_ac_holdings,
             "common_stocks_details": common_stocks_details,
             "pending_external_funds": pending_external_funds,
             "excluded_non_equity": excluded_non_equity,
@@ -946,57 +1369,98 @@ class LookthroughAnalyzerMixin:
                     if name:
                         break
 
-        # 本地元数据引擎二次补充
+        # 本地元数据引擎二次补充（优先全量基金目录 + 精英湖仓）
+        cat_meta = _lookup_catalog_and_elite_meta(code) if code else {}
+        fund_type = str(cat_meta.get("fund_type") or "")
+        bucket_10 = str(cat_meta.get("bucket_10") or "").lower()
+        elite_ac = str(cat_meta.get("asset_class") or "").lower()
+
         if (not name or name == code) and code:
-            try:
-                from data_loader import get_fund_metadata
-                meta = get_fund_metadata(code)
-                if meta and meta.get("fund_name"):
-                    name = str(meta.get("fund_name"))
-            except Exception:
-                pass
+            if cat_meta.get("fund_name"):
+                name = str(cat_meta["fund_name"])
+            else:
+                try:
+                    from data_loader import get_fund_metadata
+                    meta = get_fund_metadata(code)
+                    if meta and meta.get("fund_name"):
+                        name = str(meta.get("fund_name"))
+                except Exception:
+                    pass
 
         text = f"{name} {code}".strip()
+        is_convertible = "可转债" in text or "转债" in text
 
-        # 9 大标准分类规则 (严格按用户规则与量化优化器资产基准映射)
-        # 1. 纯债固收
-        if any(k in text for k in ["债", "国债", "利差", "固收", "纯债", "中短债", "裕祥"]) or code in ["002351", "000191", "003376", "H11009", "930609"]:
+        # 1. 纯债固收 / 货币（优先校验目录 fund_type 与精英桶，绝不误判为权益蓝筹）
+        if (
+            bucket_10 in ("pure_bond", "short_bond")
+            or ("货币型" in fund_type)
+            or ("债券型" in fund_type and not is_convertible)
+            or (
+                any(k in text for k in ["债", "国债", "利差", "固收", "纯债", "中短债", "短债", "利率", "信用", "同业存单", "裕祥", "裕丰"])
+                and not is_convertible
+                and "FOF" not in text.upper()
+                and "FOF" not in fund_type.upper()
+            )
+            or code in ["002351", "017420", "000086", "000191", "003376", "H11009", "930609"]
+        ):
             return "纯债固收"
 
-        # 2. 黄金对冲
-        if any(k in text for k in ["黄金", "AU", "金ETF", "Gold", "博时黄金", "华安易富黄金"]) or code in ["000216", "518880", "002611", "000929", "AU9999"]:
-            return "黄金对冲"
+        # 2. FOF / 养老目标基金（稳健/偏债/固收+ FOF 单列，绝不默认落入核心蓝筹）
+        if "FOF" in fund_type.upper() or "FOF" in text.upper() or ("养老" in text and "目标" in text):
+            if any(k in text for k in ["积极", "进取", "锐意", "成长", "股票型", "权益"]):
+                return "多元均衡FOF"
+            if any(k in text for k in ["稳健", "安享", "聚安", "盈安", "平衡", "偏债", "固收", "低波", "安康", "安泰", "安诚", "安益", "安盈"]):
+                return "固收+/稳健FOF"
+            return "固收+/稳健FOF" if ("偏债" in fund_type or "稳健" in fund_type) else "多元均衡FOF"
 
-        # 3. 美股海外对冲
-        if any(k in text for k in ["标普", "纳斯达克", "纳指", "海外", "美股", "SPX", "NDX", "QDII", "全球"]) or code in ["050025", "001071", "161125", "040046", "270042", "513500", "513100"]:
+        # 3. 黄金对冲 & 大宗商品资源
+        if any(k in text for k in ["黄金", "AU", "金ETF", "Gold", "博时黄金", "华安易富黄金"]) or code in ["000216", "518880", "002610", "002611", "000929", "AU9999"]:
+            return "黄金对冲"
+        if bucket_10 == "other_commodity" or any(k in text for k in ["有色", "资源", "原油", "石油", "能源", "商品", "煤炭", "金属", "稀土", "矿业"]):
+            return "资源商品周期"
+
+        # 4. 港股科技 / 港股价值（先于通用海外 QDII 判断，避免恒生科技混淆美股）
+        if any(k in text for k in ["恒生科技", "港股科技", "港股互联网", "恒科", "HSTECH"]):
+            return "科技成长进攻"
+        if any(k in text for k in ["港股", "恒生"]) and not any(k in text for k in ["标普", "纳斯达克", "纳指", "美股"]):
+            return "港股价值均衡"
+
+        # 5. 美股海外对冲 (QDII / 全球股票)
+        if (
+            bucket_10 == "overseas_qdii"
+            or "QDII" in fund_type.upper()
+            or "海外股票" in fund_type
+            or any(k in text for k in ["标普", "纳斯达克", "纳指", "海外", "美股", "SPX", "NDX", "QDII", "全球", "日经", "印度", "德国", "越南", "亚太", "新兴市场"])
+            or code in ["050025", "006075", "017641", "019305", "040046", "014978", "270042", "006479", "017436", "017437", "161125", "513500", "513100"]
+        ):
             return "美股海外对冲"
 
-        # 4. A股红利低波
-        if any(k in text for k in ["红利低波", "低波", "红利低波动", "红利质量低波", "创金合信红利低波"]) or code in ["005561", "512890", "007466", "008114", "H30269"]:
+        # 6. A股红利低波
+        if any(k in text for k in ["红利低波", "低波", "红利低波动", "红利质量低波", "创金合信红利低波"]) or code in ["005561", "005562", "512890", "007466", "007467", "008114", "H30269"]:
             return "A股红利低波"
 
-        # 5. A股红利高股息
-        if any(k in text for k in ["红利", "股息", "银行", "金融", "价值", "央企", "中证红利", "大成红利", "富国中证红利", "华安中证银行"]) or code in ["100032", "160418", "090010", "001594", "000922", "399986"]:
+        # 7. A股红利高股息
+        if any(k in text for k in ["红利", "股息", "银行", "金融", "价值", "央企", "中证红利", "大成红利", "富国中证红利", "华安中证银行"]) or code in ["100032", "008682", "160418", "090010", "007801", "001594", "000922", "399986"]:
             return "A股红利高股息"
 
-        # 6. 科技成长进攻
-        if any(k in text for k in ["科创", "芯片", "半导体", "集成电路", "科技", "人工智能", "信息", "恒生科技", "恒科", "互联网", "创业板", "军工", "新能源", "光伏"]) or code in ["011612", "011613", "008888", "013841", "013402", "017436", "001618", "000688", "000685", "HSTECH"]:
+        # 8. 科技成长进攻
+        if any(k in text for k in ["科创", "芯片", "半导体", "集成电路", "科技", "人工智能", "信息", "互联网", "创业板", "军工", "新能源", "光伏"]) or code in ["011612", "011613", "008888", "013840", "013841", "013402", "001618", "000688", "000685"]:
             return "科技成长进攻"
 
-        # 7. 中小盘成长
-        if any(k in text for k in ["1000", "中小盘", "小盘", "微盘", "2000"]) or code in ["004194", "016634", "001053", "000852"]:
+        # 9. 中小盘成长
+        if any(k in text for k in ["1000", "中小盘", "小盘", "微盘", "2000"]) or code in ["004194", "016633", "016634", "000852"]:
             return "中小盘成长"
 
-        # 8. 中盘均衡
-        if any(k in text for k in ["500", "中盘", "中证500", "医药", "生物", "医疗", "健康", "创金合信医疗", "招商国证生物医药"]) or code in ["000478", "161726", "003095", "001717", "000905", "000933"]:
+        # 10. 中盘均衡
+        if any(k in text for k in ["500", "中盘", "中证500", "医药", "生物", "医疗", "健康", "创金合信医疗", "招商国证生物医药"]) or code in ["000478", "006382", "013332", "161726", "003095", "001717", "000905", "000933"]:
             return "中盘均衡"
 
-        # 9. 核心蓝筹
-        if any(k in text for k in ["300", "沪深300", "蓝筹", "上证50", "核心", "50ETF", "白酒", "消费", "食品", "饮料", "沪港深", "易方达蓝筹", "招商中证白酒"]) or code in ["110020", "161725", "000311", "110011", "000300", "000016", "000932"]:
+        # 11. 核心蓝筹（仅真实宽基/大盘/消费白马）
+        if any(k in text for k in ["300", "沪深300", "A50", "A500", "蓝筹", "上证50", "50ETF", "白酒", "消费", "食品", "饮料", "大盘", "易方达蓝筹", "招商中证白酒"]) or code in ["110020", "007339", "161725", "000311", "110011", "000300", "000016", "000932"]:
             return "核心蓝筹"
 
-        # 兜底：若仍未匹配，根据名称特征判断
-        if any(k in text for k in ["债", "利", "宝"]):
+        # 兜底：若仍未匹配，根据目录类型诚实归类，禁止把未知主动基/混合基一律归入核心蓝筹
+        if any(k in text for k in ["债", "存单"]):
             return "纯债固收"
         if any(k in text for k in ["酒", "食", "茅"]):
             return "核心蓝筹"
@@ -1004,8 +1468,10 @@ class LookthroughAnalyzerMixin:
             return "中盘均衡"
         if any(k in text for k in ["芯", "软", "电", "车"]):
             return "科技成长进攻"
+        if "混合" in fund_type or "股票" in fund_type or elite_ac == "equity":
+            return "主动权益/均衡混合"
 
-        return "核心蓝筹"
+        return "主动权益/均衡混合"
 
 
     def compute_fund_six_dimension_score(
@@ -1046,10 +1512,10 @@ class LookthroughAnalyzerMixin:
             snap = snapshot
 
         # 1. 历史超额 Alpha 得分 (35% 权重) + 2. 低费率得分 (25% 权重) + 4. 北向聪明钱 (10% 权重)
-        # 合并为单次 DuckDB 只读连接并显式记录 fallback，避免句柄泄漏与静默吞错
-        alpha_score = 88.0
-        fee_score = 90.0
-        smart_money_score = 88.0
+        # 合并为单次 DuckDB 只读连接并显式记录 fallback；缺数时严禁给 88/90/88 虚高分，统一采用保守中性分 55/60/55
+        alpha_score = 55.0
+        fee_score = 60.0
+        smart_money_score = 55.0
         score_fallbacks: List[str] = []
 
         db_p = runtime_paths.resolve_data_file("storage.duckdb")
@@ -1060,7 +1526,7 @@ class LookthroughAnalyzerMixin:
                     # 1. Alpha 评分（使用规范化等值匹配 IN，消除前导 % 模糊误匹配与全表扫描）
                     try:
                         q_sc = conn.execute(
-                            "SELECT [综合评分], [区间收益%], [年化收益%], [夏普比率], [卡玛比率] FROM v_scorecards WHERE [基金代码] IN (?, ?) LIMIT 1",
+                            'SELECT "综合评分", "区间收益%", "年化收益%", "夏普比率", "卡玛比率" FROM v_scorecards WHERE "基金代码" IN (?, ?) LIMIT 1',
                             (code, f"{code}.OF"),
                         ).df()
                         if not q_sc.empty:
@@ -1082,7 +1548,7 @@ class LookthroughAnalyzerMixin:
                                 score_fallbacks.append("alpha_score")
                     except Exception as exc:
                         _LT_LOGGER.warning("six_dim alpha_score DuckDB fallback for %s: %s", code, exc)
-                        alpha_score = 88.0
+                        alpha_score = 55.0
                         score_fallbacks.append("alpha_score")
 
                     # 2. 低费率得分
@@ -1098,7 +1564,7 @@ class LookthroughAnalyzerMixin:
                             score_fallbacks.append("fee_score")
                     except Exception as exc:
                         _LT_LOGGER.warning("six_dim fee_score DuckDB fallback for %s: %s", code, exc)
-                        fee_score = 90.0
+                        fee_score = 60.0
                         score_fallbacks.append("fee_score")
 
                     # 4. 北向聪明钱流入分（带模块级短 TTL 缓存）
@@ -1110,7 +1576,7 @@ class LookthroughAnalyzerMixin:
                             score_fallbacks.append("smart_money_score")
                     except Exception as exc:
                         _LT_LOGGER.warning("six_dim smart_money_score DuckDB fallback for %s: %s", code, exc)
-                        smart_money_score = 88.0
+                        smart_money_score = 55.0
                         score_fallbacks.append("smart_money_score")
             except Exception as exc:
                 _LT_LOGGER.warning("six_dim DuckDB open failed for %s: %s", code, exc)
@@ -1201,6 +1667,7 @@ class LookthroughAnalyzerMixin:
             "overall_score": total_score,
             "score_fallbacks": score_fallbacks,
             "is_fallback": bool(score_fallbacks),
+            "data_incomplete": bool(score_fallbacks),
         }
 
     # =====================================================================
@@ -1633,6 +2100,8 @@ class LookthroughAnalyzerMixin:
           * > 45.0 或存在 >= 2 只 🔴 预警标的: 🔴 预警 (Danger)
         """
         target_holdings = holdings_override if holdings_override is not None else self.holdings
+        locked_summary = summarize_locked_holdings(target_holdings)
+        dual_ac_list = detect_dual_ac_holdings(target_holdings)
         active_holdings = [h for h in target_holdings.values() if getattr(h, "market_value", 0.0) > 0]
         total_mv = sum(h.market_value for h in active_holdings)
 
@@ -1644,7 +2113,9 @@ class LookthroughAnalyzerMixin:
                 "danger_stock_count": 0,
                 "watch_stock_count": 0,
                 "high_risk_reasons": [],
-                "funds_breakdown": []
+                "funds_breakdown": [],
+                "locked_holdings_summary": locked_summary,
+                "dual_ac_holdings": dual_ac_list,
             }
 
         weighted_risk_sum = 0.0
@@ -1709,8 +2180,41 @@ class LookthroughAnalyzerMixin:
             "danger_stock_count": danger_stock_count,
             "watch_stock_count": watch_stock_count,
             "high_risk_reasons": high_risk_reasons,
-            "funds_breakdown": funds_breakdown
+            "funds_breakdown": funds_breakdown,
+            "locked_holdings_summary": locked_summary,
+            "dual_ac_holdings": dual_ac_list,
         }
+
+    @staticmethod
+    def find_sibling_a_class_code(code: str, fund_name: str = "") -> Optional[str]:
+        """通用同基 C→A 映射：基于 fund_catalog.parquet 返回对应 A 类 6 位基金代码。"""
+        return find_sibling_a_class_code(code, fund_name)
+
+    @staticmethod
+    def find_sibling_a_class_info(code: str, fund_name: str = "") -> Optional[Dict[str, str]]:
+        """通用同基 C→A 映射详情。"""
+        return find_sibling_a_class_info(code, fund_name)
+
+    @staticmethod
+    def infer_lock_period_days(fund_code: str, fund_name: str = "") -> int:
+        """识别公募基金封闭/最短持有锁定期天数。"""
+        return infer_lock_period_days(fund_code, fund_name)
+
+    def detect_dual_ac_holdings(
+        self,
+        holdings_override: Optional[Dict[str, Any]] = None,
+    ) -> List[Dict[str, Any]]:
+        """自动识别同基 A+C 双持重复持仓对。"""
+        target_holdings = holdings_override if holdings_override is not None else getattr(self, "holdings", {})
+        return detect_dual_ac_holdings(target_holdings)
+
+    def get_locked_holdings_summary(
+        self,
+        holdings_override: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """统计全组合封闭/持有锁定期基金数、锁仓总额、占比与逐只锁定期明细。"""
+        target_holdings = holdings_override if holdings_override is not None else getattr(self, "holdings", {})
+        return summarize_locked_holdings(target_holdings)
 
     # =====================================================================
     # R3: 聪明钱与机构抱团拥挤度监控 (Smart Money & Crowding Monitor)
@@ -2060,7 +2564,7 @@ class LookthroughAnalyzerMixin:
             subscription_fee = float(sub_calc.get("fee_amount", round(amt * 0.0015 if to_s_class != "C" else 0.0, 2)))
             subscription_fee = round(subscription_fee, 2)
 
-            is_qdii = any(k in to_meta.get("fund_name", "") for k in ["QDII", "标普", "纳斯达克", "海外", "美股"]) or to_code in ["050025", "001071"]
+            is_qdii = any(k in to_meta.get("fund_name", "") for k in ["QDII", "标普", "纳斯达克", "海外", "美股"]) or to_code in ["050025", "017641", "040046", "270042", "017436"]
             delta_t_arrive = 4 if is_qdii else 2
 
             snap = market_snapshot or {}

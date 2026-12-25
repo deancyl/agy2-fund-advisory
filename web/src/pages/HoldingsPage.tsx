@@ -22,6 +22,7 @@ import {
 import {
   api,
   type CashflowSummaryResponse,
+  type ConsolidatedLedgersResponse,
   type ExposureResponse,
   type HoldingRow,
   type RiskCheckResponse,
@@ -36,9 +37,10 @@ import { CashflowModal } from '../components/CashflowModal';
 import { QuickAddHoldingModal } from '../components/QuickAddHoldingModal';
 import { NumericInput } from '../components/NumericInput';
 import { HumanisticQuote } from '../components/HumanisticQuote';
+import { PrivateFourDimAuditCard } from '../components/PrivateFourDimAuditCard';
 import { exportFileNativeOrWeb } from '../utils/androidNative';
 
-type HoldingSubTab = 'list' | 'exposure' | 'stress';
+type HoldingSubTab = 'list' | 'exposure' | 'stress' | 'audit' | 'consolidated';
 type SortField = 'market_value' | 'day_chg' | 'floating_pnl_pct' | 'holding_days';
 
 export function HoldingsPage() {
@@ -76,6 +78,8 @@ export function HoldingsPage() {
   const [valCalSummary, setValCalSummary] = useState<ValuationCalibrationSummary | null>(null);
   const [recentAuditLogs, setRecentAuditLogs] = useState<Array<Record<string, unknown>>>([]);
   const [freezing, setFreezing] = useState(false);
+  const [consolidated, setConsolidated] = useState<ConsolidatedLedgersResponse | null>(null);
+  const [loadingConsolidated, setLoadingConsolidated] = useState(false);
 
   const [tableView, setTableView] = useState<'holdings' | 'reconcile'>('holdings');
   const [query, setQuery] = useState('');
@@ -165,6 +169,24 @@ export function HoldingsPage() {
       alive = false;
     };
   }, [activeLedgerId, refreshTick]);
+
+  useEffect(() => {
+    if (subTab !== 'consolidated') return;
+    let alive = true;
+    setLoadingConsolidated(true);
+    api
+      .getConsolidatedLedgers()
+      .then((res) => {
+        if (alive) setConsolidated(res);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setLoadingConsolidated(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [subTab, refreshTick]);
 
   const tailCount = useMemo(() => holdings.filter((h) => Number(h.market_value ?? 0) < 200).length, [holdings]);
 
@@ -432,6 +454,14 @@ export function HoldingsPage() {
 
   const rawScenarios = Array.isArray(cvar.scenarios) ? (cvar.scenarios as Array<Record<string, unknown>>) : [];
   const portBeta = Number(stressModel.portfolio_weighted_beta ?? stressModel.portfolio_beta ?? 0.6);
+  const hs300Beta = stressModel.hs300_beta !== undefined && stressModel.hs300_beta !== null ? Number(stressModel.hs300_beta) : null;
+  const crossMarketBeta = stressModel.cross_market_beta !== undefined && stressModel.cross_market_beta !== null ? Number(stressModel.cross_market_beta) : null;
+  const overseasWeightPct = stressModel.overseas_weight_pct !== undefined && stressModel.overseas_weight_pct !== null ? Number(stressModel.overseas_weight_pct) : null;
+  const safetyMarginSummary = (stressModel.safety_margin_summary || null) as Record<string, unknown> | null;
+  const lockedHoldingsSummary = (stressModel.locked_holdings_summary || null) as Record<string, unknown> | null;
+  const dualAcHoldings = Array.isArray(stressModel.dual_ac_holdings)
+    ? (stressModel.dual_ac_holdings as Array<Record<string, unknown>>)
+    : [];
   const stressScenarios =
     rawScenarios.length > 0
       ? rawScenarios.slice(0, 4).map((sc) => ({
@@ -584,6 +614,8 @@ export function HoldingsPage() {
             { id: 'list', label: `持仓明细与对账 (${holdings.length})` },
             { id: 'exposure', label: '资产配比 · 行业穿透 · 重仓重叠' },
             { id: 'stress', label: '收益归因与压力测试' },
+            { id: 'audit', label: '四维实证回检' },
+            { id: 'consolidated', label: '多账本合并总览' },
           ].map((t) => (
             <button
               key={t.id}
@@ -1725,6 +1757,44 @@ export function HoldingsPage() {
                 </span>
               )}
             </div>
+            {(crossMarketBeta !== null || hs300Beta !== null || safetyMarginSummary || lockedHoldingsSummary || dualAcHoldings.length > 0) && (
+              <div className="flex flex-wrap items-center gap-2 text-[11px] tabular-nums">
+                {crossMarketBeta !== null && (
+                  <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-mono">
+                    跨市场真实 Beta {crossMarketBeta.toFixed(2)}
+                  </span>
+                )}
+                {hs300Beta !== null && (
+                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 font-mono">
+                    沪深300相关性 Beta {hs300Beta.toFixed(2)}
+                  </span>
+                )}
+                {overseasWeightPct !== null && overseasWeightPct > 0.1 && (
+                  <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 font-mono">
+                    海外占比 {overseasWeightPct.toFixed(1)}%
+                  </span>
+                )}
+                {lockedHoldingsSummary && Number(lockedHoldingsSummary.locked_count ?? 0) > 0 && (
+                  <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-300 font-semibold">
+                    封闭锁定期 {Number(lockedHoldingsSummary.locked_count ?? 0)} 只
+                    {Number(lockedHoldingsSummary.locked_weight_pct ?? 0) > 0
+                      ? `（占 ${Number(lockedHoldingsSummary.locked_weight_pct).toFixed(1)}%）`
+                      : ''}
+                  </span>
+                )}
+                {dualAcHoldings.length > 0 && (
+                  <span className="px-2 py-0.5 rounded bg-orange-50 text-orange-800 border border-orange-200 font-semibold">
+                    同基 A/C 双持 {dualAcHoldings.length} 组
+                  </span>
+                )}
+              </div>
+            )}
+            {safetyMarginSummary && Boolean(safetyMarginSummary.is_in_loss || safetyMarginSummary.status_label || safetyMarginSummary.summary) && (
+              <div className="rounded-md bg-rose-50/70 border border-rose-200 px-2.5 py-1.5 text-[11px] text-rose-900">
+                <strong>安全垫实态：</strong>
+                {String(safetyMarginSummary.status_label || safetyMarginSummary.summary || (safetyMarginSummary.is_in_loss ? '当前处于浮亏区，安全垫已穿透（0.00）' : '安全垫正常'))}
+              </div>
+            )}
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs tabular-nums">
                 <thead>
@@ -1844,6 +1914,170 @@ export function HoldingsPage() {
               </>
             )}
           </section>
+        </div>
+      )}
+
+      {/* ==================== 子视图 4：多账本合并总览（只读不落盘） ==================== */}
+      {subTab === 'audit' && (
+        <PrivateFourDimAuditCard
+          ledgerId={activeLedgerId}
+          ledgerName={ledgerName}
+          tier="C3"
+          onNotify={pushToast}
+        />
+      )}
+
+      {subTab === 'consolidated' && (
+        <div className="space-y-4 fade-in" data-testid="consolidated-ledgers-panel">
+          {loadingConsolidated && !consolidated ? (
+            <div className="inst-panel rounded-lg p-6 text-center text-xs text-slate-500">
+              正在穿透聚合所有非空实盘账本（严格只读）...
+            </div>
+          ) : !consolidated || consolidated.ledger_count === 0 ? (
+            <div className="inst-panel rounded-lg p-6 text-center text-xs text-slate-500">
+              暂无可聚合的非空实盘账本。可在「数据与账本」中创建或批量导入分账。
+            </div>
+          ) : (
+            <>
+              <section className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 tabular-nums">
+                <div className="inst-panel rounded-lg p-3.5">
+                  <div className="text-[11px] text-slate-500">跨户总资产（含现金）</div>
+                  <div className="text-lg font-bold text-slate-900 mt-1">
+                    ¥{consolidated.total_equity.toLocaleString('zh-CN', { minimumFractionDigits: 2 })}
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">
+                    {consolidated.ledger_count} 个实盘账本 · {consolidated.unique_fund_count} 只唯一基金
+                  </div>
+                </div>
+                <div className="inst-panel rounded-lg p-3.5">
+                  <div className="text-[11px] text-slate-500">合计浮动盈亏</div>
+                  <div
+                    className={`text-lg font-bold mt-1 ${
+                      consolidated.total_floating_pnl >= 0 ? 'text-[#C81E1E]' : 'text-[#047857]'
+                    }`}
+                  >
+                    {consolidated.total_floating_pnl >= 0 ? '+' : '-'}¥
+                    {Math.abs(consolidated.total_floating_pnl).toLocaleString('zh-CN', { minimumFractionDigits: 2 })}
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">
+                    收益率 {consolidated.total_floating_pnl_pct >= 0 ? '+' : ''}
+                    {consolidated.total_floating_pnl_pct.toFixed(2)}%
+                  </div>
+                </div>
+                <div className="inst-panel rounded-lg p-3.5">
+                  <div className="text-[11px] text-slate-500">汇总活期现金</div>
+                  <div className="text-lg font-bold text-slate-900 mt-1">
+                    ¥{consolidated.total_available_cash.toLocaleString('zh-CN', { minimumFractionDigits: 2 })}
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">
+                    在途资金 ¥{consolidated.total_in_transit_cash.toLocaleString('zh-CN', { minimumFractionDigits: 2 })}
+                  </div>
+                </div>
+                <div className="inst-panel rounded-lg p-3.5">
+                  <div className="text-[11px] text-slate-500">重复 / A+C 双持预警</div>
+                  <div className="text-lg font-bold text-amber-700 mt-1">
+                    {consolidated.duplicate_funds.length} / {consolidated.ac_dual_pairs.length}
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">跨户重复基金 / 同基 A+C 双持</div>
+                </div>
+              </section>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <section className="inst-panel rounded-lg overflow-hidden">
+                  <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs">
+                    <span className="font-bold text-slate-900">全户大类资产真实暴露</span>
+                    <span className="text-[11px] text-slate-400">只读穿透</span>
+                  </div>
+                  <div className="divide-y divide-slate-100 text-xs tabular-nums">
+                    {consolidated.asset_class_breakdown.map((ac) => (
+                      <div key={ac.asset_class} className="px-4 py-2 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-medium text-slate-800 truncate">{ac.asset_class}</span>
+                          {ac.fund_count > 0 && (
+                            <span className="text-[10px] text-slate-400">{ac.fund_count} 只</span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-3 shrink-0">
+                          <span className="font-mono text-slate-600">{ac.weight_pct.toFixed(1)}%</span>
+                          <span className="font-semibold text-slate-900 w-24 text-right">
+                            ¥{ac.market_value.toLocaleString('zh-CN', { minimumFractionDigits: 2 })}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+
+                <section className="inst-panel rounded-lg overflow-hidden">
+                  <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs">
+                    <span className="font-bold text-slate-900">按账本拆分明细</span>
+                    <span className="text-[11px] text-slate-400">{consolidated.ledger_breakdown.length} 个账本</span>
+                  </div>
+                  <div className="divide-y divide-slate-100 text-xs tabular-nums">
+                    {consolidated.ledger_breakdown.map((lb) => (
+                      <div key={lb.ledger_id} className="px-4 py-2 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-800 truncate">{lb.ledger_name}</div>
+                          <div className="text-[10px] text-slate-400">
+                            {lb.holding_count} 只 · 现金 ¥{lb.available_cash.toFixed(2)} · 占比 {lb.weight_pct.toFixed(1)}%
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="font-semibold text-slate-900">
+                            ¥{lb.total_equity.toLocaleString('zh-CN', { minimumFractionDigits: 2 })}
+                          </div>
+                          <div className={`text-[10px] ${lb.floating_pnl >= 0 ? 'text-[#C81E1E]' : 'text-[#047857]'}`}>
+                            {lb.floating_pnl >= 0 ? '+' : ''}¥{lb.floating_pnl.toFixed(2)}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              </div>
+
+              {(consolidated.duplicate_funds.length > 0 || consolidated.ac_dual_pairs.length > 0) && (
+                <section className="inst-panel rounded-lg p-3.5 border-l-4 border-l-amber-500 space-y-2.5 text-xs">
+                  <div className="font-bold text-slate-900">跨户重复持有与同基 A+C 双持预警</div>
+                  {consolidated.duplicate_funds.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[11px] font-semibold text-amber-800">
+                        跨户重复持有的基金（{consolidated.duplicate_funds.length} 只）
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {consolidated.duplicate_funds.map((df) => (
+                          <span
+                            key={df.fund_code}
+                            className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900 text-[11px]"
+                          >
+                            {df.fund_code} {df.fund_name}（{df.account_count}户 · ¥{df.market_value.toLocaleString('zh-CN', { minimumFractionDigits: 2 })}）
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {consolidated.ac_dual_pairs.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[11px] font-semibold text-red-700">
+                        同基 A+C 双持（{consolidated.ac_dual_pairs.length} 组）
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {consolidated.ac_dual_pairs.map((p) => (
+                          <span
+                            key={p.base_name}
+                            className="px-2 py-0.5 rounded bg-red-50 border border-red-200 text-red-800 text-[11px]"
+                          >
+                            {p.base_name}（A: {p.a_codes.join('/')} · C: {p.c_codes.join('/')} · 合计 ¥
+                            {p.combined_market_value.toLocaleString('zh-CN', { minimumFractionDigits: 2 })}）
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </section>
+              )}
+            </>
+          )}
         </div>
       )}
 

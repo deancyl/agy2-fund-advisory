@@ -368,19 +368,36 @@ export function TopBar() {
                 <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
                 <span>行情总览异常（点击重试）</span>
               </button>
-            ) : (
+            ) : (() => {
+              const isDegradedVerdict = verdict?.degraded === true || verdict?.regime === 'DEGRADED';
+              const freshness = overview?.data_freshness;
+              const degradedReasonsText = (verdict?.degraded_reasons || []).join('；');
+              const freshnessHint = freshness
+                ? `滞后 ${freshness.lag_trade_days ?? 0} 交易日` +
+                  (freshness.lakehouse_coverage_pct !== null && freshness.lakehouse_coverage_pct !== undefined
+                    ? ` · 湖仓覆盖 ${Number(freshness.lakehouse_coverage_pct).toFixed(1)}%`
+                    : '')
+                : '';
+              const verdictTitle = [
+                verdict?.detail_explanation || '点击查看宏观十维量化投票与市场全景',
+                degradedReasonsText ? `降级原因：${degradedReasonsText}` : '',
+                freshnessHint,
+              ]
+                .filter(Boolean)
+                .join('\n');
+              return (
               <button
                 type="button"
                 onClick={() => setActiveTab('market')}
                 className="inline-flex items-center gap-1.5 font-semibold text-slate-800 hover:text-blue-700 cursor-pointer"
-                title={verdict?.detail_explanation || '点击查看宏观十维量化投票与市场全景'}
+                title={verdictTitle}
               >
-                <span className={`w-1.5 h-1.5 rounded-full ${verdict?.regime === 'DEGRADED' ? 'bg-amber-500' : 'bg-blue-600'}`} />
+                <span className={`w-1.5 h-1.5 rounded-full ${isDegradedVerdict ? 'bg-amber-500' : 'bg-blue-600'}`} />
                 <span>{verdict?.short_label || '大势研判中'}</span>
                 {verdict?.action_tag && (
                   <span
                     className={`px-1.5 py-0.2 rounded text-[10px] font-semibold border ${
-                      verdict.regime === 'DEGRADED'
+                      isDegradedVerdict
                         ? 'bg-amber-50 border-amber-300 text-amber-800'
                         : 'bg-slate-100 border-slate-200 text-slate-700'
                     }`}
@@ -389,7 +406,8 @@ export function TopBar() {
                   </span>
                 )}
               </button>
-            )}
+              );
+            })()}
 
             <span className="text-slate-200">|</span>
 

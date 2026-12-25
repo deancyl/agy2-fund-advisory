@@ -172,8 +172,6 @@ class FundHolding:
     cost_nav: float = 0.0         # 兼容参数别名 (等同 cost_price)
 
     def __post_init__(self):
-        if self.fund_code == "017436" and ("华宝" in self.fund_name or not self.fund_name):
-            self.fund_name = "华安纳斯达克100ETF联接A"
         if self.cost_nav and self.cost_price == 1.0 and self.cost_nav != 1.0:
             self.cost_price = self.cost_nav
         if self.market_value <= 0.0 and self.shares > 0.0:
@@ -268,14 +266,14 @@ CORE_STRATEGY_POOL: Dict[str, Dict[str, Any]] = {
         "fund_name": "大成中证红利指数A",
         "company": "大成基金",
         "share_class": "A",
-        "alt_code": "091010",
+        "alt_code": "007801",
         "daily_limit": 1e11,
         "fallback_code": "100032",
         "style": "老牌纯正高股息代表",
         "confirm_cycle": "T+1",
         "arrive_cycle": "T+2"
     },
-    "091010": {
+    "007801": {
         "fund_name": "大成中证红利指数C",
         "company": "大成基金",
         "share_class": "C",
@@ -400,14 +398,14 @@ CORE_STRATEGY_POOL: Dict[str, Dict[str, Any]] = {
         "fund_name": "易方达裕祥回报债券A",
         "company": "易方达基金",
         "share_class": "A",
-        "alt_code": "002352",
+        "alt_code": "017420",
         "daily_limit": 1e11,
         "fallback_code": "000086",
         "style": "纯债稳健/压舱石",
         "confirm_cycle": "T+1",
         "arrive_cycle": "T+2"
     },
-    "002352": {
+    "017420": {
         "fund_name": "易方达裕祥回报债券C",
         "company": "易方达基金",
         "share_class": "C",
@@ -419,24 +417,14 @@ CORE_STRATEGY_POOL: Dict[str, Dict[str, Any]] = {
         "arrive_cycle": "T+2"
     },
     "000086": {
-        "fund_name": "工银瑞信信用纯债债券A",
-        "company": "工银瑞信基金",
+        "fund_name": "南方稳利1年持有期债券A",
+        "company": "南方基金",
         "share_class": "A",
-        "alt_code": "000087",
+        "alt_code": "",
         "daily_limit": 1e11,
+        "lock_period_days": 365,
         "fallback_code": "002351",
-        "style": "纯债稳健固收/高信用标杆",
-        "confirm_cycle": "T+1",
-        "arrive_cycle": "T+2"
-    },
-    "000087": {
-        "fund_name": "工银信用纯债债券C",
-        "company": "工银瑞信基金",
-        "share_class": "C",
-        "alt_code": "000086",
-        "daily_limit": 1e11,
-        "fallback_code": "002351",
-        "style": "纯债稳健固收C类",
+        "style": "纯债稳健固收/1年持有期",
         "confirm_cycle": "T+1",
         "arrive_cycle": "T+2"
     },
@@ -446,6 +434,7 @@ CORE_STRATEGY_POOL: Dict[str, Dict[str, Any]] = {
         "share_class": "C",
         "alt_code": "018756",
         "daily_limit": 1e11,
+        "lock_period_days": 30,
         "fallback_code": "002351",
         "style": "稀缺限购稳健债基",
         "confirm_cycle": "T+1",
@@ -457,6 +446,7 @@ CORE_STRATEGY_POOL: Dict[str, Dict[str, Any]] = {
         "share_class": "A",
         "alt_code": "018757",
         "daily_limit": 1e11,
+        "lock_period_days": 30,
         "fallback_code": "002351",
         "style": "稀缺限购稳健债基A类",
         "confirm_cycle": "T+1",
@@ -467,42 +457,64 @@ CORE_STRATEGY_POOL: Dict[str, Dict[str, Any]] = {
         "company": "博时基金",
         "share_class": "A",
         "alt_code": "006075",
-        "daily_limit": 1e11,
-        "fallback_code": "001071", # 摩根标普500备选
+        "daily_limit": 1000.0,
+        "fallback_code": "017641", # 摩根标普500备选
         "style": "海外美股/全球跨资产对冲",
         "confirm_cycle": "T+1",
         "arrive_cycle": "T+4"
     },
-    "001071": {
+    "017641": {
         "fund_name": "摩根标普500指数(QDII)人民币A",
         "company": "摩根基金",
         "share_class": "A",
-        "alt_code": "001071",
-        "daily_limit": 1e11,
+        "alt_code": "019305",
+        "daily_limit": 1000.0,
         "fallback_code": "050025",
         "style": "海外美股/全球对冲(限购拆单备选)",
         "confirm_cycle": "T+1",
         "arrive_cycle": "T+4"
     },
     "006075": {
-        "fund_name": "广发纳斯达克100ETF联接A",
+        "fund_name": "博时标普500ETF联接C",
+        "company": "博时基金",
+        "share_class": "C",
+        "alt_code": "050025",
+        "daily_limit": 1000.0,
+        "fallback_code": "017641",
+        "style": "海外美股/标普500对冲C类",
+        "confirm_cycle": "T+1",
+        "arrive_cycle": "T+4"
+    },
+    "270042": {
+        "fund_name": "广发纳斯达克100ETF联接人民币(QDII)A",
         "company": "广发基金",
         "share_class": "A",
         "alt_code": "006479",
-        "daily_limit": 1e11,
-        "fallback_code": "001071",
+        "daily_limit": 1000.0,
+        "fallback_code": "040046",
         "style": "美股硬核科技宽基对冲",
         "confirm_cycle": "T+1",
         "arrive_cycle": "T+4"
     },
-    "017436": {
-        "fund_name": "华安纳斯达克100ETF联接A",
+    "040046": {
+        "fund_name": "华安纳斯达克100ETF联接(QDII)A",
         "company": "华安基金",
         "share_class": "A",
-        "alt_code": "017437",
-        "daily_limit": 1e11,
-        "fallback_code": "001071",
+        "alt_code": "014978",
+        "daily_limit": 1000.0,
+        "fallback_code": "270042",
         "style": "海外科技成长",
+        "confirm_cycle": "T+1",
+        "arrive_cycle": "T+4"
+    },
+    "017436": {
+        "fund_name": "华宝纳斯达克精选股票发起式(QDII)A",
+        "company": "华宝基金",
+        "share_class": "A",
+        "alt_code": "017437",
+        "daily_limit": 1000.0,
+        "fallback_code": "040046",
+        "style": "海外科技成长精选",
         "confirm_cycle": "T+1",
         "arrive_cycle": "T+4"
     },
@@ -545,7 +557,7 @@ CORE_STRATEGY_POOL: Dict[str, Dict[str, Any]] = {
         "share_class": "C",
         "alt_code": "016633",
         "daily_limit": 1e11,
-        "fallback_code": "001053",
+        "fallback_code": "006382",
         "style": "小盘弹性进攻/波段高弹性",
         "confirm_cycle": "T+1",
         "arrive_cycle": "T+2"
@@ -554,14 +566,14 @@ CORE_STRATEGY_POOL: Dict[str, Dict[str, Any]] = {
         "fund_name": "富国中证500指数增强(LOF)A",
         "company": "富国基金",
         "share_class": "A",
-        "alt_code": "013035",
+        "alt_code": "013332",
         "daily_limit": 1e11,
         "fallback_code": "110020",
         "style": "中盘均衡/超额增强",
         "confirm_cycle": "T+1",
         "arrive_cycle": "T+2"
     },
-    "013035": {
+    "013332": {
         "fund_name": "富国中证500指数增强(LOF)C",
         "company": "富国基金",
         "share_class": "C",
@@ -572,7 +584,7 @@ CORE_STRATEGY_POOL: Dict[str, Dict[str, Any]] = {
         "confirm_cycle": "T+1",
         "arrive_cycle": "T+2"
     },
-    "001053": {
+    "006382": {
         "fund_name": "华夏中证500ETF联接C",
         "company": "华夏基金",
         "share_class": "C",
@@ -587,7 +599,7 @@ CORE_STRATEGY_POOL: Dict[str, Dict[str, Any]] = {
         "fund_name": "华夏中证500ETF联接A",
         "company": "华夏基金",
         "share_class": "A",
-        "alt_code": "001053",
+        "alt_code": "006382",
         "daily_limit": 1e11,
         "fallback_code": "161017",
         "style": "中盘成长A类",
@@ -643,7 +655,7 @@ CORE_STRATEGY_POOL: Dict[str, Dict[str, Any]] = {
 # 扩展非标常见映射（用于智能识别与归类）
 EXTENDED_FUND_CATALOG: Dict[str, Dict[str, Any]] = {
     "005827": {"fund_name": "易方达蓝筹精选混合", "company": "易方达基金", "share_class": "A", "style": "主动偏股/蓝筹成长", "daily_limit": 1e11},
-    "000058": {"fund_name": "华夏中小板ETF联接A", "company": "华夏基金", "share_class": "A", "style": "指数/中小板联接", "daily_limit": 1e11},
+    "000058": {"fund_name": "国联安安泰灵活配置混合A", "company": "国联安基金", "share_class": "A", "style": "混合型-灵活", "daily_limit": 1e11},
 }
 
 # =====================================================================
@@ -677,14 +689,14 @@ SECTOR_FUND_SELECTION: Dict[str, Dict[str, Any]] = {
         "champion_reason": "百亿级公募稳健纯债旗舰，历史回撤极低仅 -2.1%，票息累积扎实，大熊市避险压舱第一首选。",
         "alternatives": [
             {"code": "002351", "name": "易方达裕祥回报债券A (冠军)", "share_class": "A", "tag": "百亿纯债旗舰 / 回撤极小"},
-            {"code": "000086", "name": "工银信用纯债债券A", "share_class": "A", "tag": "高信用等级债券标杆"},
+            {"code": "000086", "name": "南方稳利1年持有期债券A", "share_class": "A", "tag": "稳健1年持有期债券"},
             {"code": "018757", "name": "睿远稳益增强30天持有C", "share_class": "C", "tag": "稀缺限购稳健债基"},
-            {"code": "002352", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
+            {"code": "017420", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
         ],
         "top_alternatives": [
-            {"code": "000086", "name": "工银信用纯债债券A", "share_class": "A", "tag": "高信用等级债券标杆"},
+            {"code": "000086", "name": "南方稳利1年持有期债券A", "share_class": "A", "tag": "稳健1年持有期债券"},
             {"code": "018757", "name": "睿远稳益增强30天持有C", "share_class": "C", "tag": "稀缺限购稳健债基"},
-            {"code": "002352", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
+            {"code": "017420", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
         ]
     },
     "GOLD_HEDGE": {
@@ -714,12 +726,12 @@ SECTOR_FUND_SELECTION: Dict[str, Dict[str, Any]] = {
         "alternatives": [
             {"code": "011613", "name": "华夏科创50ETF联接C (冠军)", "share_class": "C", "tag": "0申购满30天免赎 / 科技爆发第一"},
             {"code": "016634", "name": "富国中证1000ETF联接C", "share_class": "C", "tag": "小盘高弹性进攻波段仓"},
-            {"code": "001053", "name": "华夏中证500ETF联接C", "share_class": "C", "tag": "中盘风格分化轮动"},
+            {"code": "006382", "name": "华夏中证500ETF联接C", "share_class": "C", "tag": "中盘风格分化轮动"},
             {"code": "013841", "name": "银华集成电路混合C", "share_class": "C", "tag": "半导体细分高弹性龙头"}
         ],
         "top_alternatives": [
             {"code": "016634", "name": "富国中证1000ETF联接C", "share_class": "C", "tag": "小盘高弹性进攻波段仓"},
-            {"code": "001053", "name": "华夏中证500ETF联接C", "share_class": "C", "tag": "中盘风格分化轮动"},
+            {"code": "006382", "name": "华夏中证500ETF联接C", "share_class": "C", "tag": "中盘风格分化轮动"},
             {"code": "013841", "name": "银华集成电路混合C", "share_class": "C", "tag": "半导体细分高弹性龙头"}
         ]
     },
@@ -731,14 +743,14 @@ SECTOR_FUND_SELECTION: Dict[str, Dict[str, Any]] = {
         "champion_reason": "标普500核心蓝筹直连，有效平抑单一 A 股本土系统性风险，费率低廉，跟踪误差行业前列。",
         "alternatives": [
             {"code": "050025", "name": "博时标普500ETF联接A (冠军)", "share_class": "A", "tag": "美股大盘蓝筹基准 (单日限额500)"},
-            {"code": "001071", "name": "摩根标普500指数A (备选)", "share_class": "A", "tag": "大额不限购标普替代方案"},
-            {"code": "017436", "name": "华安纳斯达克100ETF联接A", "share_class": "A", "tag": "海外高科技成长跨市场"},
-            {"code": "006075", "name": "广发纳斯达克100ETF联接A", "share_class": "A", "tag": "美股硬核科技宽基对冲"}
+            {"code": "017641", "name": "摩根标普500指数(QDII)人民币A (备选)", "share_class": "A", "tag": "标普500替代方案"},
+            {"code": "040046", "name": "华安纳斯达克100ETF联接(QDII)A", "share_class": "A", "tag": "海外高科技成长跨市场"},
+            {"code": "270042", "name": "广发纳斯达克100ETF联接人民币(QDII)A", "share_class": "A", "tag": "美股硬核科技宽基对冲"}
         ],
         "top_alternatives": [
-            {"code": "001071", "name": "摩根标普500指数A (备选)", "share_class": "A", "tag": "大额不限购标普替代方案"},
-            {"code": "017436", "name": "华安纳斯达克100ETF联接A", "share_class": "A", "tag": "海外高科技成长跨市场"},
-            {"code": "006075", "name": "广发纳斯达克100ETF联接A", "share_class": "A", "tag": "美股硬核科技宽基对冲"}
+            {"code": "017641", "name": "摩根标普500指数(QDII)人民币A (备选)", "share_class": "A", "tag": "标普500替代方案"},
+            {"code": "040046", "name": "华安纳斯达克100ETF联接(QDII)A", "share_class": "A", "tag": "海外高科技成长跨市场"},
+            {"code": "270042", "name": "广发纳斯达克100ETF联接人民币(QDII)A", "share_class": "A", "tag": "美股硬核科技宽基对冲"}
         ]
     }
 }
@@ -921,18 +933,21 @@ FUND_ALIAS_EXPLICIT_MAP: Dict[str, str] = {
     "100032": "富国中证红利",
     "002351": "易方达裕祥债",
     "000216": "华安黄金ETF",
-    "017436": "华安纳指100",
-    "017437": "华安纳指100C",
+    "017436": "华宝纳指精选",
+    "017437": "华宝纳指精选C",
+    "040046": "华安纳指100",
+    "014978": "华安纳指100C",
     "011613": "华夏科创50C",
     "011612": "华夏科创50A",
     "161725": "招商中证白酒",
     "161726": "招商生物医药",
     "160418": "华安中证银行",
     "013402": "华夏恒生科技",
-    "001053": "华夏中证500C",
-    "001071": "摩根标普500A",
+    "006382": "华夏中证500C",
+    "017641": "摩根标普500A",
     "050025": "博时标普500A",
-    "006075": "广发纳斯达克100A",
+    "006075": "博时标普500C",
+    "270042": "广发纳指100A",
     "518880": "华安黄金现货",
     "159919": "嘉实沪深300",
     "510300": "华泰柏瑞300",

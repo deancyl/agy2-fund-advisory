@@ -98,9 +98,34 @@ _UNIVERSE_COMPARISON_META: Dict[str, Dict[str, Any]] = {
 
 def _normalize_base_fund_name_for_share(name: str) -> str:
     s = re.sub(r"\s+", "", str(name or ""))
-    # 剥离尾部分类后缀（保留 (QDII)/(LOF) 主体，去除末尾 A/B/C/D/E/I/H 及“A类/C类/A份额”）
-    s = re.sub(r"(?:[（(][A-Z]类?[）)]|[A-Z](?:类|份额)?)$", "", s)
+    # 剥离尾部分类后缀（兼容 QDII 常见的 A人民币/C人民币/人民币A/人民币C/A(人民币)/C(人民币) 及 A类/C类/A份额）
+    s = re.sub(
+        r"(?:人民币[A-Z](?:类|份额)?|[（(]?[A-Z]类?[）)]?[（(]?人民币[）)]?|[（(][A-Z]类?[）)]|[A-Z](?:类|份额)?)$",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    )
     return s.strip()
+
+
+def _infer_share_class_from_name(name: str, explicit: Optional[str] = None) -> str:
+    fname = re.sub(r"\s+", "", str(name or ""))
+    m_c = re.search(
+        r"(?:人民币C(?:类|份额)?|[（(]?C类?[）)]?[（(]?人民币[）)]?|[（(]C类?[）)]|C(?:类|份额)?)$",
+        fname,
+        re.IGNORECASE,
+    )
+    if m_c:
+        return "C"
+    m_a = re.search(
+        r"(?:人民币A(?:类|份额)?|[（(]?A类?[）)]?[（(]?人民币[）)]?|[（(]A类?[）)]|A(?:类|份额)?)$",
+        fname,
+        re.IGNORECASE,
+    )
+    if m_a:
+        return "A"
+    s = str(explicit or "").upper().strip()
+    return s if s in ("A", "C") else "A"
 
 
 def _lookup_c_share_sibling(code: str, fund_name: str) -> Optional[Dict[str, str]]:
@@ -402,7 +427,7 @@ except Exception:
     pass
 
 
-app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.9.3", lifespan=_lifespan)
+app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.9.4", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_ALLOWED_CORS_ORIGINS,
@@ -580,28 +605,51 @@ def _target_weights_for_ledger(
             if mv < 200.0 and h_days >= 7:
                 continue
             fname = str(getattr(h, "fund_name", code) or code)
-            is_bond = any(k in fname for k in ("债", "纯债", "短债", "利率", "信用", "裕祥", "裕丰", "同业存单")) and "可转债" not in fname
-            is_gold = any(k in fname for k in ("黄金", "贵金属"))
-            core_rows.append((str(code).strip().zfill(6), mv, is_bond, is_gold))
+            cat_label = ""
+            if pm is not None and hasattr(pm, "classify_fund_asset_class"):
+                try:
+                    cat_label = str(pm.classify_fund_asset_class(code, fname) or "")
+                except Exception:
+                    cat_label = ""
+            if cat_label == "纯债固收" or (not cat_label and any(k in fname for k in ("债", "纯债", "短债", "利率", "信用", "裕祥", "裕丰", "同业存单")) and "可转债" not in fname):
+                is_bond = True
+                is_gold = False
+                eq_weight = 0.0
+            elif cat_label == "黄金对冲" or (not cat_label and any(k in fname for k in ("黄金", "贵金属"))):
+                is_bond = False
+                is_gold = True
+                eq_weight = 0.0
+            elif cat_label == "固收+/稳健FOF":
+                is_bond = False
+                is_gold = False
+                eq_weight = 0.25
+            else:
+                is_bond = False
+                is_gold = False
+                eq_weight = 1.0
+            has_lock = bool(re.search(r"持有|定开", fname))
+            is_c_share = _infer_share_class(fname, getattr(h, "share_class", None)) == "C"
+            core_rows.append((str(code).strip().zfill(6), mv, is_bond, is_gold, eq_weight, has_lock, is_c_share))
         if core_rows and tot_eq > 100.0:
             eq_cap = {"C1": 0.25, "C2": 0.45, "C3": 0.65, "C4": 0.80, "C5": 0.95}.get(str(tier).upper(), 0.65)
             single_cap = 0.28 if len(core_rows) >= 3 else (0.45 if len(core_rows) == 2 else 1.0)
             tw: Dict[str, float] = {}
-            for c, mv, is_bond, _ in core_rows:
+            for c, mv, is_bond, is_gold, eq_weight, _, _ in core_rows:
                 w = mv / tot_eq
-                if (not is_bond) and w > single_cap + 0.03:
+                if (not is_bond) and (eq_weight >= 0.5) and w > single_cap + 0.03:
                     w = single_cap
                 tw[c] = w
-            eq_sum = sum(tw[c] for c, _, is_bond, is_gold in core_rows if not is_bond and not is_gold)
+            eq_sum = sum(tw[c] * eq_weight for c, _, _, _, eq_weight, _, _ in core_rows)
             if eq_sum > eq_cap + 0.05:
                 scale = eq_cap / eq_sum
-                for c, _, is_bond, is_gold in core_rows:
-                    if not is_bond and not is_gold:
+                for c, _, _, _, eq_weight, _, _ in core_rows:
+                    if eq_weight >= 0.5:
                         tw[c] = tw[c] * scale
             rem = max(0.0, 1.0 - sum(tw.values()))
             if rem > 0.02:
-                bond_held = [c for c, _, is_bond, _ in core_rows if is_bond]
-                anchor = bond_held[0] if bond_held else "002351"
+                unlocked_a_bonds = [c for c, _, is_bond, _, _, has_lock, is_c in core_rows if is_bond and not has_lock and not is_c]
+                unlocked_bonds = [c for c, _, is_bond, _, _, has_lock, _ in core_rows if is_bond and not has_lock]
+                anchor = unlocked_a_bonds[0] if unlocked_a_bonds else (unlocked_bonds[0] if unlocked_bonds else "002351")
                 tw[anchor] = tw.get(anchor, 0.0) + rem
             s_tw = sum(tw.values())
             if s_tw > 0:
@@ -745,12 +793,14 @@ def _arbitrate_market_verdict(
         else ("防守控仓" if ("BEAR" in state_code or "DEFENSE" in state_code or "RISK" in state_code) else "安心持仓")
     )
     vote_summary = {"bull": 0, "neutral": 0, "bear": 0}
+    valid_dimensions = 0
     try:
         tdv_ov = compute_ten_dimension_votes(
             snapshot=snap,
             portfolio_pnl_pct=portfolio_pnl_pct,
             ledger_id=ledger_id,
         ) or {}
+        valid_dimensions = int(tdv_ov.get("valid_count", (tdv_ov.get("summary") or {}).get("valid_dimensions", 0)) or 0)
         vote_summary = {
             "bull": int(tdv_ov.get("bull_count", 0) or 0),
             "neutral": int(tdv_ov.get("neutral_count", 0) or 0),
@@ -779,6 +829,7 @@ def _arbitrate_market_verdict(
         "action_tag": action_tag,
         "detail": detail,
         "vote_summary": vote_summary,
+        "valid_dimensions": valid_dimensions,
     }
 
 
@@ -818,6 +869,13 @@ class ShadowFreezeRequest(BaseModel):
     baseline_name: Optional[str] = None
 
 
+class PrivateAuditSnapshotRequest(BaseModel):
+    ledger_id: Optional[str] = None
+    tier: str = "C3"
+    record_all_live: bool = False
+    force_update_same_day: bool = False
+
+
 class SectorItemRequest(BaseModel):
     code: str
     name: Optional[str] = ""
@@ -849,7 +907,7 @@ class RebalanceExecuteRequest(BaseModel):
 @app.get("/api/health", deprecated=True)
 def api_health() -> Dict[str, Any]:
     health = data_resilience_guard.DataSourceHealthRegistry.get_health_summary()
-    return {"status": "ok", "version": "2.9.3", "data_sources": health}
+    return {"status": "ok", "version": "2.9.4", "data_sources": health}
 
 
 @app.get("/api/v1/health")
@@ -857,7 +915,7 @@ async def api_v1_health() -> Dict[str, Any]:
     """轻量级本地探针（供 Tauri 2 桌面客户端 Sidecar 启动检测，< 2ms 响应）。"""
     return {
         "status": "ok",
-        "version": "2.9.3",
+        "version": "2.9.4",
         "pid": os.getpid(),
         "data_dir": str(runtime_paths.get_data_dir()),
         "web_dist_ready": bool((_WEB_DIST_DIR / "index.html").exists()),
@@ -1076,6 +1134,7 @@ def api_v1_overview(ledger_id: Optional[str] = None, force: bool = False) -> Dic
         action_tag = "检查种子/网络"
         raw_detail = f"未能加载全收益基线矩阵（{snap_error[:160]}）；请确认 data/processed 公开种子文件完整或容器可访问公网行情源。"
         vote_summary = {"bull": 0, "neutral": 0, "bear": 0}
+        ten_dim_valid_count = 0
     else:
         arb = _arbitrate_market_verdict(
             snap,
@@ -1087,7 +1146,62 @@ def api_v1_overview(ledger_id: Optional[str] = None, force: bool = False) -> Dic
         raw_detail = arb["detail"]
         action_tag = arb["action_tag"]
         vote_summary = arb["vote_summary"]
+        ten_dim_valid_count = int(arb.get("valid_dimensions", 0) or 0)
     plan_mode = "存量瘦身重构" if lid == "combat_29_funds" else "动态股债平衡"
+
+    # 真实数据新鲜度与精英湖仓覆盖率诚实降级门禁
+    snap_date_s = str(snap.get("date") or snap.get("as_of_date") or snap.get("latest_date") or snap.get("trade_date") or "").strip()[:10]
+    lakehouse_latest_date = ""
+    try:
+        from market_lakehouse import get_lakehouse_status as _get_lh_st
+        lakehouse_latest_date = str((_get_lh_st() or {}).get("latest_date") or "").strip()[:10]
+    except Exception:
+        lakehouse_latest_date = ""
+    effective_ref_date = min([d for d in (snap_date_s, lakehouse_latest_date) if d], default="")
+    latest_completed_td = ""
+    data_lag_trade_days = 0
+    try:
+        import remote_bundle_sync as _rbs
+        latest_completed_td = str(_rbs._resolve_latest_completed_trade_date() or "").strip()[:10]
+        if effective_ref_date and latest_completed_td and effective_ref_date < latest_completed_td:
+            from trading_calendar import CalendarParser as _CalP
+            _cp = _CalP()
+            _tc = _cp.total_count() if callable(getattr(_cp, "total_count", None)) else int(getattr(_cp, "total_count", 0) or 0)
+            if _tc > 0:
+                data_lag_trade_days = max(0, int(_cp.count_trade_days(effective_ref_date, latest_completed_td)) - 1)
+            else:
+                d_s = datetime.strptime(effective_ref_date, "%Y-%m-%d").date()
+                d_c = datetime.strptime(latest_completed_td, "%Y-%m-%d").date()
+                data_lag_trade_days = max(0, (d_c - d_s).days - 2)
+    except Exception:
+        pass
+
+    lakehouse_coverage_pct = None
+    if codes:
+        try:
+            el_p = runtime_paths.resolve_data_file("processed/market_elite_meta.parquet")
+            if el_p.exists():
+                import pandas as _pd
+                _el_df = _pd.read_parquet(el_p)
+                _col = "fund_code" if "fund_code" in _el_df.columns else ("symbol" if "symbol" in _el_df.columns else None)
+                if _col:
+                    _el_set = {str(x).strip().zfill(6) for x in _el_df[_col].dropna().tolist()}
+                    hit_cnt = sum(1 for c in codes if str(c).strip().zfill(6) in _el_set)
+                    lakehouse_coverage_pct = round(hit_cnt / max(len(codes), 1) * 100.0, 1)
+        except Exception:
+            lakehouse_coverage_pct = None
+
+    degraded_reasons: List[str] = []
+    if snap_error:
+        degraded_reasons.append(f"基线加载失败: {snap_error[:80]}")
+    if data_lag_trade_days > 3:
+        degraded_reasons.append(f"基线数据滞后 {data_lag_trade_days} 个交易日（当前截至 {effective_ref_date or snap_date_s or '未知'}，最新收盘 {latest_completed_td}）")
+    if (not snap_error) and ten_dim_valid_count < 4:
+        degraded_reasons.append(f"十维投票仅 {ten_dim_valid_count}/10 有效维度")
+    is_degraded = bool(degraded_reasons)
+    if data_lag_trade_days > 3 and "数据滞后" not in raw_short_label:
+        raw_short_label = f"{raw_short_label}（数据滞后降级）"
+        action_tag = "同步数据后再判"
 
     top_alert = None
     try:
@@ -1127,8 +1241,17 @@ def api_v1_overview(ledger_id: Optional[str] = None, force: bool = False) -> Dic
             "plan_mode": plan_mode,
             "detail_explanation": raw_detail,
             "vote_summary": vote_summary,
-            "degraded": bool(snap_error),
+            "degraded": is_degraded,
+            "degraded_reasons": degraded_reasons,
             "data_safety_note": "每次写入账本前自动生成不可变冷备快照，支持一键可逆还原。",
+        },
+        "data_freshness": {
+            "snapshot_date": snap_date_s,
+            "lakehouse_latest_date": lakehouse_latest_date,
+            "latest_completed_trade_date": latest_completed_td,
+            "lag_trade_days": data_lag_trade_days,
+            "lakehouse_coverage_pct": lakehouse_coverage_pct,
+            "ten_dim_valid_count": ten_dim_valid_count,
         },
         "indices": indices,
         "data_health": data_resilience_guard.DataSourceHealthRegistry.get_health_summary(),
@@ -1261,10 +1384,21 @@ def api_v1_holdings(ledger_id: Optional[str] = None) -> Dict[str, Any]:
         "penalty_count": sum(1 for r in rows if (r.get("take_profit") or {}).get("status") == "HOLD_PENALTY"),
         "deep_value_count": sum(1 for r in rows if (r.get("take_profit") or {}).get("status") == "DEEP_VALUE_ZONE"),
     }
+    locked_holdings_summary: Dict[str, Any] = {}
+    dual_ac_holdings: List[Dict[str, Any]] = []
+    try:
+        from portfolio_manager import summarize_locked_holdings as _sum_locked, detect_dual_ac_holdings as _det_dual_ac
+        locked_holdings_summary = _sum_locked(holdings) if holdings else {"locked_count": 0, "locked_amount": 0.0, "locked_weight_pct": 0.0, "items": []}
+        dual_ac_holdings = _det_dual_ac(holdings) if holdings else []
+    except Exception:
+        locked_holdings_summary = {}
+        dual_ac_holdings = []
     return _sanitize_v1_payload({
         "ledger_id": lid,
         "count": len(rows),
         "take_profit_summary": tp_summary,
+        "locked_holdings_summary": locked_holdings_summary,
+        "dual_ac_holdings": dual_ac_holdings,
         "valuation_calibration_summary": {
             "total_funds": val_cal_summary.get("total_funds", 0),
             "calibrated_funds": val_cal_summary.get("calibrated_funds", 0),
@@ -1403,7 +1537,13 @@ def api_v1_rebalance(
         it for it in (grouped["tail_items"] + grouped["c_items"] + grouped["core_items"])
         if abs(float(it.get("diff_amount") or it.get("amount") or 0.0)) > 1e-4
     ]
+    funding_summary = res.get("funding_summary") or {}
     cheat_lines = []
+    if float(funding_summary.get("funding_gap", 0.0) or 0.0) > 10.0:
+        cheat_lines.append(
+            f"[资金闭环提示] 可用现金+可执行卖出回笼 ¥{float(funding_summary.get('available_funding_pool', 0.0)):,.2f}，"
+            f"存在 ¥{float(funding_summary.get('funding_gap', 0.0)):,.2f} 资金缺口，无源买单已自动暂缓/裁剪。"
+        )
     for idx, it in enumerate(actionable, 1):
         c_code = str(it.get("fund_code", it.get("code", "")))
         c_name = _clean_text(it.get("fund_name", it.get("name", "")))
@@ -1459,6 +1599,10 @@ def api_v1_rebalance(
         "core_trades": {"title": grouped["core_trades"]["title"], "count": len(grouped["core_items"]), "summary": grouped["core_trades"].get("summary_text", ""), "items": grouped["core_items"]},
         "buffer_hold": {"title": grouped["buffer_hold"]["title"], "count": len(grouped["hold_items"]), "summary": grouped["buffer_hold"].get("summary_text", ""), "items": grouped["hold_items"]},
         "quota_split_plans": quota_split_plans,
+        "funding_summary": funding_summary,
+        "c_to_a_opportunities": res.get("c_to_a_opportunities") or [],
+        "dual_ac_holdings": res.get("dual_ac_holdings") or [],
+        "locked_holdings_summary": res.get("locked_holdings_summary") or {},
         "cheat_sheet_lines": cheat_lines,
         "cheat_sheet_text": "\n".join(cheat_lines) if cheat_lines else "今日无需买卖操作。",
     }
@@ -1603,6 +1747,148 @@ def api_v1_audit_paper_trading() -> Dict[str, Any]:
     return _sanitize_v1_payload(ptv.summarize_paper_trading_compact(ledger))
 
 
+def _is_live_private_audit_ledger_meta(meta: Dict[str, Any]) -> bool:
+    lid = str(meta.get("id", "") or "").strip()
+    if not lid:
+        return False
+    ltype = str(meta.get("type", "live") or "live").lower().strip()
+    if bool(meta.get("is_ephemeral_test", False)):
+        return False
+    if ltype in ("sandbox", "demo", "test"):
+        return False
+    if lid == "combat_29_funds":
+        return False
+    lid_low = lid.lower()
+    if lid_low.startswith(("demo_", "test_", "sandbox_")) or "ephemeral" in lid_low:
+        return False
+    return True
+
+
+def _collect_fast_quotes_and_nav_map(holdings: Dict[str, Any], extra_codes: Optional[List[str]] = None) -> Tuple[Dict[str, Any], Dict[str, float]]:
+    h_codes = list((holdings or {}).keys())
+    all_codes = list(dict.fromkeys(h_codes + list(extra_codes or [])))
+    quotes_map = prefetch_batch_fund_quotes(all_codes) if all_codes else {}
+    nav_map: Dict[str, float] = {}
+    for c in all_codes:
+        q = quotes_map.get(c)
+        q_nav = float(getattr(q, "official_nav", 0.0) or getattr(q, "gsz", 0.0) or getattr(q, "dwjz", 0.0) or 0.0) if q else 0.0
+        if q_nav > 0.0:
+            nav_map[c] = q_nav
+        elif holdings and c in holdings:
+            h = holdings[c]
+            h_nav = float(getattr(h, "current_nav", 0.0) or getattr(h, "latest_nav", 0.0) or getattr(h, "cost_price", 0.0) or 0.0)
+            if h_nav > 0.0:
+                nav_map[c] = h_nav
+    return quotes_map, nav_map
+
+
+@app.get("/api/v1/audit/private_verdict")
+def api_v1_audit_private_verdict(
+    ledger_id: Optional[str] = None,
+    tier: str = "C3",
+) -> Dict[str, Any]:
+    import private_advice_auditor
+
+    _, lid, pm, _ = _get_active_context(ledger_id)
+    clean_tier = str(tier or "C3").upper().strip()
+    if clean_tier not in _RISK_TIER_META:
+        clean_tier = "C3"
+    holdings = getattr(pm, "holdings", {}) or {}
+    baseline = shadow_portfolio_tracker.get_shadow_baseline(lid) or {}
+    shadow_codes = list((baseline.get("holdings") or {}).keys())
+    _, nav_map = _collect_fast_quotes_and_nav_map(holdings, extra_codes=shadow_codes)
+    verdict = private_advice_auditor.evaluate_private_four_dimensions(
+        ledger_id=lid,
+        pm=pm,
+        current_nav_map=nav_map,
+        tier=clean_tier,
+    )
+    return _sanitize_v1_payload(verdict)
+
+
+@app.post("/api/v1/audit/private_snapshot")
+def api_v1_audit_private_snapshot(req: PrivateAuditSnapshotRequest) -> Dict[str, Any]:
+    import private_advice_auditor
+
+    clean_tier = str(req.tier or "C3").upper().strip()
+    if clean_tier not in _RISK_TIER_META:
+        clean_tier = "C3"
+
+    with _LEDGER_WRITE_LOCK:
+        mlm = MultiLedgerManager.get_instance()
+        snap = StrategyBridge.get_latest_market_snapshot(force_reload=False)
+        targets: List[Tuple[str, Any]] = []
+
+        if req.record_all_live:
+            for meta in mlm.list_ledgers():
+                if not _is_live_private_audit_ledger_meta(meta):
+                    continue
+                lid = str(meta.get("id", "")).strip()
+                try:
+                    pm_item = mlm.get_pm(lid)
+                except Exception:
+                    continue
+                if len(getattr(pm_item, "holdings", {}) or {}) > 0:
+                    targets.append((lid, pm_item))
+        else:
+            _, lid, pm_item, _ = _get_active_context(req.ledger_id)
+            targets.append((lid, pm_item))
+
+        recorded_ledgers: List[Dict[str, Any]] = []
+        for lid, pm_item in targets:
+            holdings = getattr(pm_item, "holdings", {}) or {}
+            quotes_map, _ = _collect_fast_quotes_and_nav_map(holdings)
+            tw = _target_weights_for_ledger(lid, snap, pm=pm_item, tier=clean_tier)
+            reb_res = StrategyBridge.generate_ai_rebalance_orders(
+                holdings,
+                float(getattr(pm_item, "available_cash", 0.0) or 0.0),
+                tw,
+                pm=pm_item,
+                mode="gentle",
+                min_buffer_pct=3.0,
+                c_replace=_detect_c_replace_code(lid, holdings),
+                core_anchor_code="002351",
+            )
+            rec = private_advice_auditor.record_ledger_advice_snapshot(
+                ledger_id=lid,
+                pm=pm_item,
+                tier=clean_tier,
+                market_snapshot=snap,
+                rebalance_result=reb_res,
+                quotes_map=quotes_map,
+                force_update_same_day=bool(req.force_update_same_day),
+            )
+            if isinstance(rec, dict):
+                recorded_ledgers.append(rec)
+
+        gates = [str(r.get("quality_gate") or "").upper() for r in recorded_ledgers]
+        if not recorded_ledgers:
+            overall_gate = "EMPTY"
+        elif any(g == "DEGRADED" for g in gates):
+            overall_gate = "DEGRADED"
+        elif all(g == "VERIFIED" for g in gates if g):
+            overall_gate = "VERIFIED"
+        else:
+            overall_gate = gates[0] if gates and gates[0] else "UNKNOWN"
+
+        head_sha = ""
+        for r in reversed(recorded_ledgers):
+            h = str(r.get("head_sha256") or r.get("record_sha256") or r.get("sha256") or "").strip()
+            if h:
+                head_sha = h
+                break
+
+        return _sanitize_v1_payload({
+            "recorded": len(recorded_ledgers) > 0,
+            "record_all_live": bool(req.record_all_live),
+            "tier": clean_tier,
+            "recorded_count": len(recorded_ledgers),
+            "recorded_ledgers": recorded_ledgers,
+            "quality_gate": overall_gate,
+            "head_sha256": head_sha,
+        })
+
+
 @app.post("/api/v1/shadow/freeze")
 def api_v1_shadow_freeze(req: ShadowFreezeRequest) -> Dict[str, Any]:
     with _LEDGER_WRITE_LOCK:
@@ -1611,7 +1897,20 @@ def api_v1_shadow_freeze(req: ShadowFreezeRequest) -> Dict[str, Any]:
         if not holdings:
             raise HTTPException(status_code=400, detail=f"账本持仓为空，无法冻结躺平影子基准: {lid}")
         b_name = req.baseline_name or f"{lid} 原始躺平基准线"
-        spec_path = shadow_portfolio_tracker.freeze_shadow_baseline(lid, holdings, baseline_name=b_name)
+        quotes_map = {}
+        try:
+            quotes_map = prefetch_batch_fund_quotes(list(holdings.keys())) or {}
+        except Exception:
+            quotes_map = {}
+        spec_path = shadow_portfolio_tracker.freeze_shadow_baseline(
+            lid,
+            holdings,
+            baseline_name=b_name,
+            available_cash=float(getattr(pm, "available_cash", 0.0) or 0.0),
+            in_transit_cash=float(getattr(pm, "in_transit_cash", 0.0) or 0.0),
+            pm=pm,
+            quotes_or_nav_map=quotes_map,
+        )
         baseline = shadow_portfolio_tracker.get_shadow_baseline(lid) or {}
         return _sanitize_v1_payload({
             "frozen": True,
@@ -1746,11 +2045,37 @@ def api_v1_import_ocr(request: Request) -> Dict[str, Any]:
 
     with _LEDGER_WRITE_LOCK:
         _, lid, pm, _ = _get_active_context(ledger_id)
+        account_name: Optional[str] = None
+        declared_total_mv: Optional[float] = None
+        declared_cash: Optional[float] = None
+        in_transit_notes: List[str] = []
+        sum_check_diff: Optional[float] = None
+        sum_check_warning: Optional[str] = None
         try:
-            parsed = pm.parse_screenshot_ocr_holdings(image_bytes)
+            import ocr_importer as _ocr_mod
+            if hasattr(_ocr_mod, "parse_batch_screenshots_ocr"):
+                batch_res = _ocr_mod.parse_batch_screenshots_ocr([("upload.png", image_bytes)])
+                accs = (batch_res or {}).get("accounts") or []
+                if accs:
+                    a0 = accs[0]
+                    account_name = a0.get("account_name")
+                    declared_total_mv = a0.get("declared_total_mv")
+                    declared_cash = a0.get("declared_cash")
+                    in_transit_notes = list(a0.get("in_transit_notes") or [])
+                    sum_check_diff = a0.get("sum_check_diff")
+                    sum_check_warning = a0.get("sum_check_warning")
+                parsed = list((batch_res or {}).get("all_items") or [])
+            else:
+                parsed = pm.parse_screenshot_ocr_holdings(image_bytes)
         except Exception as exc:
             logger.exception("OCR 截图解析失败 (%s): %s", lid, exc)
             raise HTTPException(status_code=422, detail=f"截图 OCR 解析异常: {exc}")
+
+        sum_mv = round(sum(float(it.get("market_value") or it.get("amount") or 0.0) for it in parsed if isinstance(it, dict)), 2)
+        if declared_total_mv is not None and sum_check_diff is None:
+            sum_check_diff = round(sum_mv - float(declared_total_mv), 2)
+            if abs(sum_check_diff) > 0.05:
+                sum_check_warning = f"识别合计 ¥{sum_mv:,.2f} 与截图声明总额 ¥{float(declared_total_mv):,.2f} 相差 ¥{sum_check_diff:+,.2f}"
 
         applied = False
         undo_snapshot_id = None
@@ -1769,22 +2094,113 @@ def api_v1_import_ocr(request: Request) -> Dict[str, Any]:
             "applied": applied,
             "parsed_count": len(parsed),
             "items": parsed,
+            "account_name": account_name,
+            "declared_total_mv": declared_total_mv,
+            "declared_cash": declared_cash,
+            "in_transit_notes": in_transit_notes,
+            "sum_mv": sum_mv,
+            "sum_check_diff": sum_check_diff,
+            "sum_check_warning": sum_check_warning,
             "undo_snapshot_id": undo_snapshot_id,
         })
 
 
-class ImportCommitRequest(BaseModel):
-    ledger_id: Optional[str] = None
-    mode: str = "merge"  # merge | overwrite
-    available_cash: Optional[float] = None
-    items: List[Dict[str, Any]] = []
+async def _extract_ocr_batch_inputs(request: Request) -> List[Tuple[str, bytes]]:
+    ctype = str(request.headers.get("content-type", "")).lower()
+    files_payload: List[Tuple[str, bytes]] = []
+    if "multipart/form-data" in ctype:
+        form = await request.form()
+        multi_items = form.getlist("files") + form.getlist("file")
+        for item in multi_items:
+            if item is not None and hasattr(item, "read"):
+                raw_bytes = await item.read()
+                if raw_bytes:
+                    fname = str(getattr(item, "filename", "") or f"screenshot_{len(files_payload) + 1}.png")
+                    files_payload.append((fname, raw_bytes))
+    else:
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"无效的 JSON 请求体: {exc}")
+        if isinstance(body, dict):
+            raw_list = body.get("files") or []
+            for idx, entry in enumerate(raw_list):
+                if not isinstance(entry, dict):
+                    continue
+                b64 = str(entry.get("image_base64") or entry.get("content") or "")
+                if "," in b64:
+                    b64 = b64.split(",", 1)[1]
+                if b64:
+                    try:
+                        files_payload.append((str(entry.get("filename") or f"screenshot_{idx + 1}.png"), base64.b64decode(b64)))
+                    except Exception:
+                        continue
+    return files_payload
 
 
-@app.post("/api/v1/import/commit")
-def api_v1_import_commit(req: ImportCommitRequest) -> Dict[str, Any]:
-    """将用户在预览核对表中校对/删改后的最终持仓列表精确写入账本（100% 所见即所写，写入前自动冷备）。"""
+@app.post("/api/v1/import/ocr_batch")
+def api_v1_import_ocr_batch(request: Request) -> Dict[str, Any]:
+    """多图批量离线 OCR + 自动按账户分组校验接口。"""
+    files_payload = anyio.from_thread.run(_extract_ocr_batch_inputs, request)
+    if not files_payload:
+        raise HTTPException(status_code=400, detail="未上传有效的截图文件列表")
+
+    t0 = time.perf_counter()
+    try:
+        import ocr_importer as _ocr_mod
+        if hasattr(_ocr_mod, "parse_batch_screenshots_ocr"):
+            batch_res = _ocr_mod.parse_batch_screenshots_ocr(files_payload)
+            if isinstance(batch_res, dict) and "accounts" in batch_res:
+                batch_res.setdefault("total_files", len(files_payload))
+                all_items = batch_res.get("all_items")
+                if all_items is None:
+                    all_items = [it for acc in (batch_res.get("accounts") or []) for it in (acc.get("items") or [])]
+                    batch_res["all_items"] = all_items
+                batch_res.setdefault("total_items", len(all_items))
+                batch_res.setdefault("total_elapsed_ms", round((time.perf_counter() - t0) * 1000))
+                return _sanitize_v1_payload(batch_res)
+
+        # 兼容降级：若 ocr_importer 尚未提供批量函数，则逐图调用单图解析并按文件聚合
+        _, _, pm, _ = _get_active_context(None)
+        accounts: List[Dict[str, Any]] = []
+        all_items: List[Dict[str, Any]] = []
+        for idx, (fname, raw_bytes) in enumerate(files_payload):
+            st = time.perf_counter()
+            items = pm.parse_screenshot_ocr_holdings(raw_bytes) or []
+            sum_mv = round(sum(float(it.get("market_value") or it.get("amount") or 0.0) for it in items if isinstance(it, dict)), 2)
+            acc_name = Path(fname).stem.strip() or f"导入账户 {idx + 1}"
+            accounts.append({
+                "account_name": acc_name,
+                "declared_total_mv": None,
+                "declared_cash": None,
+                "in_transit_notes": [],
+                "items": items,
+                "sum_mv": sum_mv,
+                "sum_check_diff": None,
+                "sum_check_warning": None,
+                "elapsed_ms": round((time.perf_counter() - st) * 1000),
+            })
+            all_items.extend(items)
+        return _sanitize_v1_payload({
+            "accounts": accounts,
+            "all_items": all_items,
+            "total_files": len(files_payload),
+            "total_items": len(all_items),
+            "total_elapsed_ms": round((time.perf_counter() - t0) * 1000),
+        })
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("批量 OCR 截图解析失败: %s", exc)
+        raise HTTPException(status_code=422, detail=f"批量 OCR 解析异常: {exc}")
+
+
+def _clean_import_items(
+    raw_items: List[Dict[str, Any]],
+    fallback_hd: Optional[int] = None,
+) -> List[Dict[str, Any]]:
     clean_items: List[Dict[str, Any]] = []
-    for raw in (req.items or []):
+    for raw in (raw_items or []):
         if not isinstance(raw, dict):
             continue
         code = str(raw.get("fund_code") or raw.get("code") or "").strip()
@@ -1805,7 +2221,48 @@ def api_v1_import_commit(req: ImportCommitRequest) -> Dict[str, Any]:
             row["shares"] = round(sh, 4)
         if raw.get("holding_days") is not None:
             row["holding_days"] = max(0, int(raw.get("holding_days")))
+        elif fallback_hd is not None:
+            row["holding_days"] = fallback_hd
         clean_items.append(row)
+    return clean_items
+
+
+class ImportCommitRequest(BaseModel):
+    ledger_id: Optional[str] = None
+    mode: str = "merge"  # merge | overwrite
+    available_cash: Optional[float] = None
+    default_holding_days: Optional[int] = None
+    assume_over_7d: bool = False
+    items: List[Dict[str, Any]] = []
+
+
+class BatchAccountCommitItem(BaseModel):
+    account_name: str
+    ledger_id: Optional[str] = None
+    ledger_type: str = "live"
+    mode: str = "merge"
+    available_cash: Optional[float] = None
+    default_holding_days: Optional[int] = None
+    assume_over_7d: bool = False
+    items: List[Dict[str, Any]] = []
+
+
+class ImportCommitBatchAccountsRequest(BaseModel):
+    mode: str = "merge"
+    default_holding_days: Optional[int] = None
+    assume_over_7d: bool = False
+    accounts: List[BatchAccountCommitItem] = []
+
+
+@app.post("/api/v1/import/commit")
+def api_v1_import_commit(req: ImportCommitRequest) -> Dict[str, Any]:
+    """将用户在预览核对表中校对/删改后的最终持仓列表精确写入账本（100% 所见即所写，写入前自动冷备）。"""
+    fallback_hd: Optional[int] = None
+    if req.default_holding_days is not None:
+        fallback_hd = max(0, int(req.default_holding_days))
+    elif req.assume_over_7d:
+        fallback_hd = 30
+    clean_items = _clean_import_items(req.items or [], fallback_hd=fallback_hd)
 
     if not clean_items:
         raise HTTPException(status_code=400, detail="没有有效的待写入基金记录")
@@ -1833,6 +2290,98 @@ def api_v1_import_commit(req: ImportCommitRequest) -> Dict[str, Any]:
             "undo_snapshot_id": snap_dir.name,
             "undo_summary": f"已{mode_cn} {len(clean_items)} 只持仓",
         })
+
+
+@app.post("/api/v1/import/commit_batch_accounts")
+def api_v1_import_commit_batch_accounts(req: ImportCommitBatchAccountsRequest) -> Dict[str, Any]:
+    """一键将核对后的多个分账组分别自动新建/匹配账本并原子写入（每次写前冷备）。"""
+    if not req.accounts:
+        raise HTTPException(status_code=400, detail="没有待提交的分账组")
+
+    results: List[Dict[str, Any]] = []
+    total_committed = 0
+
+    with _LEDGER_WRITE_LOCK:
+        mlm = MultiLedgerManager.get_instance()
+        for acc in req.accounts:
+            acc_name = str(acc.account_name or "").strip() or "未命名导入账户"
+            fallback_hd: Optional[int] = None
+            if acc.default_holding_days is not None:
+                fallback_hd = max(0, int(acc.default_holding_days))
+            elif acc.assume_over_7d:
+                fallback_hd = 30
+            elif req.default_holding_days is not None:
+                fallback_hd = max(0, int(req.default_holding_days))
+            elif req.assume_over_7d:
+                fallback_hd = 30
+
+            clean_items = _clean_import_items(acc.items or [], fallback_hd=fallback_hd)
+            if not clean_items:
+                continue
+
+            created_new = False
+            target_lid = str(acc.ledger_id or "").strip() or None
+            if target_lid and not mlm.get_ledger_meta(target_lid):
+                target_lid = None
+
+            if not target_lid:
+                existing = next(
+                    (l for l in mlm.list_ledgers() if str(l.get("name", "")).strip() == acc_name),
+                    None,
+                )
+                if existing:
+                    target_lid = str(existing.get("id"))
+                else:
+                    init_cash = round(max(0.0, float(acc.available_cash or 0.0)), 2)
+                    ltype = acc.ledger_type if acc.ledger_type in ("live", "sandbox", "family") else "live"
+                    target_lid = mlm.create_ledger(
+                        name=acc_name,
+                        base_cash=init_cash,
+                        ledger_type=ltype,
+                        description=f"批量 OCR 分账导入：{acc_name}",
+                    )
+                    created_new = True
+
+            write_mode = "overwrite" if str(acc.mode or req.mode or "merge").strip().lower() == "overwrite" else "merge"
+            is_overwrite = (write_mode == "overwrite")
+            pm = mlm.get_pm(target_lid)
+            snap_dir = LedgerBackupVault.create_snapshot(reason=f"api_import_batch_{target_lid}")
+            cash_arg = float(
+                acc.available_cash
+                if (is_overwrite and acc.available_cash is not None)
+                else (pm.available_cash if is_overwrite else 0.0)
+            )
+            pm.import_from_smart_text(
+                clean_items,
+                available_cash=cash_arg,
+                replace_existing=is_overwrite,
+            )
+            if not is_overwrite and acc.available_cash is not None:
+                pm.available_cash = round(max(0.0, float(acc.available_cash)), 2)
+            pm.save_state()
+            _invalidate_overview_cache(target_lid)
+            total_committed += len(clean_items)
+            results.append({
+                "account_name": acc_name,
+                "ledger_id": target_lid,
+                "created_new": created_new,
+                "mode": write_mode,
+                "committed_count": len(clean_items),
+                "available_cash": round(float(getattr(pm, "available_cash", 0.0) or 0.0), 2),
+                "undo_snapshot_id": snap_dir.name,
+            })
+
+    if not results:
+        raise HTTPException(status_code=400, detail="没有有效的待写入分账基金记录")
+
+    return _sanitize_v1_payload({
+        "applied": True,
+        "committed_accounts": len(results),
+        "total_committed_items": total_committed,
+        "undo_snapshot_id": results[-1]["undo_snapshot_id"],
+        "undo_summary": f"已分账写入 {len(results)} 个账户共 {total_committed} 只持仓",
+        "results": results,
+    })
 
 
 class HoldingsReconcileRequest(BaseModel):
@@ -2725,6 +3274,251 @@ def api_v1_list_ledgers() -> Dict[str, Any]:
             "is_active": lid == active_id,
         })
     return _sanitize_v1_payload({"active_ledger_id": active_id, "count": len(items), "items": items})
+
+
+@app.get("/api/v1/ledgers/consolidated")
+def api_v1_ledgers_consolidated(ledger_ids: Optional[str] = None) -> Dict[str, Any]:
+    """跨账本合并总览只读视角（严禁落盘修改任何账本）。"""
+    mlm = MultiLedgerManager.get_instance()
+    all_metas = mlm.list_ledgers()
+
+    requested_ids: Optional[List[str]] = None
+    if ledger_ids is not None and str(ledger_ids).strip():
+        requested_ids = [s.strip() for s in str(ledger_ids).split(",") if s.strip()]
+
+    target_metas: List[Dict[str, Any]] = []
+    if requested_ids is not None:
+        meta_by_id = {str(m.get("id", "")): m for m in all_metas}
+        for rid in requested_ids:
+            if rid in meta_by_id:
+                target_metas.append(meta_by_id[rid])
+    else:
+        for m in all_metas:
+            lid = str(m.get("id", ""))
+            ltype = str(m.get("type", "live") or "live").lower()
+            if bool(m.get("is_ephemeral_test", False)):
+                continue
+            if ltype in ("sandbox", "demo", "test"):
+                continue
+            if lid == "combat_29_funds":
+                continue
+            try:
+                pm = mlm.get_pm(lid)
+                if len(getattr(pm, "holdings", {}) or {}) > 0:
+                    target_metas.append(m)
+            except Exception:
+                continue
+
+    try:
+        from lookthrough_analyzer import LookthroughAnalyzerMixin
+        _classify_fn = LookthroughAnalyzerMixin.classify_fund_asset_class
+    except Exception:
+        _classify_fn = lambda code, name=None: "其他"
+
+    fund_agg: Dict[str, Dict[str, Any]] = {}
+    ledger_breakdown: List[Dict[str, Any]] = []
+    total_available_cash = 0.0
+    total_in_transit_cash = 0.0
+    total_fund_mv = 0.0
+    total_cost_basis = 0.0
+    total_floating_pnl = 0.0
+
+    for m in target_metas:
+        lid = str(m.get("id", ""))
+        lname = str(m.get("name", lid))
+        ltype = str(m.get("type", "live") or "live")
+        try:
+            pm = mlm.get_pm(lid)
+        except Exception:
+            continue
+
+        holdings_dict = getattr(pm, "holdings", {}) or {}
+        avail_cash = round(float(getattr(pm, "available_cash", 0.0) or 0.0), 2)
+        in_transit = round(float(getattr(pm, "in_transit_cash", 0.0) or 0.0), 2)
+        l_mv = 0.0
+        l_cost = 0.0
+        l_pnl = 0.0
+
+        for raw_code, h in holdings_dict.items():
+            code = str(raw_code).strip().zfill(6)
+            if isinstance(h, dict):
+                fname = str(h.get("fund_name") or code)
+                mv = float(h.get("market_value") or 0.0)
+                sh = float(h.get("shares") or 0.0)
+                cp = float(h.get("cost_price") or h.get("cost_nav") or 0.0)
+                cb = float(h.get("cost_basis") if h.get("cost_basis") is not None else (sh * cp))
+                pnl = float(h.get("floating_pnl") if h.get("floating_pnl") is not None else (mv - cb))
+                s_cls = str(h.get("share_class") or "").upper().strip()
+            else:
+                fname = str(getattr(h, "fund_name", code) or code)
+                mv = float(getattr(h, "market_value", 0.0) or 0.0)
+                sh = float(getattr(h, "shares", 0.0) or 0.0)
+                cp = float(getattr(h, "cost_price", 0.0) or getattr(h, "cost_nav", 0.0) or 0.0)
+                cb_raw = getattr(h, "cost_basis", None)
+                cb = float(cb_raw if cb_raw is not None else (sh * cp))
+                pnl_raw = getattr(h, "floating_pnl", None)
+                pnl = float(pnl_raw if pnl_raw is not None else (mv - cb))
+                s_cls = str(getattr(h, "share_class", "") or "").upper().strip()
+
+            s_cls = _infer_share_class_from_name(fname, s_cls)
+
+            l_mv += mv
+            l_cost += cb
+            l_pnl += pnl
+
+            entry = fund_agg.get(code)
+            if entry is None:
+                asset_cls = str(_classify_fn(code, fname) or "其他")
+                entry = {
+                    "fund_code": code,
+                    "fund_name": fname,
+                    "share_class": s_cls,
+                    "asset_class": asset_cls,
+                    "market_value": 0.0,
+                    "cost_basis": 0.0,
+                    "floating_pnl": 0.0,
+                    "shares": 0.0,
+                    "accounts": [],
+                }
+                fund_agg[code] = entry
+            entry["market_value"] += mv
+            entry["cost_basis"] += cb
+            entry["floating_pnl"] += pnl
+            entry["shares"] += sh
+            entry["accounts"].append({
+                "ledger_id": lid,
+                "ledger_name": lname,
+                "market_value": round(mv, 2),
+                "shares": round(sh, 4),
+                "floating_pnl": round(pnl, 2),
+            })
+
+        l_mv = round(l_mv, 2)
+        l_cost = round(l_cost, 2)
+        l_pnl = round(l_pnl, 2)
+        l_eq = round(l_mv + avail_cash + in_transit, 2)
+        total_available_cash += avail_cash
+        total_in_transit_cash += in_transit
+        total_fund_mv += l_mv
+        total_cost_basis += l_cost
+        total_floating_pnl += l_pnl
+        ledger_breakdown.append({
+            "ledger_id": lid,
+            "ledger_name": lname,
+            "ledger_type": ltype,
+            "holding_count": len(holdings_dict),
+            "fund_market_value": l_mv,
+            "available_cash": avail_cash,
+            "in_transit_cash": in_transit,
+            "floating_pnl": l_pnl,
+            "total_equity": l_eq,
+            "weight_pct": 0.0,
+        })
+
+    total_fund_mv = round(total_fund_mv, 2)
+    total_cost_basis = round(total_cost_basis, 2)
+    total_floating_pnl = round(total_floating_pnl, 2)
+    total_available_cash = round(total_available_cash, 2)
+    total_in_transit_cash = round(total_in_transit_cash, 2)
+    total_equity = round(total_fund_mv + total_available_cash + total_in_transit_cash, 2)
+    total_floating_pnl_pct = round((total_floating_pnl / total_cost_basis) * 100.0, 2) if total_cost_basis > 0 else 0.0
+
+    for lb in ledger_breakdown:
+        lb["weight_pct"] = round((lb["total_equity"] / total_equity) * 100.0, 2) if total_equity > 0 else 0.0
+    ledger_breakdown.sort(key=lambda x: x["total_equity"], reverse=True)
+
+    consolidated_funds: List[Dict[str, Any]] = []
+    asset_class_map: Dict[str, Dict[str, Any]] = {}
+    base_name_groups: Dict[str, List[Dict[str, Any]]] = {}
+
+    for entry in fund_agg.values():
+        mv = round(entry["market_value"], 2)
+        cb = round(entry["cost_basis"], 2)
+        pnl = round(entry["floating_pnl"], 2)
+        pnl_pct = round((pnl / cb) * 100.0, 2) if cb > 0 else 0.0
+        w_pct = round((mv / total_equity) * 100.0, 2) if total_equity > 0 else 0.0
+        acc_count = len({a["ledger_id"] for a in entry["accounts"]})
+        item = {
+            "fund_code": entry["fund_code"],
+            "fund_name": entry["fund_name"],
+            "share_class": entry["share_class"],
+            "asset_class": entry["asset_class"],
+            "market_value": mv,
+            "cost_basis": cb,
+            "floating_pnl": pnl,
+            "floating_pnl_pct": pnl_pct,
+            "shares": round(entry["shares"], 4),
+            "weight_pct": w_pct,
+            "account_count": acc_count,
+            "accounts": entry["accounts"],
+        }
+        consolidated_funds.append(item)
+
+        ac = entry["asset_class"]
+        if ac not in asset_class_map:
+            asset_class_map[ac] = {"asset_class": ac, "market_value": 0.0, "fund_count": 0}
+        asset_class_map[ac]["market_value"] += mv
+        asset_class_map[ac]["fund_count"] += 1
+
+        base_n = _normalize_base_fund_name_for_share(entry["fund_name"])
+        if base_n:
+            base_name_groups.setdefault(base_n, []).append(item)
+
+    consolidated_funds.sort(key=lambda x: x["market_value"], reverse=True)
+    duplicate_funds = [f for f in consolidated_funds if f["account_count"] >= 2]
+
+    asset_class_breakdown = [
+        {
+            "asset_class": v["asset_class"],
+            "market_value": round(v["market_value"], 2),
+            "weight_pct": round((v["market_value"] / total_equity) * 100.0, 2) if total_equity > 0 else 0.0,
+            "fund_count": v["fund_count"],
+        }
+        for v in asset_class_map.values()
+    ]
+    if total_available_cash + total_in_transit_cash > 0:
+        cash_sum = round(total_available_cash + total_in_transit_cash, 2)
+        asset_class_breakdown.append({
+            "asset_class": "现金与在途",
+            "market_value": cash_sum,
+            "weight_pct": round((cash_sum / total_equity) * 100.0, 2) if total_equity > 0 else 0.0,
+            "fund_count": 0,
+        })
+    asset_class_breakdown.sort(key=lambda x: x["market_value"], reverse=True)
+
+    ac_dual_pairs: List[Dict[str, Any]] = []
+    for base_n, grp in base_name_groups.items():
+        classes = {g["share_class"] for g in grp}
+        if "A" in classes and "C" in classes:
+            a_items = [g for g in grp if g["share_class"] == "A"]
+            c_items = [g for g in grp if g["share_class"] == "C"]
+            ac_dual_pairs.append({
+                "base_name": base_n,
+                "a_codes": [g["fund_code"] for g in a_items],
+                "c_codes": [g["fund_code"] for g in c_items],
+                "a_market_value": round(sum(g["market_value"] for g in a_items), 2),
+                "c_market_value": round(sum(g["market_value"] for g in c_items), 2),
+                "combined_market_value": round(sum(g["market_value"] for g in grp), 2),
+            })
+    ac_dual_pairs.sort(key=lambda x: x["combined_market_value"], reverse=True)
+
+    return _sanitize_v1_payload({
+        "readonly": True,
+        "ledger_count": len(ledger_breakdown),
+        "unique_fund_count": len(consolidated_funds),
+        "total_fund_mv": total_fund_mv,
+        "total_cost_basis": total_cost_basis,
+        "total_floating_pnl": total_floating_pnl,
+        "total_floating_pnl_pct": total_floating_pnl_pct,
+        "total_available_cash": total_available_cash,
+        "total_in_transit_cash": total_in_transit_cash,
+        "total_equity": total_equity,
+        "asset_class_breakdown": asset_class_breakdown,
+        "duplicate_funds": duplicate_funds,
+        "ac_dual_pairs": ac_dual_pairs,
+        "ledger_breakdown": ledger_breakdown,
+        "holdings": consolidated_funds,
+    })
 
 
 @app.post("/api/v1/ledgers/active")

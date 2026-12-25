@@ -2296,7 +2296,7 @@ def _get_sector_alternatives(code: str, meta: Optional[Dict[str, Any]] = None) -
         alts.append(alt)
 
     # 赛道风格备选候选池
-    qdii_codes = ["050025", "001071", "006075", "017436"]
+    qdii_codes = ["050025", "017641", "006075", "040046", "270042", "017436"]
     if code in qdii_codes or any(k in meta.get("style", "") or k in meta.get("fund_name", "") for k in ["标普", "纳斯达克", "QDII", "海外", "美股"]):
         for c in qdii_codes:
             if c != code and c not in alts:
@@ -2310,7 +2310,7 @@ def _get_sector_alternatives(code: str, meta: Optional[Dict[str, Any]] = None) -
                 alts.append(c)
         return alts
 
-    bond_codes = ["002351", "000086", "018756", "018757", "002352"]
+    bond_codes = ["002351", "000086", "018756", "018757", "017420"]
     if code in bond_codes or any(k in meta.get("style", "") or k in meta.get("fund_name", "") for k in ["债", "固收"]):
         for c in bond_codes:
             if c != code and c not in alts:
@@ -2324,7 +2324,7 @@ def _get_sector_alternatives(code: str, meta: Optional[Dict[str, Any]] = None) -
                 alts.append(c)
         return alts
 
-    tech_codes = ["011613", "011612", "016634", "001053", "013841"]
+    tech_codes = ["011613", "011612", "016634", "006382", "013841"]
     if code in tech_codes or any(k in meta.get("style", "") or k in meta.get("fund_name", "") for k in ["科创", "中证1000", "中证500", "芯片", "半导体"]):
         for c in tech_codes:
             if c != code and c not in alts:

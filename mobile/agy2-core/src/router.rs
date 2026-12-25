@@ -1,11 +1,12 @@
 use crate::briefing;
 use crate::compact_bundle::CompactLakehouse;
 use crate::ledger_store::{
-    build_cutoff_brief, build_rebalance_plan, compute_dynamic_stress_test,
-    compute_three_way_attribution_local, effective_holding_days_and_batches,
-    evaluate_holdings_and_radar, evaluate_structured_events_local, humanize_backup_reason,
-    infer_share_class, parse_smart_text_holdings, seed_opening_cashflow, summarize_cashflows,
-    CashflowEntry, HoldingBatch, HoldingEntry, LedgerRecord, LocalLedgerStore, WatchlistItem,
+    build_consolidated_ledgers_summary, build_cutoff_brief, build_rebalance_plan,
+    compute_dynamic_stress_test, compute_three_way_attribution_local,
+    effective_holding_days_and_batches, evaluate_holdings_and_radar,
+    evaluate_structured_events_local, humanize_backup_reason, infer_share_class,
+    parse_smart_text_holdings, seed_opening_cashflow, summarize_cashflows, CashflowEntry,
+    HoldingBatch, HoldingEntry, LedgerRecord, LocalLedgerStore, WatchlistItem,
 };
 use crate::live_net::{self, LiveFundQuote, RemoteSyncOutcome};
 use crate::quant_engine::{
@@ -202,7 +203,7 @@ impl Agy2Engine {
         match (m.as_str(), path) {
             ("GET", "/api/v1/health") => Ok(json!({
                 "status": "ok",
-                "version": "2.9.3",
+                "version": "2.9.4",
                 "engine": "rust_full_quant_core",
                 "fund_count": lh.meta.n_funds,
                 "latest_date": lh.meta.end_date,
@@ -264,6 +265,33 @@ impl Agy2Engine {
                     "count": items.len(),
                     "items": items
                 }))
+            }
+
+            ("GET", "/api/v1/ledgers/consolidated") => {
+                let ids: Option<Vec<String>> = params.get("ledger_ids").map(|raw| {
+                    raw.split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                });
+                let book = self.store.load_book();
+                let mut all_quotes: HashMap<String, LiveFundQuote> = HashMap::new();
+                for l in &book.ledgers {
+                    if let Some(ref fids) = ids {
+                        if !fids.is_empty() && !fids.contains(&l.id) {
+                            continue;
+                        }
+                    }
+                    for (k, v) in self.quotes_for_ledger(l, false) {
+                        all_quotes.insert(k, v);
+                    }
+                }
+                Ok(build_consolidated_ledgers_summary(
+                    &self.store,
+                    &lh,
+                    ids.as_deref(),
+                    &all_quotes,
+                ))
             }
 
             ("POST", "/api/v1/ledgers/active") => {
@@ -507,6 +535,34 @@ impl Agy2Engine {
                     )
                 };
 
+                let today_d = Local::now().date_naive();
+                let lh_end = NaiveDate::parse_from_str(lh.meta.end_date.trim(), "%Y-%m-%d").ok();
+                let lag_trade_days: i64 = match lh_end {
+                    Some(d) => ((today_d - d).num_days() * 5 / 7).max(0),
+                    None => 0,
+                };
+                let lh_cov_pct: Option<f64> = if !ledger.holdings.is_empty() {
+                    let hits = ledger
+                        .holdings
+                        .keys()
+                        .filter(|c| lh.code_to_idx.contains_key(c.as_str()))
+                        .count();
+                    Some(round1(hits as f64 / ledger.holdings.len() as f64 * 100.0))
+                } else {
+                    None
+                };
+                let mut degraded_reasons: Vec<String> = Vec::new();
+                if lag_trade_days > 3 {
+                    degraded_reasons.push(format!(
+                        "离线湖仓数据滞后约 {} 个交易日（截至 {}）",
+                        lag_trade_days, lh.meta.end_date
+                    ));
+                }
+                if valid_c < 4 {
+                    degraded_reasons.push(format!("十维投票仅 {}/10 有效维度", valid_c));
+                }
+                let is_degraded = !degraded_reasons.is_empty();
+
                 Ok(json!({
                     "ledger_id": ledger.id,
                     "total_equity": total_eq,
@@ -525,11 +581,21 @@ impl Agy2Engine {
                         "regime": regime_label,
                         "plan_mode": "balanced",
                         "detail_explanation": detail_expl,
+                        "degraded": is_degraded,
+                        "degraded_reasons": degraded_reasons,
                         "data_safety_note": if live_indices_ok {
                             format!("指数已联网更新 · 数据截至 {} 收盘 · 覆盖 {} 只基金", lh.meta.end_date, lh.meta.n_funds)
                         } else {
                             format!("数据截至 {} 收盘 · 覆盖 {} 只基金", lh.meta.end_date, lh.meta.n_funds)
                         }
+                    },
+                    "data_freshness": {
+                        "snapshot_date": lh.meta.end_date,
+                        "lakehouse_latest_date": lh.meta.end_date,
+                        "latest_completed_trade_date": lh.meta.end_date,
+                        "lag_trade_days": lag_trade_days,
+                        "lakehouse_coverage_pct": lh_cov_pct,
+                        "ten_dim_valid_count": valid_c
                     },
                     "indices": idx_map,
                     "top_risk_alert": top_alert

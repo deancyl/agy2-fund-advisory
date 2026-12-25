@@ -93,7 +93,7 @@ def _default_http_fetch(url: str, timeout: float) -> bytes:
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "AGY2-FundAdvisory/2.9.3 (+https://github.com/deancyl/agy2-fund-advisory)",
+            "User-Agent": "AGY2-FundAdvisory/2.9.4 (+https://github.com/deancyl/agy2-fund-advisory)",
             "Accept": "*/*",
         },
     )

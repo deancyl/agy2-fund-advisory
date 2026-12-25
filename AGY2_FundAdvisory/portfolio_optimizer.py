@@ -148,7 +148,7 @@ def apply_asset_class_constitutional_limits(
                 bkt in ("qdii", "global", "overseas_qdii", "海外QDII", "海外QDII跨市场")
                 or "QDII" in ft_meta.upper()
                 or any(k in fn for k in ["标普500", "纳斯达克", "纳指", "美股", "全球", "德国", "日经"])
-                or c in ["050025", "001071", "017436", "270023", "000614"]
+                or c in ["050025", "017641", "017436", "270023", "000614"]
             )
             and ("标普中国" not in fn and "标普红利" not in fn)
         )
@@ -157,7 +157,7 @@ def apply_asset_class_constitutional_limits(
             or "债券型" in ft_meta
             or "偏债" in ft_meta
             or any(k in fn for k in ["债", "裕祥", "固收", "短融", "信用", "稳益"])
-            or c in ["002351", "002352", "006210", "006668", "006772"]
+            or c in ["002351", "017420", "006210", "006668", "006772"]
         )
 
         if is_gold:
@@ -891,13 +891,13 @@ class WinRateOptimizer:
             fn = str(r_it.iloc[0].get("fund_name", "")) if not r_it.empty else ""
             if any(k in fn for k in ["黄金", "AU9999", "上海金"]) or f_code in ["000216", "004253", "002610", "002611", "518880", "159937"]:
                 return "BENCH_GOLD"
-            if any(k in fn for k in ["标普500", "标普", "S&P500"]) or f_code in ["050025", "001071", "513500", "161125"]:
+            if any(k in fn for k in ["标普500", "标普", "S&P500"]) or f_code in ["050025", "017641", "513500", "161125"]:
                 return "BENCH_SP500"
             if any(k in fn for k in ["纳斯达克", "纳指", "NDX", "QQQ"]) or f_code in ["017436", "270042", "513100"]:
                 return "BENCH_NASDAQ"
             if any(k in fn for k in ["科创50", "STAR50"]) or f_code in ["011613", "011612", "588000"]:
                 return "BENCH_STAR50"
-            if any(k in fn for k in ["中证500"]) or f_code in ["001053", "004854", "001551", "510500"]:
+            if any(k in fn for k in ["中证500"]) or f_code in ["006382", "004854", "001551", "510500"]:
                 return "BENCH_CSI500"
             return f_code
 

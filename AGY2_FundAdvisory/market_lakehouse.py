@@ -170,7 +170,7 @@ BUCKET_10_CONFIG: Dict[str, Dict[str, Any]] = {
 _ANCHOR_SEED_CODES = [
     "002351", "006210", "006668", "006772", "005561", "100032",
     "000216", "000218", "050025", "110020", "017436", "270023",
-    "011612", "000478", "004194", "090010", "002610", "001071", "161017",
+    "011612", "000478", "004194", "090010", "002610", "017641", "161017",
 ]
 
 # 定向补强标杆（高流动性大厂开放中短债 + 真实高限额开申大厂全球 QDII）
@@ -1082,6 +1082,9 @@ def incremental_daily_sync(cooldown_minutes: int = 30, data_dir: Optional[Path] 
     requests_sent = 0
     total_batches = 0
     failed_batches = 0
+    total_datas_rows = 0
+    max_pdate_seen = ""
+    batch_errors: List[str] = []
 
     for i in range(0, len(codes), batch_size):
         total_batches += 1
@@ -1091,42 +1094,137 @@ def incremental_daily_sync(cooldown_minutes: int = 30, data_dir: Optional[Path] 
             f"?pageIndex=1&pageSize={batch_size + 10}&plat=Android&appType=ttjj&product=EFund&Version=1&deviceid=agy2"
             f"&Fcodes={','.join(batch)}"
         )
-        req = urllib.request.Request(url, headers={"User-Agent": runtime_paths.DEFAULT_HTTP_USER_AGENT})
-        try:
-            raw = urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore")
-            requests_sent += 1
-            datas = (json.loads(raw) or {}).get("Datas") or []
-            for d in datas:
-                fc = str(d.get("FCODE") or "").strip().zfill(6)
-                is_buy_s = str(d.get("ISBUY") or "").strip()
-                if fc and fc in nav_mat.columns and is_buy_s in ("0", "1", "2", "4", "8", "9"):
-                    buy_state_by_code[fc] = is_buy_s not in ("0", "4")
-                pdate = str(d.get("PDATE") or "").strip()[:10]
-                chg_raw = d.get("NAVCHGRT")
-                if not fc or fc not in nav_mat.columns or len(pdate) != 10 or chg_raw in (None, "", "--"):
+        batch_ok = False
+        last_err = ""
+        for attempt, backoff in enumerate((0.0, 0.5, 1.5), start=1):
+            if backoff > 0:
+                time.sleep(backoff)
+            req = urllib.request.Request(url, headers={"User-Agent": runtime_paths.DEFAULT_HTTP_USER_AGENT})
+            try:
+                raw = urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore")
+                requests_sent += 1
+                payload = json.loads(raw) or {}
+                datas = payload.get("Datas") or []
+                total_datas_rows += len(datas)
+                if not datas:
+                    last_err = f"batch_{total_batches}_attempt_{attempt}: empty Datas (errCode={payload.get('ErrCode')})"
                     continue
-                try:
-                    dt = pd.Timestamp(pdate).normalize()
-                    chg_pct = float(chg_raw)
-                except Exception:
-                    continue
-                lim_pct = code_jump_limit_pct.get(fc, 22.0)
-                if -lim_pct <= chg_pct <= lim_pct:
-                    updates_by_date.setdefault(dt, {})[fc] = chg_pct
-                    latest_pdate_by_code[fc] = dt
-        except Exception:
+                for d in datas:
+                    fc = str(d.get("FCODE") or "").strip().zfill(6)
+                    is_buy_s = str(d.get("ISBUY") or "").strip()
+                    if fc and fc in nav_mat.columns and is_buy_s in ("0", "1", "2", "4", "8", "9"):
+                        buy_state_by_code[fc] = is_buy_s not in ("0", "4")
+                    pdate = str(d.get("PDATE") or "").strip()[:10]
+                    if len(pdate) == 10 and pdate > max_pdate_seen:
+                        max_pdate_seen = pdate
+                    chg_raw = d.get("NAVCHGRT")
+                    if not fc or fc not in nav_mat.columns or len(pdate) != 10 or chg_raw in (None, "", "--"):
+                        continue
+                    try:
+                        dt = pd.Timestamp(pdate).normalize()
+                        chg_pct = float(chg_raw)
+                    except Exception:
+                        continue
+                    lim_pct = code_jump_limit_pct.get(fc, 22.0)
+                    if -lim_pct <= chg_pct <= lim_pct:
+                        updates_by_date.setdefault(dt, {})[fc] = chg_pct
+                        latest_pdate_by_code[fc] = dt
+                batch_ok = True
+                break
+            except Exception as exc:
+                last_err = f"batch_{total_batches}_attempt_{attempt}: {type(exc).__name__}: {str(exc)[:120]}"
+                continue
+        if not batch_ok:
             failed_batches += 1
-            continue
+            if last_err:
+                batch_errors.append(last_err)
         time.sleep(0.15)
 
-    # 若所有批次全部失败，绝不允许伪装成 status="ok" 静默过关！
-    if total_batches > 0 and failed_batches == total_batches:
+    # 若全部失败或零返回有效行，先尝试 pingzhongdata 轻量并发兜底（避免海外云机房被单一接口空返回/限流拖停）
+    pingzhong_fallback_used = False
+    latest_completed_td = ""
+    try:
+        import remote_bundle_sync as _rbs
+        latest_completed_td = str(_rbs._resolve_latest_completed_trade_date() or "").strip()[:10]
+    except Exception:
+        latest_completed_td = ""
+
+    last_existing_s = str(pd.Timestamp(nav_mat.index[-1]).normalize())[:10]
+    need_pz_fallback = (
+        (total_batches > 0 and (failed_batches == total_batches or total_datas_rows == 0))
+        or (bool(latest_completed_td) and last_existing_s < latest_completed_td and max_pdate_seen <= last_existing_s)
+    )
+    if need_pz_fallback and len(codes) > 0:
+        pingzhong_fallback_used = True
+        pz_deadline = time.monotonic() + 35.0
+        pz_rows: Dict[pd.Timestamp, Dict[str, float]] = {}
+
+        def _fetch_one_pz(fc_item: str):
+            if time.monotonic() >= pz_deadline:
+                return fc_item, None
+            try:
+                pz = _fetch_pingzhongdata_adjusted_nav(fc_item, timeout=6)
+                df_pz = pz.get("df")
+                if df_pz is None or df_pz.empty:
+                    return fc_item, None
+                df_pz = df_pz.copy()
+                df_pz["date"] = pd.to_datetime(df_pz["date"]).dt.normalize()
+                df_pz = df_pz.drop_duplicates(subset=["date"], keep="last").set_index("date").sort_index()
+                return fc_item, df_pz
+            except Exception:
+                return fc_item, None
+
+        from concurrent.futures import ThreadPoolExecutor as _TPE, as_completed as _as_comp
+        with _TPE(max_workers=6) as _pool:
+            futs = [_pool.submit(_fetch_one_pz, fc) for fc in codes]
+            for fut in _as_comp(futs):
+                fc_i, df_pz = fut.result()
+                if df_pz is None or df_pz.empty:
+                    continue
+                last_ok = nav_mat[fc_i].last_valid_index()
+                if last_ok is None:
+                    continue
+                last_ok_ts = pd.Timestamp(last_ok).normalize()
+                if last_ok_ts not in df_pz.index:
+                    continue
+                base_adj = float(df_pz.at[last_ok_ts, "adj_nav"])
+                base_mat = float(nav_mat.at[last_ok_ts, fc_i])
+                if base_adj <= 0 or base_mat <= 0:
+                    continue
+                newer_df = df_pz.loc[df_pz.index > last_ok_ts]
+                if newer_df.empty:
+                    continue
+                prev_adj = base_adj
+                for dt_n, row_n in newer_df.iterrows():
+                    cur_adj = float(row_n.get("adj_nav", 0.0) or 0.0)
+                    if cur_adj <= 0 or prev_adj <= 0:
+                        continue
+                    chg_pct = (cur_adj / prev_adj - 1.0) * 100.0
+                    prev_adj = cur_adj
+                    lim_pct = code_jump_limit_pct.get(fc_i, 22.0)
+                    if -lim_pct <= chg_pct <= lim_pct:
+                        pz_rows.setdefault(pd.Timestamp(dt_n).normalize(), {})[fc_i] = chg_pct
+                        dt_s = str(pd.Timestamp(dt_n).normalize())[:10]
+                        if dt_s > max_pdate_seen:
+                            max_pdate_seen = dt_s
+
+        for dt_p, fc_map in pz_rows.items():
+            updates_by_date.setdefault(dt_p, {})
+            for fc_k, chg_v in fc_map.items():
+                updates_by_date[dt_p].setdefault(fc_k, chg_v)
+
+    # 若主源全部失败或零数据返回且兜底亦无任何更新，严禁伪装成 ok/partial 静默过关！
+    if total_batches > 0 and (failed_batches == total_batches or total_datas_rows == 0) and not updates_by_date:
         return {
             "status": "error",
-            "error": f"All {total_batches} EastMoney FundMNFInfo batches failed",
+            "error": f"EastMoney FundMNFInfo returned 0 usable rows ({failed_batches}/{total_batches} failed) and pingzhongdata fallback yielded no updates",
             "requests_sent": requests_sent,
             "failed_batches": failed_batches,
             "total_batches": total_batches,
+            "total_datas_rows": total_datas_rows,
+            "max_pdate_seen": max_pdate_seen,
+            "batch_errors": batch_errors[:5],
+            "pingzhong_fallback_used": pingzhong_fallback_used,
             "appended_days": 0,
             "updated_cells": 0,
             "elapsed_ms": int(round((time.monotonic() - t0) * 1000)),
@@ -1238,16 +1336,26 @@ def incremental_daily_sync(cooldown_minutes: int = 30, data_dir: Optional[Path] 
     status_old["last_daily_appended_days"] = appended_days
     status_old["last_daily_backfilled_holes"] = backfilled_holes
     status_old["last_daily_failed_batches"] = failed_batches
+    status_old["last_daily_total_datas_rows"] = total_datas_rows
+    status_old["last_daily_max_pdate_seen"] = max_pdate_seen
+    status_old["last_daily_pingzhong_fallback_used"] = pingzhong_fallback_used
+    if batch_errors:
+        status_old["last_daily_batch_errors"] = batch_errors[:5]
     status_out.parent.mkdir(parents=True, exist_ok=True)
     status_out.write_text(
         json.dumps(status_old, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
+    final_status = "ok" if (failed_batches == 0 and total_datas_rows > 0) else ("error" if (total_datas_rows == 0 and appended_days == 0 and backfilled_holes == 0) else "partial")
     return {
-        "status": "ok" if failed_batches == 0 else "partial",
+        "status": final_status,
         "requests_sent": requests_sent,
         "total_batches": total_batches,
         "failed_batches": failed_batches,
+        "total_datas_rows": total_datas_rows,
+        "max_pdate_seen": max_pdate_seen,
+        "batch_errors": batch_errors[:5],
+        "pingzhong_fallback_used": pingzhong_fallback_used,
         "appended_days": appended_days,
         "updated_cells": updated_cells,
         "backfilled_holes": backfilled_holes,

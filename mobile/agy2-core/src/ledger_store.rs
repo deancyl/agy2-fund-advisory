@@ -697,7 +697,23 @@ pub fn evaluate_holdings_and_radar(
                         || h.fund_name.contains("中国A股")
                         || h.fund_name.contains("标普红利")
                         || (h.fund_name.contains("标普") && h.fund_name.contains("红利低波")));
-                let infer_cls = if h.fund_name.contains("债") || h.fund_name.contains("货币") {
+                let name_up = h.fund_name.to_uppercase();
+                let is_bond_or_cons_fof = h.fund_name.contains("债")
+                    || h.fund_name.contains("货币")
+                    || h.fund_name.contains("同业存单")
+                    || h.fund_name.contains("固收")
+                    || (name_up.contains("FOF")
+                        && (h.fund_name.contains("稳健")
+                            || h.fund_name.contains("盈")
+                            || h.fund_name.contains("安")
+                            || h.fund_name.contains("裕")
+                            || h.fund_name.contains("债")
+                            || h.fund_name.contains("一年持有")
+                            || h.fund_name.contains("6个月持有")
+                            || h.fund_name.contains("六个月持有")
+                            || h.fund_name.contains("3个月持有")
+                            || h.fund_name.contains("三个月持有")));
+                let infer_cls = if is_bond_or_cons_fof {
                     "bond"
                 } else if h.fund_name.contains("黄金") {
                     "gold"
@@ -705,7 +721,7 @@ pub fn evaluate_holdings_and_radar(
                     && (h.fund_name.contains("纳斯达克")
                         || h.fund_name.contains("标普500")
                         || h.fund_name.contains("恒生")
-                        || h.fund_name.to_uppercase().contains("QDII"))
+                        || name_up.contains("QDII"))
                 {
                     "global"
                 } else {
@@ -812,12 +828,14 @@ pub fn evaluate_holdings_and_radar(
 
         let share_cls = infer_share_class(&h.fund_name, h.share_class.as_deref());
         let fee_status = compute_redemption_fee_status(eff_days, &share_cls);
+        let lock_days = infer_lock_period_days(&h.fund_name);
 
         raw_rows.push((mv, json!({
             "fund_code": h.fund_code,
             "fund_name": h.fund_name,
             "asset_class": asset_class,
             "share_class": share_cls,
+            "lock_period_days": lock_days,
             "shares": round4(h.shares),
             "cost_price": round4(cost_p),
             "current_nav": round4(nav),
@@ -1731,6 +1749,7 @@ pub fn build_rebalance_plan(
         match code {
             "011613" => "建议同标的转换为 011612（A类）".to_string(),
             "005562" => "建议同标的转换为 005561（A类）".to_string(),
+            "017420" => "建议同标的转换为 002351（A类）".to_string(),
             "002352" => "建议同标的转换为 002351（A类）".to_string(),
             "000217" => "建议同标的转换为 000216（A类）".to_string(),
             _ => {
@@ -2100,6 +2119,23 @@ pub fn build_rebalance_plan(
         _ => None,
     };
 
+    let mut sell_proceeds_est = 0.0_f64;
+    let mut ideal_buy_amount = 0.0_f64;
+    for it in tail_items.iter().chain(c_replace_items.iter()).chain(core_items.iter()) {
+        let d_amt = it["diff_amount"].as_f64().unwrap_or(0.0);
+        if d_amt < -1e-4 {
+            sell_proceeds_est += d_amt.abs();
+        } else if d_amt > 1e-4 {
+            ideal_buy_amount += d_amt;
+        }
+    }
+    let avail_cash_clean = ledger.available_cash.max(0.0);
+    let available_funding_pool = round2(avail_cash_clean + sell_proceeds_est);
+    let ideal_buy_clean = round2(ideal_buy_amount);
+    let executable_buy_amount = round2(ideal_buy_clean.min(available_funding_pool));
+    let funding_gap = round2((ideal_buy_clean - available_funding_pool).max(0.0));
+    let funding_balanced = funding_gap <= 10.0;
+
     let mut lines = vec![format!("【AGY2 调仓清单｜账本：{}】", ledger.name)];
     for it in tail_items.iter().chain(c_replace_items.iter()).chain(core_items.iter()) {
         lines.push(format!(
@@ -2125,6 +2161,15 @@ pub fn build_rebalance_plan(
         "plan_mode": if is_full_market { "对齐实验室全市场方案" } else { "稳健低换手保护存量" },
         "is_empty": ledger.holdings.is_empty() && ledger.available_cash <= 0.0,
         "goal_comparison": goal_comparison,
+        "funding_summary": {
+            "available_cash": round2(avail_cash_clean),
+            "sell_proceeds_est": round2(sell_proceeds_est),
+            "available_funding_pool": available_funding_pool,
+            "ideal_buy_amount": ideal_buy_clean,
+            "executable_buy_amount": executable_buy_amount,
+            "funding_gap": funding_gap,
+            "funding_balanced": funding_balanced
+        },
         "tail_sweep": {
             "title": "一阶 · 碎片尾仓清扫",
             "count": tail_items.len(),
@@ -2834,5 +2879,331 @@ pub fn compute_three_way_attribution_local(
         "identity_residual_pct": residual,
         "verdict": verdict,
         "fund_breakdown": breakdown
+    })
+}
+
+/// Parse closed/minimum holding lock period in natural days from fund name.
+pub fn infer_lock_period_days(fund_name: &str) -> i64 {
+    let n = fund_name.trim();
+    if n.is_empty() {
+        return 0;
+    }
+    if !(n.contains("持有") || n.contains("定开") || n.contains("封闭")) {
+        return 0;
+    }
+    let normalized = n
+        .replace("三十", "30")
+        .replace("六十", "60")
+        .replace("九十", "90")
+        .replace("一百八十", "180")
+        .replace("十二", "12")
+        .replace("六", "6")
+        .replace("三", "3")
+        .replace("两", "2")
+        .replace("一", "1");
+    if let Ok(re_day) = Regex::new(r"(\d+)\s*[天日]\s*(?:持有|封闭|定开)") {
+        if let Some(cap) = re_day.captures(&normalized) {
+            if let Ok(v) = cap[1].parse::<i64>() {
+                if v > 0 {
+                    return v;
+                }
+            }
+        }
+    }
+    if let Ok(re_mon) = Regex::new(r"(\d+)\s*个?月\s*(?:持有|封闭|定开)") {
+        if let Some(cap) = re_mon.captures(&normalized) {
+            if let Ok(v) = cap[1].parse::<i64>() {
+                if v > 0 {
+                    return v * 30;
+                }
+            }
+        }
+    }
+    if let Ok(re_yr) = Regex::new(r"(\d+)\s*年\s*(?:持有|封闭|定开)") {
+        if let Some(cap) = re_yr.captures(&normalized) {
+            if let Ok(v) = cap[1].parse::<i64>() {
+                if v > 0 {
+                    return v * 365;
+                }
+            }
+        }
+    }
+    0
+}
+
+fn strip_share_class_base_name(fund_name: &str) -> String {
+    let mut s = fund_name.trim().to_string();
+    for suffix in ["(QDII)", "（QDII）", "A类", "C类", "E类", "I类", "(A)", "（A）", "(C)", "（C）", "A", "C", "E", "I"] {
+        if s.ends_with(suffix) {
+            s = s[..s.len() - suffix.len()].trim().to_string();
+        }
+    }
+    s
+}
+
+/// Read-only consolidated overview across all selected local ledgers.
+pub fn build_consolidated_ledgers_summary(
+    store: &LocalLedgerStore,
+    lh: &CompactLakehouse,
+    ledger_ids: Option<&[String]>,
+    live_quotes: &HashMap<String, LiveFundQuote>,
+) -> Value {
+    let book = store.load_book();
+    let selected: Vec<&LedgerRecord> = book
+        .ledgers
+        .iter()
+        .filter(|l| match ledger_ids {
+            Some(ids) if !ids.is_empty() => ids.iter().any(|id| id == &l.id),
+            _ => true,
+        })
+        .collect();
+
+    struct FundAgg {
+        fund_code: String,
+        fund_name: String,
+        share_class: String,
+        asset_class: String,
+        market_value: f64,
+        cost_basis: f64,
+        floating_pnl: f64,
+        shares: f64,
+        accounts: Vec<Value>,
+    }
+
+    let mut total_fund_mv = 0.0_f64;
+    let mut total_cost_basis = 0.0_f64;
+    let mut total_floating_pnl = 0.0_f64;
+    let mut total_available_cash = 0.0_f64;
+    let mut ledger_rows: Vec<(f64, Value)> = Vec::new();
+    let mut fund_map: HashMap<String, FundAgg> = HashMap::new();
+    let mut class_map: HashMap<String, (f64, usize)> = HashMap::new();
+
+    for l in &selected {
+        let (h_items, _tp, mv, cost, _day_pnl) = evaluate_holdings_and_radar(store, lh, l, live_quotes);
+        let l_pnl = mv - cost;
+        let l_eq = mv + l.available_cash;
+        total_fund_mv += mv;
+        total_cost_basis += cost;
+        total_floating_pnl += l_pnl;
+        total_available_cash += l.available_cash;
+
+        ledger_rows.push((
+            l_eq,
+            json!({
+                "ledger_id": l.id,
+                "ledger_name": l.name,
+                "ledger_type": if l.is_demo { "demo" } else { "live" },
+                "holding_count": l.holdings.len(),
+                "fund_market_value": round2(mv),
+                "available_cash": round2(l.available_cash),
+                "in_transit_cash": 0.0,
+                "floating_pnl": round2(l_pnl),
+                "total_equity": round2(l_eq),
+                "weight_pct": 0.0
+            }),
+        ));
+
+        for h in h_items {
+            let code = h["fund_code"].as_str().unwrap_or("").to_string();
+            let name = h["fund_name"].as_str().unwrap_or(&code).to_string();
+            let sc = h["share_class"].as_str().unwrap_or("A").to_string();
+            let cls = h["asset_class"].as_str().unwrap_or("equity").to_string();
+            let h_mv = h["market_value"].as_f64().unwrap_or(0.0);
+            let h_sh = h["shares"].as_f64().unwrap_or(0.0);
+            let h_cp = h["cost_price"].as_f64().unwrap_or(0.0);
+            let h_cost = h_sh * h_cp;
+            let h_pnl = h["floating_pnl"].as_f64().unwrap_or(h_mv - h_cost);
+
+            let entry = fund_map.entry(code.clone()).or_insert(FundAgg {
+                fund_code: code,
+                fund_name: name,
+                share_class: sc,
+                asset_class: cls.clone(),
+                market_value: 0.0,
+                cost_basis: 0.0,
+                floating_pnl: 0.0,
+                shares: 0.0,
+                accounts: Vec::new(),
+            });
+            entry.market_value += h_mv;
+            entry.cost_basis += h_cost;
+            entry.floating_pnl += h_pnl;
+            entry.shares += h_sh;
+            entry.accounts.push(json!({
+                "ledger_id": l.id,
+                "ledger_name": l.name,
+                "market_value": round2(h_mv),
+                "shares": round4(h_sh),
+                "floating_pnl": round2(h_pnl)
+            }));
+        }
+    }
+
+    let total_equity = round2(total_fund_mv + total_available_cash);
+    let total_pnl_pct = if total_cost_basis > 0.0 {
+        round2(total_floating_pnl / total_cost_basis * 100.0)
+    } else {
+        0.0
+    };
+
+    let mut ledger_breakdown: Vec<Value> = ledger_rows
+        .into_iter()
+        .map(|(eq, mut v)| {
+            if let Some(obj) = v.as_object_mut() {
+                let w = if total_equity > 0.0 { round2(eq / total_equity * 100.0) } else { 0.0 };
+                obj.insert("weight_pct".to_string(), json!(w));
+            }
+            v
+        })
+        .collect();
+    ledger_breakdown.sort_by(|a, b| {
+        b["total_equity"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .partial_cmp(&a["total_equity"].as_f64().unwrap_or(0.0))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let mut holdings_out: Vec<Value> = Vec::with_capacity(fund_map.len());
+    let mut duplicate_funds: Vec<Value> = Vec::new();
+    let mut ac_groups: HashMap<String, (Vec<String>, Vec<String>, f64, f64)> = HashMap::new();
+
+    for agg in fund_map.into_values() {
+        let cls_entry = class_map.entry(agg.asset_class.clone()).or_insert((0.0, 0));
+        cls_entry.0 += agg.market_value;
+        cls_entry.1 += 1;
+
+        let base_n = strip_share_class_base_name(&agg.fund_name);
+        if !base_n.is_empty() {
+            let g = ac_groups
+                .entry(base_n)
+                .or_insert_with(|| (Vec::new(), Vec::new(), 0.0, 0.0));
+            if agg.share_class == "C" {
+                g.1.push(agg.fund_code.clone());
+                g.3 += agg.market_value;
+            } else {
+                g.0.push(agg.fund_code.clone());
+                g.2 += agg.market_value;
+            }
+        }
+
+        let acc_cnt = agg.accounts.len();
+        let pnl_pct = if agg.cost_basis > 0.0 {
+            round2(agg.floating_pnl / agg.cost_basis * 100.0)
+        } else {
+            0.0
+        };
+        let w_pct = if total_equity > 0.0 {
+            round2(agg.market_value / total_equity * 100.0)
+        } else {
+            0.0
+        };
+
+        if acc_cnt >= 2 {
+            duplicate_funds.push(json!({
+                "fund_code": agg.fund_code,
+                "fund_name": agg.fund_name,
+                "share_class": agg.share_class,
+                "asset_class": agg.asset_class,
+                "market_value": round2(agg.market_value),
+                "floating_pnl": round2(agg.floating_pnl),
+                "account_count": acc_cnt,
+                "accounts": agg.accounts.clone()
+            }));
+        }
+
+        holdings_out.push(json!({
+            "fund_code": agg.fund_code,
+            "fund_name": agg.fund_name,
+            "share_class": agg.share_class,
+            "asset_class": agg.asset_class,
+            "market_value": round2(agg.market_value),
+            "cost_basis": round2(agg.cost_basis),
+            "floating_pnl": round2(agg.floating_pnl),
+            "floating_pnl_pct": pnl_pct,
+            "shares": round4(agg.shares),
+            "weight_pct": w_pct,
+            "account_count": acc_cnt,
+            "accounts": agg.accounts
+        }));
+    }
+
+    holdings_out.sort_by(|a, b| {
+        b["market_value"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .partial_cmp(&a["market_value"].as_f64().unwrap_or(0.0))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    duplicate_funds.sort_by(|a, b| {
+        b["market_value"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .partial_cmp(&a["market_value"].as_f64().unwrap_or(0.0))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let mut asset_class_breakdown: Vec<Value> = class_map
+        .into_iter()
+        .map(|(cls, (mv, cnt))| {
+            let w = if total_fund_mv > 0.0 {
+                round2(mv / total_fund_mv * 100.0)
+            } else {
+                0.0
+            };
+            json!({
+                "asset_class": cls,
+                "market_value": round2(mv),
+                "weight_pct": w,
+                "fund_count": cnt
+            })
+        })
+        .collect();
+    asset_class_breakdown.sort_by(|a, b| {
+        b["market_value"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .partial_cmp(&a["market_value"].as_f64().unwrap_or(0.0))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let mut ac_dual_pairs: Vec<Value> = ac_groups
+        .into_iter()
+        .filter(|(_, (a_codes, c_codes, _, _))| !a_codes.is_empty() && !c_codes.is_empty())
+        .map(|(base_name, (a_codes, c_codes, a_mv, c_mv))| {
+            json!({
+                "base_name": base_name,
+                "a_codes": a_codes,
+                "c_codes": c_codes,
+                "a_market_value": round2(a_mv),
+                "c_market_value": round2(c_mv),
+                "combined_market_value": round2(a_mv + c_mv)
+            })
+        })
+        .collect();
+    ac_dual_pairs.sort_by(|a, b| {
+        b["combined_market_value"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .partial_cmp(&a["combined_market_value"].as_f64().unwrap_or(0.0))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    json!({
+        "readonly": true,
+        "ledger_count": selected.len(),
+        "unique_fund_count": holdings_out.len(),
+        "total_fund_mv": round2(total_fund_mv),
+        "total_cost_basis": round2(total_cost_basis),
+        "total_floating_pnl": round2(total_floating_pnl),
+        "total_floating_pnl_pct": total_pnl_pct,
+        "total_available_cash": round2(total_available_cash),
+        "total_in_transit_cash": 0.0,
+        "total_equity": total_equity,
+        "asset_class_breakdown": asset_class_breakdown,
+        "duplicate_funds": duplicate_funds,
+        "ac_dual_pairs": ac_dual_pairs,
+        "ledger_breakdown": ledger_breakdown,
+        "holdings": holdings_out
     })
 }

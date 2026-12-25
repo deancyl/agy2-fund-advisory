@@ -184,6 +184,7 @@ def _compute_three_benchmarks(
     hs300_raw_p = data_dir / "processed" / "indices" / "000300.SH.parquet"
 
     hs300_point: Optional[float] = None
+    hs300_point_source: str = ""
     if hs300_raw_p.is_file():
         try:
             idx_df = pd.read_parquet(hs300_raw_p)
@@ -195,8 +196,28 @@ def _compute_three_benchmarks(
                 s_c = pd.to_numeric(idx_df["close"], errors="coerce").dropna()
                 if not s_c.empty and float(s_c.iloc[-1]) > 0:
                     hs300_point = round(float(s_c.iloc[-1]), 2)
+                    hs300_point_source = "000300.SH"
         except Exception:
             hs300_point = None
+
+    if hs300_point is None:
+        val_p = data_dir / "mart" / "index_valuations.parquet"
+        if val_p.is_file():
+            try:
+                vdf = pd.read_parquet(val_p)
+                if "date" in vdf.columns and "close" in vdf.columns:
+                    sym_col = "symbol" if "symbol" in vdf.columns else ("index_code" if "index_code" in vdf.columns else None)
+                    if sym_col:
+                        sub = vdf[vdf[sym_col].astype(str).str.contains("000300", na=False)].copy()
+                        if not sub.empty:
+                            sub["_d"] = pd.to_datetime(sub["date"], errors="coerce").dt.strftime("%Y-%m-%d")
+                            sub = sub[sub["_d"] <= trade_date].sort_values("_d")
+                            sc = pd.to_numeric(sub["close"], errors="coerce").dropna()
+                            if not sc.empty and float(sc.iloc[-1]) > 0:
+                                hs300_point = round(float(sc.iloc[-1]), 2)
+                                hs300_point_source = "mart_000300"
+            except Exception:
+                pass
 
     hs300_ret = 0.0
     bond_ret = 0.0
@@ -219,6 +240,7 @@ def _compute_three_benchmarks(
                     v = pd.to_numeric(am_df["H00300"], errors="coerce").dropna()
                     if not v.empty and float(v.iloc[-1]) > 0:
                         hs300_point = round(float(v.iloc[-1]), 2)
+                        hs300_point_source = "H00300_total_return"
 
                 prev_dt = str(prev_record.get("trade_date") or "") if isinstance(prev_record, dict) else ""
                 if prev_dt and len(am_df) >= 2:
@@ -286,6 +308,7 @@ def _compute_three_benchmarks(
     return {
         "aligned_asof_date": am_used_date,
         "hs300_point": hs300_point,
+        "hs300_point_source": hs300_point_source,
         "hs300_daily_ret_pct": round(hs300_ret * 100.0, 4),
         "bond_daily_ret_pct": round(bond_ret * 100.0, 4),
         "bench_30_70_daily_ret_pct": round(b3070_ret * 100.0, 4),
@@ -745,11 +768,319 @@ def run_check_idempotent_mode(ledger_path: Optional[Path] = None) -> Dict[str, A
     }
 
 
+def _extract_fund_nav_snapshot_from_lakehouse(
+    data_dir: Path,
+    codes: List[str],
+    trade_date: str,
+) -> Dict[str, float]:
+    """从本地湖仓 `market_elite_nav_matrix.parquet` 提取截至 `trade_date` 的真实基金复权净值快照。"""
+    nav_p = data_dir / "processed" / "market_elite_nav_matrix.parquet"
+    if not nav_p.is_file() or not codes:
+        return {}
+    out: Dict[str, float] = {}
+    try:
+        df = pd.read_parquet(nav_p)
+        if df.empty:
+            return {}
+        idx_str = pd.to_datetime(df.index, errors="coerce").strftime("%Y-%m-%d")
+        sub = df[idx_str <= str(trade_date)[:10]]
+        if sub.empty:
+            sub = df
+        col_map = {str(c).strip().zfill(6): c for c in sub.columns}
+        for raw_c in codes:
+            norm_c = str(raw_c).strip().zfill(6) if str(raw_c).strip().isdigit() else str(raw_c).strip()
+            col = col_map.get(norm_c)
+            if col is None:
+                continue
+            s = pd.to_numeric(sub[col], errors="coerce").dropna()
+            if not s.empty and float(s.iloc[-1]) > 0.0:
+                out[norm_c] = round(float(s.iloc[-1]), 6)
+    except Exception:
+        return out
+    return out
+
+
+def _extract_quote_nav_value(q: Any) -> Optional[float]:
+    if q is None:
+        return None
+    if isinstance(q, (int, float)):
+        v = float(q)
+        return round(v, 6) if v > 0.001 else None
+    for k in ("official_nav", "dwjz", "gsz", "current_nav", "latest_nav", "nav", "unit_nav"):
+        raw = q.get(k) if isinstance(q, dict) else getattr(q, k, None)
+        if raw is None or raw == "":
+            continue
+        try:
+            v = float(raw)
+            if v > 0.001:
+                return round(v, 6)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _is_placeholder_nav_holding(h: Any) -> bool:
+    sh = float(getattr(h, "shares", 0.0) or 0.0)
+    mv = float(getattr(h, "market_value", 0.0) or 0.0)
+    hn = float(getattr(h, "current_nav", 0.0) or getattr(h, "latest_nav", 0.0) or 0.0)
+    return bool(sh > 0.0 and mv > 0.0 and abs(hn - 1.0) < 1e-6 and abs(sh - mv) < 0.05)
+
+
+def _infer_share_class_for_tracker(fname: str, share_class: Optional[str]) -> str:
+    sc = str(share_class or "").upper().strip()
+    if sc in ("A", "C", "E", "I"):
+        return sc
+    name = str(fname or "").strip().upper()
+    if name.endswith(("C", "C类", "(C)", "（C）", "C人民币", "C美元")):
+        return "C"
+    return "A"
+
+
+def _detect_c_replace_code_for_ledger(lid: str, holdings: Dict[str, Any]) -> Optional[str]:
+    if lid == "combat_29_funds":
+        return "011613"
+    h = (holdings or {}).get("011613")
+    if h is not None:
+        days = int(getattr(h, "holding_days", 0) or 0)
+        mv = float(getattr(h, "market_value", 0.0) or 0.0)
+        if days >= 30 and mv >= 200.0:
+            return "011613"
+    return None
+
+
+def _compute_smooth_target_weights_for_ledger(
+    lid: str,
+    snap: Dict[str, Any],
+    pm: Any,
+    tier: str = "C3",
+) -> Dict[str, float]:
+    """与 api_server._target_weights_for_ledger 等价的真实平滑目标权重计算（按资产大类权益折算 + 单基/档位上限）。"""
+    import re
+    from strategy_bridge import StrategyBridge
+
+    rx = StrategyBridge.get_combat_29_vs_reconstructed_6_preset() if lid == "combat_29_funds" else {}
+    if rx and rx.get("reconstructed_6_weights"):
+        return dict(rx["reconstructed_6_weights"])
+
+    holdings = getattr(pm, "holdings", None) if pm is not None else None
+    avail_cash = float(getattr(pm, "available_cash", 0.0) or 0.0) if pm is not None else 0.0
+    if isinstance(holdings, dict) and holdings:
+        core_rows = []
+        tot_eq = avail_cash
+        for code, h in holdings.items():
+            mv = float(getattr(h, "market_value", 0.0) or 0.0)
+            if mv <= 0.01:
+                continue
+            tot_eq += mv
+            h_days_raw = getattr(h, "holding_days", None)
+            h_days = int(h_days_raw) if h_days_raw is not None else 30
+            if mv < 200.0 and h_days >= 7:
+                continue
+            fname = str(getattr(h, "fund_name", code) or code)
+            cat_label = ""
+            if pm is not None and hasattr(pm, "classify_fund_asset_class"):
+                try:
+                    cat_label = str(pm.classify_fund_asset_class(code, fname) or "")
+                except Exception:
+                    cat_label = ""
+            if cat_label == "纯债固收" or (
+                not cat_label
+                and any(k in fname for k in ("债", "纯债", "短债", "利率", "信用", "裕祥", "裕丰", "同业存单"))
+                and "可转债" not in fname
+            ):
+                is_bond = True
+                is_gold = False
+                eq_weight = 0.0
+            elif cat_label == "黄金对冲" or (not cat_label and any(k in fname for k in ("黄金", "贵金属"))):
+                is_bond = False
+                is_gold = True
+                eq_weight = 0.0
+            elif cat_label == "固收+/稳健FOF":
+                is_bond = False
+                is_gold = False
+                eq_weight = 0.25
+            elif cat_label == "多元均衡FOF":
+                is_bond = False
+                is_gold = False
+                eq_weight = 0.50
+            else:
+                is_bond = False
+                is_gold = False
+                eq_weight = 1.0
+            has_lock = bool(re.search(r"持有|定开", fname))
+            is_c_share = _infer_share_class_for_tracker(fname, getattr(h, "share_class", None)) == "C"
+            norm_c = str(code).strip().zfill(6) if str(code).strip().isdigit() else str(code).strip()
+            core_rows.append((norm_c, mv, is_bond, is_gold, eq_weight, has_lock, is_c_share))
+
+        if core_rows and tot_eq > 100.0:
+            eq_cap = {"C1": 0.25, "C2": 0.45, "C3": 0.65, "C4": 0.80, "C5": 0.95}.get(str(tier).upper(), 0.65)
+            single_cap = 0.28 if len(core_rows) >= 3 else (0.45 if len(core_rows) == 2 else 1.0)
+            tw: Dict[str, float] = {}
+            for c, mv, is_bond, is_gold, eq_weight, _, _ in core_rows:
+                w = mv / tot_eq
+                if (not is_bond) and (eq_weight >= 0.5) and w > single_cap + 0.03:
+                    w = single_cap
+                tw[c] = w
+            eq_sum = sum(tw[c] * eq_weight for c, _, _, _, eq_weight, _, _ in core_rows)
+            if eq_sum > eq_cap + 0.05:
+                scale = eq_cap / eq_sum
+                for c, _, _, _, eq_weight, _, _ in core_rows:
+                    if eq_weight >= 0.5:
+                        tw[c] = tw[c] * scale
+            rem = max(0.0, 1.0 - sum(tw.values()))
+            if rem > 0.02:
+                unlocked_a_bonds = [c for c, _, is_bond, _, _, has_lock, is_c in core_rows if is_bond and not has_lock and not is_c]
+                unlocked_bonds = [c for c, _, is_bond, _, _, has_lock, _ in core_rows if is_bond and not has_lock]
+                anchor = unlocked_a_bonds[0] if unlocked_a_bonds else (unlocked_bonds[0] if unlocked_bonds else "002351")
+                tw[anchor] = tw.get(anchor, 0.0) + rem
+            s_tw = sum(tw.values())
+            if s_tw > 0:
+                return {k: round(v / s_tw, 4) for k, v in tw.items() if v > 0.001}
+
+    return dict(StrategyBridge.compute_dynamic_tier_weights(tier or "C3", snap).get("weights", {}))
+
+
+def _record_all_live_private_ledgers(
+    data_dir: Path,
+    trade_date: Optional[str] = None,
+) -> Dict[str, Any]:
+    """遍历所有非测试实盘账本，批量拉取真实盘后官方净值 + 真实平滑目标权重后静默留痕。"""
+    import private_advice_auditor as paa
+    import valuation_engine as ve_mod
+    from multi_ledger_manager import MultiLedgerManager
+    from strategy_bridge import StrategyBridge
+
+    t_date = str(trade_date or dt.datetime.now().strftime("%Y-%m-%d"))[:10]
+    old_env = os.environ.get("AGY2_DATA_DIR")
+    os.environ["AGY2_DATA_DIR"] = str(data_dir)
+    MultiLedgerManager.reset_instance()
+    recorded_items: List[Dict[str, Any]] = []
+    skipped_items: List[Dict[str, Any]] = []
+    try:
+        mlm = MultiLedgerManager.get_instance()
+        try:
+            snap = StrategyBridge.get_latest_market_snapshot(force_reload=False, include_live_tail=False) or {}
+        except Exception:
+            snap = {}
+
+        # 第一遍收集全部待留痕的实盘账本与去重基金代码，统一批量并发拉取真实盘后官方净值（含湖仓外基金）
+        live_targets: List[Tuple[str, str, Any]] = []
+        all_live_codes: List[str] = []
+        for meta in mlm.list_ledgers():
+            lid = str(meta.get("id") or "").strip()
+            ltype = str(meta.get("type") or "live").strip().lower()
+            if (
+                not lid
+                or bool(meta.get("is_ephemeral_test", False))
+                or ltype in ("sandbox", "demo", "test")
+                or lid == "combat_29_funds"
+                or lid.startswith(("sandbox_", "test_", "demo_"))
+            ):
+                skipped_items.append({"ledger_id": lid, "reason": "non_live_or_test"})
+                continue
+            try:
+                pm = mlm.get_pm(lid)
+                holdings = getattr(pm, "holdings", {}) or {}
+                if not holdings:
+                    skipped_items.append({"ledger_id": lid, "reason": "empty_holdings"})
+                    continue
+                tier = str(meta.get("default_tier") or "C3").upper().strip()
+                if tier not in DEFAULT_TIERS:
+                    tier = "C3"
+                live_targets.append((lid, tier, pm))
+                for raw_c in holdings.keys():
+                    nc = str(raw_c).strip().zfill(6) if str(raw_c).strip().isdigit() else str(raw_c).strip()
+                    if nc and nc not in all_live_codes:
+                        all_live_codes.append(nc)
+            except Exception as exc:
+                skipped_items.append({"ledger_id": lid, "reason": f"error: {exc}"})
+
+        batch_quotes: Dict[str, Any] = {}
+        if all_live_codes:
+            try:
+                batch_quotes = ve_mod.prefetch_batch_fund_quotes(all_live_codes) or {}
+            except Exception:
+                batch_quotes = {}
+
+        for lid, tier, pm in live_targets:
+            try:
+                holdings = getattr(pm, "holdings", {}) or {}
+                codes = [str(c).strip().zfill(6) if str(c).strip().isdigit() else str(c).strip() for c in holdings.keys()]
+                lh_navs = _extract_fund_nav_snapshot_from_lakehouse(data_dir, codes, t_date)
+
+                # 优先级：1. 批量实时/盘后官方净值 -> 2. 本地湖仓复权净值 -> 3. 非占位账本当前净值（严禁对占位持仓直接落回 1.0）
+                quotes_map: Dict[str, Any] = {}
+                for raw_c, h in holdings.items():
+                    nc = str(raw_c).strip().zfill(6) if str(raw_c).strip().isdigit() else str(raw_c).strip()
+                    q_obj = batch_quotes.get(nc) or batch_quotes.get(str(raw_c))
+                    q_nav = _extract_quote_nav_value(q_obj)
+                    if q_nav is not None:
+                        quotes_map[nc] = q_obj if isinstance(q_obj, dict) else q_nav
+                    elif nc in lh_navs:
+                        quotes_map[nc] = lh_navs[nc]
+                    elif not _is_placeholder_nav_holding(h):
+                        hn = float(getattr(h, "current_nav", 0.0) or getattr(h, "latest_nav", 0.0) or 0.0)
+                        if hn > 0.001:
+                            quotes_map[nc] = round(hn, 6)
+
+                rebal_res: Optional[Dict[str, Any]] = None
+                try:
+                    target_w = _compute_smooth_target_weights_for_ledger(lid, snap, pm=pm, tier=tier)
+                    if target_w:
+                        rebal_res = StrategyBridge.generate_ai_rebalance_orders(
+                            holdings,
+                            float(getattr(pm, "available_cash", 0.0) or 0.0),
+                            target_w,
+                            pm=pm,
+                            mode="gentle",
+                            min_buffer_pct=3.0,
+                            c_replace=_detect_c_replace_code_for_ledger(lid, holdings),
+                            core_anchor_code="002351",
+                        )
+                except Exception:
+                    rebal_res = None
+
+                rec_out = paa.record_ledger_advice_snapshot(
+                    ledger_id=lid,
+                    pm=pm,
+                    tier=tier,
+                    market_snapshot=snap,
+                    rebalance_result=rebal_res,
+                    quotes_map=quotes_map,
+                    data_dir=data_dir,
+                    trade_date=t_date,
+                )
+                recorded_items.append({
+                    "ledger_id": lid,
+                    "tier": tier,
+                    "status": rec_out.get("status"),
+                    "quality_gate": rec_out.get("quality_gate"),
+                    "head_sha256": rec_out.get("head_sha256"),
+                })
+            except Exception as exc:
+                skipped_items.append({"ledger_id": lid, "reason": f"error: {exc}"})
+    finally:
+        MultiLedgerManager.reset_instance()
+        if old_env is None:
+            os.environ.pop("AGY2_DATA_DIR", None)
+        else:
+            os.environ["AGY2_DATA_DIR"] = old_env
+
+    return {
+        "trade_date": t_date,
+        "recorded_count": len(recorded_items),
+        "skipped_count": len(skipped_items),
+        "ledgers": recorded_items,
+        "skipped": skipped_items,
+    }
+
+
 def run_local_verify_mode(
     data_dir: Path,
     ledger_path: Path,
     scorecard_path: Path,
     include_private_audit: bool = False,
+    record_private_ledgers: bool = False,
 ) -> Dict[str, Any]:
     """本机 / NAS 无人值守双保底核验：云端已达标则同步公共包，云端漂移滞后则本机直连东财增量补齐并本地哈希链留底。"""
     started_at = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -808,6 +1139,7 @@ def run_local_verify_mode(
     )
 
     private_appended = False
+    private_nav_snapshot_count = 0
     if include_private_audit:
         try:
             sc = pub_res.get("scorecard") or {}
@@ -819,24 +1151,42 @@ def run_local_verify_mode(
                 for t_k in DEFAULT_TIERS
                 if (tiers_sc.get(t_k) or {}).get("frozen_next_day_weights")
             }
+            all_w_codes: List[str] = list(dict.fromkeys(
+                [str(k) for k in w_c3.keys()]
+                + [str(k) for tw in all_tiers_w.values() for k in tw.keys()]
+            ))
+            pub_td = str(pub_res.get("trade_date") or "")[:10]
+            fund_nav_snap = _extract_fund_nav_snapshot_from_lakehouse(data_dir, all_w_codes, pub_td)
+            private_nav_snapshot_count = len(fund_nav_snap)
             last_rec = load_jsonl_records(ledger_path)[-1] or {}
             hs_pt = ((last_rec.get("benchmarks") or {}).get("hs300_point")) or 0.0
             msig = last_rec.get("market_signal") or _extract_local_market_signal(float(hs_pt) if hs_pt else None)
             reg_code = str(msig.get("market_state_code") or msig.get("market_state") or "NEUTRAL")
             if w_c3 and float(hs_pt) > 0:
                 private_appended = fal.append_daily_decision_snapshot({
-                    "date": pub_res.get("trade_date"),
+                    "date": pub_td,
                     "strategy_version": _resolve_strategy_version(),
                     "git_sha": _resolve_git_sha(),
                     "regime": reg_code,
                     "verdict_action": f"SCORE_{msig.get('ten_dim_score')}_TILT_{msig.get('equity_tilt_pct')}PCT",
                     "target_weights": w_c3,
                     "tiers_weights": all_tiers_w,
+                    "fund_nav_snapshot": fund_nav_snap,
                     "market_signal": msig,
                     "hs300_point": float(hs_pt),
                 })
         except Exception:
             private_appended = False
+
+    private_ledgers_summary: Optional[Dict[str, Any]] = None
+    if record_private_ledgers:
+        try:
+            private_ledgers_summary = _record_all_live_private_ledgers(
+                data_dir=data_dir,
+                trade_date=str(pub_res.get("trade_date") or dt.datetime.now().strftime("%Y-%m-%d"))[:10],
+            )
+        except Exception as exc:
+            private_ledgers_summary = {"recorded_count": 0, "skipped_count": 0, "error": str(exc)}
 
     report_generated = False
     try:
@@ -866,6 +1216,8 @@ def run_local_verify_mode(
         "chain_verified": bool((pub_res.get("chain_check") or {}).get("valid")),
         "head_sha256": (pub_res.get("chain_check") or {}).get("head_sha256"),
         "private_audit_appended": private_appended,
+        "private_nav_snapshot_count": private_nav_snapshot_count,
+        "private_ledgers_audit": private_ledgers_summary,
         "verdict_report_generated": report_generated,
     }
     status_file = data_dir / "cache" / "local_forward_tracker_last_run.json"
@@ -887,6 +1239,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--asof-date", type=str, default="")
     parser.add_argument("--dry-run", action="store_true", help="Simulate in memory without mutating disk files")
     parser.add_argument("--include-private-audit", action="store_true", help="Also mirror C3 snapshot into local private audit log")
+    parser.add_argument("--record-private-ledgers", action="store_true", help="Silently archive SHA256 advice snapshots for all live private ledgers")
     args = parser.parse_args(argv)
 
     data_dir = Path(args.data_dir).resolve()
@@ -905,6 +1258,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             ledger_path=ledger_path,
             scorecard_path=scorecard_path,
             include_private_audit=bool(args.include_private_audit),
+            record_private_ledgers=bool(args.record_private_ledgers),
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res.get("chain_verified") else 1

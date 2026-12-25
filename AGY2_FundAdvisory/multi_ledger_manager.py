@@ -132,7 +132,20 @@ class MultiLedgerManager:
         return f"{raw_name} ({idx})"
 
     def _ensure_index_initialized(self) -> None:
-        """确保索引文件与主实盘账本元数据存在且合规，并自动清洗幽灵重名及测试账本残留"""
+        """确保索引文件与主实盘账本元数据存在且合规，并自动清洗幽灵重名及测试账本残留；
+        仅在索引文件不存在或内容发生实质变化时才写盘，消除只读 GET 请求刷新 mtime 的副作用。
+        """
+        file_existed = self.index_file.exists()
+        raw_disk_data: Optional[Dict[str, Any]] = None
+        if file_existed:
+            try:
+                with open(self.index_file, "r", encoding="utf-8") as f:
+                    parsed = json.load(f)
+                if isinstance(parsed, dict):
+                    raw_disk_data = parsed
+            except Exception:
+                raw_disk_data = None
+
         data = self._read_index()
         ledgers = data.get("ledgers", [])
         cleaned_ledgers = []
@@ -151,22 +164,18 @@ class MultiLedgerManager:
                 main_item = l
                 continue
 
-            # 幽灵残留与测试账本清洗判定 (含重名主实盘账本、历史测试/AppTest/压力测试残留)
-            # 规则：主实盘名称受绝对保护，任何非 main_live 但名为“主实盘账本”者必须无条件物理清除；
-            # 历史遗留的测试/压力测试账本（非当前活跃创建）自动清理，合法用户沙盒账本正常保留。
-            # 精确时间戳甄别：区分历史遗留测试垃圾与当前正在运行的测试账本
-            now_dt = datetime.now()
-            try:
-                c_dt = datetime.strptime(str(l.get("created_at", "")), "%Y-%m-%d %H:%M:%S")
-                is_stale = (now_dt - c_dt).total_seconds() > 45.0
-            except Exception:
-                is_stale = True
-
-            is_recent = (not is_stale) or (lid in MultiLedgerManager._recently_created_lids)
-            is_ghost = (
-                (lname in ("主实盘账本", "[实盘] 主实盘账本") or lid.startswith("main_live_")) or
-                (not is_recent and ("测试" in lname or "apptest" in lname.lower() or "压力测试" in lname or lid.startswith("test_")))
-            )
+            # 幽灵残留清洗判定：
+            # 1. 主实盘名称受绝对保护，任何非 main_live 但冒充“主实盘账本”或 id 为 main_live_* 者必须清除；
+            # 2. 严禁再根据账本名称包含「测试/压力测试/apptest」或 ID 前缀静默物理删除用户账本！
+            #    仅允许清理显式携带 is_ephemeral_test=True 标志的内部沙盒临时账本。
+            is_ephemeral_test = bool(l.get("is_ephemeral_test", False))
+            if is_ephemeral_test:
+                is_ghost = lid not in MultiLedgerManager._recently_created_lids
+            else:
+                is_ghost = (
+                    lname in ("主实盘账本", "[实盘] 主实盘账本")
+                    or lid.startswith("main_live_")
+                )
 
             if is_ghost:
                 # 物理删除幽灵文件
@@ -208,7 +217,9 @@ class MultiLedgerManager:
         if "active_ledger_id" not in data or not any(l.get("id") == data["active_ledger_id"] for l in final_ledgers):
             data["active_ledger_id"] = "main_live"
 
-        self._write_index(data)
+        # 仅当文件不存在或序列化内容发生实质变化时才写盘，避免只读 GET 副作用
+        if (not file_existed) or (raw_disk_data is None) or (raw_disk_data != data):
+            self._write_index(data)
 
     def _init_preset_combat_29_ledger(self) -> Dict[str, Any]:
         """预置用户真实的 29 只基金实战存量账本 (¥26,615.10)"""

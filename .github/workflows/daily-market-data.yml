@@ -147,14 +147,18 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add forward_oos_ledger.jsonl forward_scorecard.json live_verdict_report.md live_verdict_report.json
-          if [ -n "$(git status --porcelain)" ]; then
+          HAS_HEAD=0
+          git rev-parse --verify HEAD >/dev/null 2>&1 && HAS_HEAD=1
+          LEDGER_CHANGED="$(git diff --cached --name-only forward_oos_ledger.jsonl)"
+          REPORT_CHANGED="$(git diff --cached -I '生成时间' -I 'updated_at_utc' --name-only live_verdict_report.md)"
+          if [ "$HAS_HEAD" -eq 0 ] || [ -n "$LEDGER_CHANGED" ] || [ -n "$REPORT_CHANGED" ]; then
             LATEST_TD="$(python -c "import json; print(json.load(open('forward_scorecard.json', encoding='utf-8')).get('latest_trade_date','unknown'))")"
             HEAD_SHA="$(python -c "import json; print(str(json.load(open('forward_scorecard.json', encoding='utf-8')).get('head_sha256',''))[:12])")"
             git commit -m "oos-ledger: append verified forward snapshot ${LATEST_TD} (sha256:${HEAD_SHA})"
             git push origin oos-ledger
             echo "[OK] Pushed immutable forward OOS snapshot to branch oos-ledger (${LATEST_TD})."
           else
-            echo "[INFO] oos-ledger already contains latest trade date; nothing to commit."
+            echo "[INFO] oos-ledger already contains latest trade date and no substantive report change; skipping commit."
           fi
 
       - name: Publish verified public bundles & scorecard to rolling Release data-latest

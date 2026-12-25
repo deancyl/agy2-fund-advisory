@@ -1,5 +1,38 @@
 # Changelog
 
+## [v2.9.4] - 2026-12-25
+
+### 大白话一句话总结：用真实实盘持仓视角跑通四轮根治——修掉错码/无源买单/卖空踏空/假安全垫/假蓝灯，离线 OCR 批量提速与准确率升至 100%，并补齐私有四维回检闭环与安卓 Rust 同步
+- **1. 第一批（P0 止血 — 让“建议不再误导”）**：
+  - 全量对照 `fund_catalog.parquet` 根治 `CORE_STRATEGY_POOL`、`EXTENDED_FUND_CATALOG`、`UNIVERSE_18_CHAMPION_POOL`、`RADAR_SECTOR_CATALOG` 与别名表错码/错名/错限购（移除 `FundHolding.__post_init__` 强改 `017436` 官方名毒代码；修正 `001071->017641`、`017436`、`040046`、`006075`、`270042`、`000086`、`091010->007801`、`002352->017420`、`000087`、`013035->013332`、`001053->006382`、`000058`、`001015`、`011860`、`008888`）。
+  - 资产分类二级路由（`lookthrough_analyzer.py`）：懒加载 `fund_catalog.parquet` 与精英湖仓，区分 `固收+/稳健FOF`、`多元均衡FOF`、`资源商品周期`、`港股价值均衡` 与 `主动权益/均衡混合`，严禁稳健 FOF、纯债、商品落入 `核心蓝筹`；`_target_weights_for_ledger` 按真实权益敞口折算。
+  - 修复 `six_dim alpha_score` DuckDB 方括号 SQL 语法错误（`[综合评分]` -> `"综合评分"`），缺数 fallback 从虚高 `88/90/88` 降至保守中性分 `55/60/55` 并标 `data_incomplete: true`。
+  - 资金闭环硬校验与诚实降级：`generate_ai_rebalance_orders` 输出 `funding_summary` 并拦截/裁剪无源买单；`/api/v1/import/commit` 与 `DataCenterModal` 新增「存量老持仓默认已满 30 天免 7 天罚息」选项；`/api/v1/overview` 联合校验 `lakehouse_latest_date` 防止 `is_live_tail_stitched` 掩盖滞后数据；`SEVERE_BEAR` 下禁止仅因短线 `bias_20 > 1.2` 输出“进攻信号明朗”。
+  - 云端 `data-latest` 防假绿：`market_lakehouse.py` 增加 3 次退避重试、`total_datas_rows / max_pdate_seen / batch_errors` 诊断与 `pingzhongdata` 并发兜底；`build_daily_public_bundle.py` 修复 `freshness_report` 自比假绿并在 `partial + appended_days==0 + nav_latest < am_latest` 时直接报错阻断；`daily-market-data.yml` 避免无实质变更时重复提交 `oos-ledger`；`run_daily_forward_tracker.py` 增补 `hs300_point_source`。
+- **2. 第二批（离线 OCR 去重提速、多图分账、风控与调仓体验）**：
+  - `ocr_importer.py` 新增 `deduplicate_ocr_boxes`（按切片 `y_offset` 重叠带 + x-IoU + 边缘完整度优选）、`normalize_ocr_number_str` 与 `collapse_duplicate_line_tokens`；移除宽泛 `ALIAS_MAP` 劫持与静默吞单，改用进程级 `_FundCatalogIndex`（6 位精确码 + 去标点精确 + bigram 倒排召回 + 份额强约束）；新增总计/黄金/专项/活期/转入中拦截、账户头/活期/在途提取、`sum_check_diff` 强校验告警与 `parse_screenshot_ocr_detailed` / `parse_batch_screenshots_ocr`。
+  - `multi_ledger_manager.py` 移除按「测试」名称 45s 静默物理删账逻辑（仅清 `is_ephemeral_test: true`），消除只读 `GET` 无谓重写 `ledgers_index.json` 的副作用。
+  - 新增 `POST /api/v1/import/ocr_batch`、`POST /api/v1/import/commit_batch_accounts` 与只读跨账本聚合 `GET /api/v1/ledgers/consolidated`（兼容 QDII `A人民币/C人民币` 双持识别）；前端 `DataCenterModal` 支持多图上传、分组核对、改金额联动重算 `shares/cost_price`、A/C 徽标、低置信度 Top-3 候选切换与手动搜索反算；`HoldingsPage` 新增「多账本合并总览」。
+  - `portfolio_manager.py` 新增双轨 Beta 算子（`hs300_beta` vs `cross_market_beta`）；浮亏态严格置 `floating_profit_cushion = 0.0` 并禁止把未来票息粉饰为浮盈垫；`save_state()` `cost_price` 精度提至 8 位并保留精确 `cost_basis`；通用化 `tail_sweep` 与同基 C→A 检测，`locked_holdings_summary` 统计封闭持有期基金。
+- **3. 第三批（私有真实持仓四维回检闭环）**：
+  - `.gitignore` 强隔离 `data/private_audit/` 与 `AGY2_FundAdvisory/data/private_audit/`。
+  - 新增 `AGY2_FundAdvisory/private_advice_auditor.py`：以 SHA256 防篡改哈希链记录每日建议快照（含 `VERIFIED / DEGRADED` 质量门禁隔离），支持非湖仓基金断更窗口按需回补真实官方历史净值并做 `T+1 / T+5 / T+20` 扣费归因。
+  - 修复 `shadow_portfolio_tracker.py` 同分母口径（统一 T0 总权益 `E0`）、占位净值（`nav=1.0, shares=mv`）自愈校准与外部出入金剥离（改良 Dietz，`cashflow_adjusted: true`）。
+  - 修复 `run_daily_forward_tracker.py` 私有审计漏传 `fund_nav_snapshot` 断链，`--record-private-ledgers` 实拉全量盘后净值并使用真实平滑目标权重；Windows/NAS 全部 3 个调度脚本接通 `--record-private-ledgers`。
+  - 新增 `GET /api/v1/audit/private_verdict`、`POST /api/v1/audit/private_snapshot` 与前端 `PrivateFourDimAuditCard.tsx`。
+- **4. 第四批（买方交易安全硬闸门、哨兵重写、前端全透出与 Android Rust 同步）**：
+  - `c_replace` 4 道硬闸门：统一拦截暂停申购、极严限购、QDII/港股通、最短持有期封闭基金、迷你清盘基与深度浮亏/长回本周期进入自动 `PRIORITY_1_SWITCH`；BUY 被拦强制联动回退对应 SELL 为 `HOLD`；禁止 `need_renorm` 缩水；按 1 折补差费率诚实核算 `est_fee` 并附原价参考。
+  - 普通 `SELL` 补齐封闭锁定期拦截；`tail_sweep` 诚实计算 `<180d` A 类 / `<30d` C 类赎回费并确保 `total_redemption_fee` 与明细严格相等；`full_market_solved` 新增同指数防空转。
+  - 根治 `build_custom_portfolio_backtest` 的 `H00300` 静默代理黑洞，按 `classify_fund_asset_class` 映射大类代理并在 `evaluate_goal_achievement` 显式透出 `lakehouse_weight_pct` / `proxy_fallback_ratio_pct` / `proxy_extrapolated_warning`。
+  - 重写 `ActiveRiskSentry`：接入锁定期、真实权益占比折算、禁止浮亏个基/滞后赛道喊超买止盈、未锁汇 QDII 改为双向汇率风险提示、补齐主题集中度与科技集群回撤预警；`evaluate_dynamic_correlation_mutation` 感知真实持仓集群共振；`generate_zero_start_blueprint` 长期宽基底仓改推 A 类。
+  - 对齐 `PrivateFourDimAuditCard.tsx` 全部 5 处字段与枚举；在 `TopBar`、`HoldingsPage`、`RebalancePage` 完整透出降级原因、双轨 Beta、浮亏安全垫、锁定期、C→A 机会与代理外推警告；同步 `mobile/agy2-core` 新增 `GET /api/v1/ledgers/consolidated` 及基础分类/锁定期/资金闭环/新鲜度字段（`cargo test --release` 14/14 PASS）。
+
+#### 工程改动索引
+- 核心与量化：`AGY2_FundAdvisory/{domain_models,lookthrough_analyzer,strategy_bridge,goal_driven_selector,advisory_engine,portfolio_manager,portfolio_optimizer,valuation_engine,data_loader,market_lakehouse,ocr_importer,multi_ledger_manager,shadow_portfolio_tracker,private_advice_auditor,api_server,forward_audit_logger,paper_trading_verifier,remote_bundle_sync}.py`
+- 前端与契约：`web/src/api/client.ts`、`web/src/components/{TopBar,DataCenterModal,PrivateFourDimAuditCard}.tsx`、`web/src/pages/{HoldingsPage,RebalancePage}.tsx`、`docs/openapi_v1.json`、`AGY2_FundAdvisory/docs/openapi_v1.json`
+- 移动端与脚本：`mobile/agy2-core/src/{router,ledger_store,live_net,news_feed,quant_engine}.rs`、`scripts/{build_daily_public_bundle,run_daily_forward_tracker}.py`、`scripts/{install_windows_forward_tracker.ps1,install_nas_forward_tracker_cron.sh,launch_forward_tracker_silent.vbs}`
+- 门禁与配置：`.gitignore`、`.github/workflows/{ci-quality-gate,daily-market-data}.yml`、`tests/test_v294_*.py`（9 个新套件）
+
 ## [v2.9.3] - 2026-12-24
 
 ### 大白话一句话总结：全面修补安全鉴权、构建瘦身、数据库连接泄漏、原子写盘、前端产物体积与版本/配置漂移（不改选基逻辑与历史账本）

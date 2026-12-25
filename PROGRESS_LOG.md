@@ -1,11 +1,14 @@
 # Wind 量化投顾系统持续进化日志 (PROGRESS_LOG.md)
 
 ## 世代版本概览
-- 当前版本：**v2.9.3 (全量静态审计复核修复 × 安全/构建瘦身 × 连接与原子写盘加固 × 前端按需分包 × 全端版本对齐)**
-- 最新进展（2026-12-24）：
-  - **P0 安全与构建止血**：`Dockerfile` 探针改指向 `/api/v1/health` 避免与 `AGY2_AUTH_TOKEN` 冲突；`api_server.py` 以 `ipaddress` 严格校验 RFC1918 IPv4 并彻底拒绝裸 `AGY2_ALLOWED_HOSTS=*`；`.dockerignore` 排除 `desktop/`、`mobile/`、`build/`、`李大霄/`、`src/`、`wind_cli.py` 与非种子 `data/processed/*`（构建上下文 `>12 GB -> <50 MB`）；`.gitignore` 屏蔽 27 个本地 `src.*`/`wind_cli.py` 测试；`strategy_bridge.py` 补齐 `tier_base_backtests.pkl` 原子回写后执行 `git rm --cached`。
-  - **P0/P1 数据层、前端与依赖对齐**：修复 `lookthrough_analyzer.py` 6 处 DuckDB 未关闭句柄与循环内全表 `AVG`；新增 `sqlite_utils.py` 统一 `WAL`、`busy_timeout=5000` 与 7 个二级索引；`runtime_paths.py` 新增 `atomic_write_json`、`DEFAULT_HTTP_USER_AGENT` 与 `call_with_timeout`（覆盖 9 处固定 `.json.tmp` 写盘与全部 6 处 `ak.*` 调用）；`EChartBox.tsx` 改 `echarts/core` 按需加载 + `App.tsx` 页面懒加载（`echarts` `1012->532 KB`、`index` `663->432 KB`）；解除 `data_loader <-> portfolio_manager` 循环依赖；清理 `pytest.ini` / 未使用 `orjson` / 失效 `app_gui:main`，全端及 `pyproject.toml`、两份 `openapi_v1.json` 统一同步至 `v2.9.3`。
+- 当前版本：**v2.9.4 (真实持仓四维回检闭环 × OCR 批量去重提速 × 买方交易安全硬闸门 × 双轨风控与 Android Rust 同步)**
+- 最新进展（2026-12-25）：
+  - **Batch 1（P0 止血）**：全量对齐 `fund_catalog.parquet` 清除错码/错名/错限购（移除 `017436` 覆写毒代码）；修复资产分类二级路由（FOF/纯债/商品不再误归 `核心蓝筹`）；修复 DuckDB 方括号 SQL 语法；落地资金闭环 `funding_summary`、存量老仓默认 30 天选项、湖仓滞后联合降级门禁与云端 `data-latest` 防假绿/`pingzhongdata` 兜底。
+  - **Batch 2（OCR/多图分账/风控）**：`ocr_importer.py` 切片重叠去重 + `_FundCatalogIndex` 倒排提速 + 总计/非公募拦截 + 加总强校验；移除按「测试」名称 45s 静默删账逻辑；新增 `/api/v1/import/ocr_batch`、`commit_batch_accounts` 与只读 `GET /api/v1/ledgers/consolidated`；前端支持多图分账核对与合并总览；双轨 Beta、浮亏诚实安全垫、`cost_price` 8 位零漂移与 `locked_holdings_summary`。
+  - **Batch 3（四维回检闭环）**：`.gitignore` 隔离 `data/private_audit/`；新建 `private_advice_auditor.py`（SHA256 防篡改链 + `VERIFIED/DEGRADED` 隔离 + `T+1/T+5/T+20` 扣费官方净值归因 + 断更历史净值回补）；修复 `shadow_portfolio_tracker.py` 同分母口径、占位净值自愈与外部出入金剥离；新增 `/api/v1/audit/private_*` 与 `PrivateFourDimAuditCard.tsx`。
+  - **Batch 4（终极清雷）**：`c_replace` 4 道硬闸门 + 后置成对防卖空踏空 + 真实 1 折补差费；普通 `SELL` 封闭锁定期拦截；`tail_sweep` 真实费率与同指数防空转；根治 `H00300` 静默回测黑洞并透出代理外推占比；重写 `ActiveRiskSentry` 5 大盲区与相关性集群感知；前端全量透出诚实降级与风控字段；同步 `mobile/agy2-core` 新增合并总览路由并通过真实紧凑包 `cargo test --release`（14/14 PASS）。
 - 历史版本基线：
+  - **v2.9.3**（2026-12-24）：全量静态审计复核修复（Docker 探针/RFC1918/构建瘦身/DuckDB 与 SQLite 句柄/原子写盘/前端按需分包）。
   - **v2.9.2**（2026-12-23）：前瞻实盘验真尺子全自动校准（NAS cron `30 6 * * 2-6`、基准 `930609/SPX_CNY` 自动级联回填、`ten_dim_score` 取键修复、QDII `last_known_navs` 无损补齐、CI90 非退化门槛 `max(10, 2*block_size)`）。
   - **v2.9.1**（2026-12-17）：C1~C5 五档各司其职校准（`cyclical_resource` 独立风格簇、ERP 方向纠偏、C1/C2 权益上限与回撤防线）+ 长期实盘盈利自动验真报告系统（`generate_live_verdict_report.py`）。
   - **v2.9.0**（2026-12-16）：数据洁净安检门（`data_hygiene_gate.py`）、零前视客观湖仓池、退役过拟合遗传/动态专家算子、Android Rust `bucket_contract.json` 100% 分类对齐、双轨 SHA256 哈希链前向黑匣子（GitHub `oos-ledger` + NAS cron）。

@@ -303,6 +303,19 @@ export function RebalancePage() {
       )}
 
       {/* 1. 顶部目标基准切换 + 一键复制 + 次日同步 */}
+      {data?.funding_summary && data.funding_summary.funding_gap > 10 && (
+        <div
+          data-testid="rebalance-funding-gap-banner"
+          className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-900"
+        >
+          <span className="font-bold">资金闭环保护已生效：</span>
+          当前可用现金 + 可执行卖出回笼仅 ¥{data.funding_summary.available_funding_pool.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          ，理想买入 ¥{data.funding_summary.ideal_buy_amount.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          ，资金缺口 ¥{data.funding_summary.funding_gap.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          ，已自动暂缓/裁剪无源买单（请先确认老仓持有天数、补充现金或待解锁后再执行）。
+        </div>
+      )}
+
       <section className="inst-panel rounded-xl px-4 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -470,6 +483,15 @@ export function RebalancePage() {
               )}
             </div>
           )}
+          {(data.goal_comparison.before.proxy_extrapolated_warning || data.goal_comparison.after.proxy_extrapolated_warning) && (
+            <div
+              data-testid="rebalance-proxy-warning"
+              className="px-4 py-2 border-t border-slate-200 bg-slate-50 text-[11px] text-slate-600"
+            >
+              <strong>回测代理外推提示：</strong>
+              {data.goal_comparison.before.proxy_extrapolated_warning || data.goal_comparison.after.proxy_extrapolated_warning}
+            </div>
+          )}
         </section>
       )}
 
@@ -514,6 +536,25 @@ export function RebalancePage() {
           </p>
         </div>
       </section>
+
+      {data?.c_to_a_opportunities && data.c_to_a_opportunities.length > 0 && (
+        <div
+          data-testid="rebalance-c-to-a-opportunities"
+          className="rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-2.5 text-xs text-blue-950"
+        >
+          <span className="font-bold">C→A 省费诊断机会（{data.c_to_a_opportunities.length} 组）：</span>
+          {data.c_to_a_opportunities
+            .slice(0, 4)
+            .map((op) => {
+              const cCode = String(op.c_code || op.from_code || op.fund_code || '');
+              const aCode = String(op.a_code || op.to_code || op.sibling_a_code || '');
+              const note = String(op.reason || op.status || op.action_hint || '');
+              return `${cCode}${aCode ? `→${aCode}` : ''}${note ? `（${note}）` : ''}`;
+            })
+            .join('；')}
+          {data.c_to_a_opportunities.length > 4 ? ` 等共 ${data.c_to_a_opportunities.length} 组。` : ''}
+        </div>
+      )}
 
       {/* 3. 执行清单主表（带本地勾选持久化） */}
       <section className="inst-panel rounded-lg overflow-hidden">
@@ -589,6 +630,16 @@ export function RebalancePage() {
                             {curW !== undefined && tgtW !== undefined && (
                               <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-50 border border-slate-200 text-slate-600 tabular-nums">
                                 {curW.toFixed(1)}% → {tgtW.toFixed(1)}%
+                              </span>
+                            )}
+                            {Number(item.lock_period_days ?? 0) > 0 && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 border border-amber-300 text-amber-800">
+                                {item.lock_period_label || `锁定期 ${Number(item.lock_period_days)}天`}
+                              </span>
+                            )}
+                            {item.safety_warning && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-50 border border-rose-200 text-rose-800">
+                                {item.safety_warning}
                               </span>
                             )}
                           </div>

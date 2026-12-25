@@ -1737,7 +1737,7 @@ pub fn solve_portfolio_and_curves(lh: &CompactLakehouse, req: &SolveRequest) -> 
         .unwrap_or_else(|| models[0].clone());
 
     let solver_audit = json!({
-        "engine_version": format!("AGY2 Rust Quant Core v2.9.3 (ERC + {}-Path Hybrid CBB+t5 MC)", mc_stats.n_paths),
+        "engine_version": format!("AGY2 Rust Quant Core v2.9.4 (ERC + {}-Path Hybrid CBB+t5 MC)", mc_stats.n_paths),
         "universe_mode": universe,
         "lakehouse_enabled": true,
         "solver_algorithm": match model {

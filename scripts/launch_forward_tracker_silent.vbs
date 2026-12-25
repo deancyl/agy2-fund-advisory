@@ -2,11 +2,12 @@
 ' Strictly follows Windows zero-console silent execution rules:
 '   - No visible cmd/powershell/python console window (WshShell.Run ..., 0, False)
 '   - 8.3 ShortPath defense against spaces in workspace paths
-'   - Supports optional "--include-private-audit" CLI arg passed from Task Scheduler
+'   - Supports optional "--include-private-audit" & "--record-private-ledgers" CLI args passed from Task Scheduler
+'   - Defaults to passing "--record-private-ledgers" unless "--no-record-private-ledgers" is explicitly supplied
 
 Option Explicit
 
-Dim fso, shell, scriptDir, repoDir, trackerScript, extraArgs, i
+Dim fso, shell, scriptDir, repoDir, trackerScript, extraArgs, i, argVal, hasRecordFlag, disableRecordFlag
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set shell = CreateObject("WScript.Shell")
 
@@ -23,9 +24,23 @@ repoShort = fso.GetFolder(repoDir).ShortPath
 scriptShort = fso.GetFile(trackerScript).ShortPath
 
 extraArgs = ""
+hasRecordFlag = False
+disableRecordFlag = False
 For i = 0 To WScript.Arguments.Count - 1
-    extraArgs = extraArgs & " " & WScript.Arguments(i)
+    argVal = Trim(WScript.Arguments(i))
+    If LCase(argVal) = "--no-record-private-ledgers" Then
+        disableRecordFlag = True
+    Else
+        If LCase(argVal) = "--record-private-ledgers" Then
+            hasRecordFlag = True
+        End If
+        extraArgs = extraArgs & " " & argVal
+    End If
 Next
+
+If (Not hasRecordFlag) And (Not disableRecordFlag) Then
+    extraArgs = extraArgs & " --record-private-ledgers"
+End If
 
 shell.CurrentDirectory = repoShort
 

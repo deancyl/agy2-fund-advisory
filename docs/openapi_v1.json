@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "AGY2-FundAdvisory Local Quant API",
-    "version": "2.9.3"
+    "version": "2.9.4"
   },
   "paths": {
     "/api/health": {
@@ -780,6 +780,104 @@
         }
       }
     },
+    "/api/v1/audit/private_verdict": {
+      "get": {
+        "summary": "Api V1 Audit Private Verdict",
+        "operationId": "api_v1_audit_private_verdict_api_v1_audit_private_verdict_get",
+        "parameters": [
+          {
+            "name": "ledger_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ledger Id"
+            }
+          },
+          {
+            "name": "tier",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "C3",
+              "title": "Tier"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api V1 Audit Private Verdict Api V1 Audit Private Verdict Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/audit/private_snapshot": {
+      "post": {
+        "summary": "Api V1 Audit Private Snapshot",
+        "operationId": "api_v1_audit_private_snapshot_api_v1_audit_private_snapshot_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivateAuditSnapshotRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Api V1 Audit Private Snapshot Api V1 Audit Private Snapshot Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/shadow/freeze": {
       "post": {
         "summary": "Api V1 Shadow Freeze",
@@ -985,6 +1083,27 @@
         }
       }
     },
+    "/api/v1/import/ocr_batch": {
+      "post": {
+        "summary": "Api V1 Import Ocr Batch",
+        "description": "多图批量离线 OCR + 自动按账户分组校验接口。",
+        "operationId": "api_v1_import_ocr_batch_api_v1_import_ocr_batch_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Api V1 Import Ocr Batch Api V1 Import Ocr Batch Post"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/import/commit": {
       "post": {
         "summary": "Api V1 Import Commit",
@@ -1009,6 +1128,47 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Api V1 Import Commit Api V1 Import Commit Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/import/commit_batch_accounts": {
+      "post": {
+        "summary": "Api V1 Import Commit Batch Accounts",
+        "description": "一键将核对后的多个分账组分别自动新建/匹配账本并原子写入（每次写前冷备）。",
+        "operationId": "api_v1_import_commit_batch_accounts_api_v1_import_commit_batch_accounts_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportCommitBatchAccountsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Api V1 Import Commit Batch Accounts Api V1 Import Commit Batch Accounts Post"
                 }
               }
             }
@@ -1950,6 +2110,55 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Api V1 Create Ledger Api V1 Ledgers Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ledgers/consolidated": {
+      "get": {
+        "summary": "Api V1 Ledgers Consolidated",
+        "description": "跨账本合并总览只读视角（严禁落盘修改任何账本）。",
+        "operationId": "api_v1_ledgers_consolidated_api_v1_ledgers_consolidated_get",
+        "parameters": [
+          {
+            "name": "ledger_ids",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ledger Ids"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Api V1 Ledgers Consolidated Api V1 Ledgers Consolidated Get"
                 }
               }
             }
@@ -3758,6 +3967,76 @@
         ],
         "title": "ActiveLedgerRequest"
       },
+      "BatchAccountCommitItem": {
+        "properties": {
+          "account_name": {
+            "type": "string",
+            "title": "Account Name"
+          },
+          "ledger_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ledger Id"
+          },
+          "ledger_type": {
+            "type": "string",
+            "title": "Ledger Type",
+            "default": "live"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode",
+            "default": "merge"
+          },
+          "available_cash": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available Cash"
+          },
+          "default_holding_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Holding Days"
+          },
+          "assume_over_7d": {
+            "type": "boolean",
+            "title": "Assume Over 7D",
+            "default": false
+          },
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Items",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "account_name"
+        ],
+        "title": "BatchAccountCommitItem"
+      },
       "BatchDeleteHoldingsRequest": {
         "properties": {
           "ledger_id": {
@@ -4112,6 +4391,41 @@
         "type": "object",
         "title": "HoldingsReconcileRequest"
       },
+      "ImportCommitBatchAccountsRequest": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "title": "Mode",
+            "default": "merge"
+          },
+          "default_holding_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Holding Days"
+          },
+          "assume_over_7d": {
+            "type": "boolean",
+            "title": "Assume Over 7D",
+            "default": false
+          },
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/BatchAccountCommitItem"
+            },
+            "type": "array",
+            "title": "Accounts",
+            "default": []
+          }
+        },
+        "type": "object",
+        "title": "ImportCommitBatchAccountsRequest"
+      },
       "ImportCommitRequest": {
         "properties": {
           "ledger_id": {
@@ -4140,6 +4454,22 @@
               }
             ],
             "title": "Available Cash"
+          },
+          "default_holding_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Holding Days"
+          },
+          "assume_over_7d": {
+            "type": "boolean",
+            "title": "Assume Over 7D",
+            "default": false
           },
           "items": {
             "items": {
@@ -4245,6 +4575,38 @@
         },
         "type": "object",
         "title": "LedgerImportRequest"
+      },
+      "PrivateAuditSnapshotRequest": {
+        "properties": {
+          "ledger_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ledger Id"
+          },
+          "tier": {
+            "type": "string",
+            "title": "Tier",
+            "default": "C3"
+          },
+          "record_all_live": {
+            "type": "boolean",
+            "title": "Record All Live",
+            "default": false
+          },
+          "force_update_same_day": {
+            "type": "boolean",
+            "title": "Force Update Same Day",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "PrivateAuditSnapshotRequest"
       },
       "QuantSolveRequest": {
         "properties": {

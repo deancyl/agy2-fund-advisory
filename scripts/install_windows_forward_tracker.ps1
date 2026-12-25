@@ -7,7 +7,7 @@
     作为 GitHub Actions 云端黑匣子的本机冗余保底，默认每日 22:15 静默核验。
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts/install_windows_forward_tracker.ps1
-    powershell -ExecutionPolicy Bypass -File scripts/install_windows_forward_tracker.ps1 -RunNow
+    powershell -ExecutionPolicy Bypass -File scripts/install_windows_forward_tracker.ps1 -RecordPrivateLedgers -RunNow
     powershell -ExecutionPolicy Bypass -File scripts/install_windows_forward_tracker.ps1 -Uninstall
 #>
 
@@ -16,6 +16,7 @@ param(
     [string]$TaskName = "AGY2_Daily_Forward_Tracker",
     [string]$TriggerTime = "22:15",
     [switch]$IncludePrivateAudit,
+    [switch]$RecordPrivateLedgers,
     [switch]$RunNow,
     [switch]$Uninstall
 )
@@ -52,6 +53,9 @@ $cleanVbs = $vbsPath.Trim().TrimEnd("\")
 $argString = "//B //Nologo `"$cleanVbs`""
 if ($IncludePrivateAudit) {
     $argString = "$argString --include-private-audit"
+}
+if ($RecordPrivateLedgers) {
+    $argString = "$argString --record-private-ledgers"
 }
 
 $action = New-ScheduledTaskAction -Execute $wscriptExe -Argument $argString -WorkingDirectory $repoRoot

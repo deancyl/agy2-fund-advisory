@@ -524,6 +524,11 @@ from lookthrough_analyzer import (
     _DISK_FUND_LOOK_THROUGH_FILE,
     _sync_fund_look_through_risk_to_disk,
     LookthroughAnalyzerMixin,
+    find_sibling_a_class_code,
+    find_sibling_a_class_info,
+    infer_lock_period_days,
+    detect_dual_ac_holdings,
+    summarize_locked_holdings,
 )
 from scenario_rebalancer import ScenarioRebalanceMixin
 
@@ -594,7 +599,7 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
         """识别是否为跨时区 QDII 基金（先排除标普/道琼斯冠名的纯中国A股基金）"""
         c = str(fund_code or "").strip().zfill(6)
         n = str(fund_name or "").strip()
-        if c in ("050025", "001071", "013402", "006075", "006479", "017436", "017437"):
+        if c in ("050025", "017641", "019305", "013402", "006075", "006479", "017436", "017437", "040046", "014978", "270042"):
             return True
         if PortfolioManager.is_domestic_branded_a_share(n):
             return False
@@ -627,7 +632,7 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
         n = str(fund_name or "").strip()
         if PortfolioManager.is_domestic_branded_a_share(n):
             return "指数高准度"
-        if c in ("050025", "001071") or any(k in n for k in ["标普500", "标普生物", "标普信息", "纳斯达克", "美股", "纳指"]):
+        if c in ("050025", "017641", "019305", "006075", "040046", "014978", "270042", "017436", "017437") or any(k in n for k in ["标普500", "标普生物", "标普信息", "纳斯达克", "美股", "纳指"]):
             return "美股休市·看隔夜期指"
         elif c in ("013402",) or any(k in n for k in ["恒生", "港股"]):
             return "港股盘中高准度"
@@ -788,6 +793,307 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
         """计算组合总资产"""
         return self.total_equity
 
+    _BETA_MATRIX_CACHE: Dict[str, Any] = {"path": "", "mtime": 0.0, "df": None}
+    _BETA_ELITE_NAV_CACHE: Dict[str, Any] = {"path": "", "mtime": 0.0, "df": None}
+
+    @classmethod
+    def _load_beta_aligned_matrix(cls) -> Optional[pd.DataFrame]:
+        mat_p = WORKSPACE_ROOT / "data" / "processed" / "aligned_matrix_total_return.parquet"
+        if not mat_p.exists():
+            return None
+        try:
+            st_m = mat_p.stat().st_mtime
+            if (
+                cls._BETA_MATRIX_CACHE.get("df") is not None
+                and cls._BETA_MATRIX_CACHE.get("path") == str(mat_p)
+                and cls._BETA_MATRIX_CACHE.get("mtime") == st_m
+            ):
+                return cls._BETA_MATRIX_CACHE["df"]
+            df_mat = pd.read_parquet(mat_p)
+            if "date" in df_mat.columns:
+                df_mat["date"] = pd.to_datetime(df_mat["date"])
+                df_mat = df_mat.sort_values("date").set_index("date")
+            cls._BETA_MATRIX_CACHE = {"path": str(mat_p), "mtime": st_m, "df": df_mat}
+            return df_mat
+        except Exception:
+            return None
+
+    @classmethod
+    def _load_beta_elite_nav_matrix(cls) -> Optional[pd.DataFrame]:
+        el_p = WORKSPACE_ROOT / "data" / "processed" / "market_elite_nav_matrix.parquet"
+        if not el_p.exists():
+            return None
+        try:
+            st_m = el_p.stat().st_mtime
+            if (
+                cls._BETA_ELITE_NAV_CACHE.get("df") is not None
+                and cls._BETA_ELITE_NAV_CACHE.get("path") == str(el_p)
+                and cls._BETA_ELITE_NAV_CACHE.get("mtime") == st_m
+            ):
+                return cls._BETA_ELITE_NAV_CACHE["df"]
+            df_el = pd.read_parquet(el_p)
+            if "date" in df_el.columns:
+                df_el["date"] = pd.to_datetime(df_el["date"])
+                df_el = df_el.sort_values("date").set_index("date")
+            elif not isinstance(df_el.index, pd.DatetimeIndex):
+                df_el.index = pd.to_datetime(df_el.index)
+            df_el = df_el.sort_index()
+            cls._BETA_ELITE_NAV_CACHE = {"path": str(el_p), "mtime": st_m, "df": df_el}
+            return df_el
+        except Exception:
+            return None
+
+    @classmethod
+    def calculate_asset_beta_profile(
+        cls,
+        fund_code_or_class: str,
+        fund_name: str = "",
+        lookback_window: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """
+        【双轨标的风险 Beta 画像算子（本土相关性 hs300_beta + 跨市场真实风险 cross_market_beta）】
+        1. 对本土 A 股/债券/黄金/FOF 标的：计算相对沪深300(H00300) 的历史 CAPM Beta；
+        2. 对美股/海外 QDII 与港股跨境权益标的：同步计算本土相关性 hs300_beta 与跨市场等效风险 Beta
+           （优先基于单基真实日线波动率 / SPX_CNY 回归 Beta，次级按 SPX_CNY 真实年化波动率相对基准折算，
+           仅在真实波动率缺失时对海外股票基兜底 >= 0.85），彻底根治 100% 美股专户显示 Beta=0.12 的风控失明。
+        """
+        raw_key = str(fund_code_or_class or "").strip()
+        fn = str(fund_name or "").strip()
+        if not raw_key:
+            return {
+                "hs300_beta": 1.0,
+                "cross_market_beta": 1.0,
+                "effective_beta": 1.0,
+                "fund_ann_vol": None,
+                "bench_ann_vol": None,
+                "is_cross_market": False,
+                "benchmark_used": "DEFAULT",
+            }
+
+        # 现金或在途资金物理 Beta 为 0.0
+        if any(k in raw_key for k in ["cash", "现金", "流动性", "在途", "CASH"]) or raw_key == "0":
+            return {
+                "hs300_beta": 0.0,
+                "cross_market_beta": 0.0,
+                "effective_beta": 0.0,
+                "fund_ann_vol": 0.0,
+                "bench_ann_vol": None,
+                "is_cross_market": False,
+                "benchmark_used": "CASH",
+            }
+
+        clean_code = raw_key.lower().replace("sh", "").replace("sz", "")
+        cat = cls.classify_fund_asset_class(clean_code, fn)
+        fn_upper = f"{fn} {clean_code}".upper()
+        is_overseas_equity = (cat in ("美股海外对冲", "港股价值均衡")) or (
+            cat not in ("纯债固收", "固收+/稳健FOF", "多元均衡FOF", "黄金对冲", "现金管理")
+            and not cls.is_domestic_branded_a_share(fn)
+            and any(
+                k in fn_upper
+                for k in ("QDII", "标普500", "纳斯达克", "纳指", "SPX", "NDX", "环球", "全球", "新兴市场", "美股", "日经")
+            )
+        )
+        is_nasdaq_or_overseas_tech = is_overseas_equity and any(
+            k in fn for k in ("纳斯达克", "纳指", "科技", "信息", "半导体", "生物科技", "AI", "人工智能")
+        )
+
+        hs300_beta: Optional[float] = None
+        cross_market_beta: Optional[float] = None
+        fund_ann_vol: Optional[float] = None
+        bench_ann_vol: Optional[float] = None
+        benchmark_used = "H00300"
+
+        try:
+            df_mat = cls._load_beta_aligned_matrix()
+            if df_mat is not None and "H00300" in df_mat.columns:
+                # 1. 第一顺位：单基专属日线数据（funds/{code}.OF.parquet 或 market_elite_nav_matrix.parquet）
+                s_fund_nav: Optional[pd.Series] = None
+                fund_p = WORKSPACE_ROOT / "data" / "processed" / "funds" / f"{clean_code}.OF.parquet"
+                if fund_p.exists():
+                    try:
+                        df_f = pd.read_parquet(fund_p)
+                        for nav_c in ["unit_nav", "cum_nav", "nav", "close", "收盘"]:
+                            if nav_c in df_f.columns:
+                                s_f = df_f[["date", nav_c]].dropna().copy()
+                                s_f["date"] = pd.to_datetime(s_f["date"])
+                                s_f = s_f.sort_values("date").set_index("date")
+                                s_fund_nav = s_f[nav_c]
+                                break
+                    except Exception:
+                        s_fund_nav = None
+
+                if s_fund_nav is None and is_overseas_equity:
+                    df_el = cls._load_beta_elite_nav_matrix()
+                    if df_el is not None and clean_code in df_el.columns:
+                        s_cand = df_el[clean_code].dropna()
+                        if len(s_cand) >= 30:
+                            s_fund_nav = s_cand
+
+                if s_fund_nav is not None:
+                    try:
+                        merged = pd.concat([s_fund_nav, df_mat["H00300"]], axis=1, join="inner").dropna()
+                        if len(merged) >= 30:
+                            if lookback_window and lookback_window > 20:
+                                merged = merged.iloc[-lookback_window:]
+                            r_f = merged.iloc[:, 0].pct_change().dropna()
+                            r_m = merged.iloc[:, 1].pct_change().dropna()
+                            var_m = float(r_m.var())
+                            if var_m > 1e-8:
+                                b_val = float(r_f.cov(r_m) / var_m)
+                                if np.isfinite(b_val):
+                                    hs300_beta = b_val
+                                    fund_ann_vol = float(r_f.std() * np.sqrt(252.0))
+                                    bench_ann_vol = float(r_m.std() * np.sqrt(252.0))
+                                    if is_overseas_equity:
+                                        vol_beta = min(1.8, fund_ann_vol / max(bench_ann_vol, 0.12))
+                                        cm_b = max(hs300_beta, vol_beta)
+                                        if "SPX_CNY" in df_mat.columns:
+                                            m_spx = pd.concat([s_fund_nav, df_mat["SPX_CNY"]], axis=1, join="inner").dropna()
+                                            if len(m_spx) >= 30:
+                                                if lookback_window and lookback_window > 20:
+                                                    m_spx = m_spx.iloc[-lookback_window:]
+                                                r_fs = m_spx.iloc[:, 0].pct_change().dropna()
+                                                r_sx = m_spx.iloc[:, 1].pct_change().dropna()
+                                                var_sx = float(r_sx.var())
+                                                if var_sx > 1e-8:
+                                                    b_spx = float(r_fs.cov(r_sx) / var_sx)
+                                                    spx_vol = float(r_sx.std() * np.sqrt(252.0))
+                                                    if np.isfinite(b_spx) and b_spx > 0:
+                                                        spx_scaled = min(1.8, b_spx * (spx_vol / max(bench_ann_vol, 0.12)))
+                                                        cm_b = max(cm_b, spx_scaled)
+                                        cross_market_beta = min(1.8, cm_b)
+                                        benchmark_used = "FUND_NAV+SPX_CNY/VOL_EQUIV"
+                                    else:
+                                        cross_market_beta = hs300_beta
+                                        benchmark_used = "FUND_NAV/H00300"
+                    except Exception:
+                        pass
+
+                # 2. 第二顺位：从 FUND_INDEX_PRICE_MAP 或全量资产分类代理列计算
+                if hs300_beta is None:
+                    s_bench = df_mat["H00300"]
+                    if lookback_window and lookback_window > 20:
+                        s_bench = s_bench.iloc[-lookback_window:]
+                    r_m = s_bench.pct_change().dropna()
+                    var_m = float(r_m.var())
+                    bench_ann_vol = float(r_m.std() * np.sqrt(252.0)) if var_m > 1e-8 else 0.18
+
+                    # 固收+/稳健FOF 与 多元均衡FOF：按真实股债混合基准合成，不再错误回落到 100% H00300
+                    if cat in ("固收+/稳健FOF", "多元均衡FOF") and "H11009" in df_mat.columns:
+                        eq_w = 0.25 if cat == "固收+/稳健FOF" else 0.50
+                        s_bond = df_mat["H11009"]
+                        if lookback_window and lookback_window > 20:
+                            s_bond = s_bond.iloc[-lookback_window:]
+                        r_b = s_bond.pct_change().dropna()
+                        common_idx = r_m.index.intersection(r_b.index)
+                        if len(common_idx) >= 30 and var_m > 1e-8:
+                            r_blend = eq_w * r_m.loc[common_idx] + (1.0 - eq_w) * r_b.loc[common_idx]
+                            b_val = float(r_blend.cov(r_m.loc[common_idx]) / float(r_m.loc[common_idx].var()))
+                            if np.isfinite(b_val):
+                                hs300_beta = b_val
+                                cross_market_beta = b_val
+                                fund_ann_vol = float(r_blend.std() * np.sqrt(252.0))
+                                benchmark_used = f"BLEND_{int(eq_w*100)}E_{int((1-eq_w)*100)}B"
+
+                    if hs300_beta is None:
+                        target_col = FUND_INDEX_PRICE_MAP.get(clean_code)
+                        if not target_col or target_col not in df_mat.columns:
+                            CAT_TO_COL = {
+                                "科技成长进攻": "STAR50_STITCH",
+                                "中小盘成长": "H00852",
+                                "中盘均衡": "H00905",
+                                "核心蓝筹": "H00300",
+                                "主动权益/均衡混合": "H00300",
+                                "资源商品周期": "H00905",
+                                "A股红利高股息": "H00922",
+                                "A股红利低波": "H30269",
+                                "美股海外对冲": "SPX_CNY",
+                                "港股价值均衡": "SPX_CNY",
+                                "黄金对冲": "AU9999",
+                                "纯债固收": "H11009",
+                                "现金管理": None,
+                            }
+                            target_col = CAT_TO_COL.get(cat, "H00300")
+                            if target_col is None:
+                                return {
+                                    "hs300_beta": 0.0,
+                                    "cross_market_beta": 0.0,
+                                    "effective_beta": 0.0,
+                                    "fund_ann_vol": 0.0,
+                                    "bench_ann_vol": round(bench_ann_vol, 4),
+                                    "is_cross_market": False,
+                                    "benchmark_used": "CASH",
+                                }
+
+                        if target_col in df_mat.columns and var_m > 1e-8:
+                            s_target = df_mat[target_col]
+                            if lookback_window and lookback_window > 20:
+                                s_target = s_target.iloc[-lookback_window:]
+                            r_t = s_target.pct_change().dropna()
+                            common_idx = r_t.index.intersection(r_m.index)
+                            if len(common_idx) >= 30:
+                                r_tc = r_t.loc[common_idx]
+                                r_mc = r_m.loc[common_idx]
+                                var_mc = float(r_mc.var())
+                                if var_mc > 1e-8:
+                                    b_val = float(r_tc.cov(r_mc) / var_mc)
+                                    if np.isfinite(b_val):
+                                        hs300_beta = b_val
+                                        fund_ann_vol = float(r_tc.std() * np.sqrt(252.0))
+                                        bench_ann_vol = float(r_mc.std() * np.sqrt(252.0))
+                                        if is_overseas_equity or target_col == "SPX_CNY":
+                                            vol_beta = min(1.8, fund_ann_vol / max(bench_ann_vol, 0.12))
+                                            if is_nasdaq_or_overseas_tech:
+                                                vol_beta = min(1.8, vol_beta * 1.18)
+                                            cross_market_beta = max(hs300_beta, vol_beta)
+                                            benchmark_used = "SPX_CNY/VOL_EQUIV"
+                                        else:
+                                            cross_market_beta = hs300_beta
+                                            benchmark_used = f"{target_col}/H00300"
+        except Exception:
+            pass
+
+        # 3. 极致回退标准值（仅当真实日线与指数矩阵均不可用时兜底）
+        if hs300_beta is None:
+            STANDARD_BETAS = {
+                "科技成长进攻": 1.2346,
+                "中小盘成长": 1.0313,
+                "中盘均衡": 1.0174,
+                "核心蓝筹": 1.0000,
+                "主动权益/均衡混合": 1.0000,
+                "资源商品周期": 1.0174,
+                "A股红利高股息": 0.6667,
+                "A股红利低波": 0.5900,
+                "固收+/稳健FOF": 0.2500,
+                "多元均衡FOF": 0.5000,
+                "港股价值均衡": 0.5500,
+                "美股海外对冲": 0.1214,
+                "黄金对冲": 0.0111,
+                "纯债固收": -0.0118,
+                "现金管理": 0.0,
+            }
+            hs300_beta = STANDARD_BETAS.get(cat, 1.0000)
+            if is_overseas_equity:
+                cross_market_beta = max(0.85, 1.10 if is_nasdaq_or_overseas_tech else 0.95)
+                benchmark_used = "OVERSEAS_FALLBACK_FLOOR"
+            else:
+                cross_market_beta = hs300_beta
+                benchmark_used = "STANDARD_FALLBACK"
+
+        if cross_market_beta is None:
+            cross_market_beta = hs300_beta
+
+        effective_beta = cross_market_beta if is_overseas_equity else hs300_beta
+        return {
+            "hs300_beta": round(float(hs300_beta), 4),
+            "cross_market_beta": round(float(cross_market_beta), 4),
+            "effective_beta": round(float(effective_beta), 4),
+            "fund_ann_vol": round(float(fund_ann_vol), 4) if fund_ann_vol is not None else None,
+            "bench_ann_vol": round(float(bench_ann_vol), 4) if bench_ann_vol is not None else None,
+            "is_cross_market": bool(is_overseas_equity),
+            "benchmark_used": benchmark_used,
+        }
+
     @classmethod
     def calculate_asset_historical_beta(
         cls,
@@ -797,106 +1103,11 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
     ) -> float:
         """
         【标的历史 Beta 弹性系数测算算子】
-        基于 data/processed/aligned_matrix_total_return.parquet 相对沪深 300 (H00300) 全收益基准，
-        通过 CAPM 协方差/方差模型精算单标的历史 Beta 弹性系数。
-        优先穿透单基日线，次级映射至赛道指数，最后对齐 9 大资产类别基准。
+        本土标的返回相对沪深 300 (H00300) 的历史 CAPM Beta；
+        美股/海外 QDII 标的返回跨市场等效风险 Beta（避免沪深300低相关性导致的风控失明）。
         """
-        raw_key = str(fund_code_or_class or "").strip()
-        fn = str(fund_name or "").strip()
-        if not raw_key:
-            return 1.0
-
-        # 现金或在途资金物理 Beta 为 0.0
-        if any(k in raw_key for k in ["cash", "现金", "流动性", "在途", "CASH"]) or raw_key == "0":
-            return 0.0
-
-        clean_code = raw_key.lower().replace("sh", "").replace("sz", "")
-
-        try:
-            ws_root = WORKSPACE_ROOT
-            mat_p = ws_root / "data" / "processed" / "aligned_matrix_total_return.parquet"
-            if mat_p.exists():
-                df_mat = pd.read_parquet(mat_p)
-                if "date" in df_mat.columns:
-                    df_mat['date'] = pd.to_datetime(df_mat['date'])
-                    df_mat = df_mat.sort_values('date').set_index('date')
-
-                if "H00300" in df_mat.columns:
-                    # 1. 第一顺位：单基专属日线数据
-                    fund_p = ws_root / "data" / "processed" / "funds" / f"{clean_code}.OF.parquet"
-                    if fund_p.exists():
-                        try:
-                            df_f = pd.read_parquet(fund_p)
-                            for nav_c in ["unit_nav", "cum_nav", "nav", "close", "收盘"]:
-                                if nav_c in df_f.columns:
-                                    s_f = df_f[["date", nav_c]].dropna().copy()
-                                    s_f['date'] = pd.to_datetime(s_f['date'])
-                                    s_f = s_f.sort_values('date').set_index('date')
-                                    merged = pd.concat([s_f[nav_c], df_mat['H00300']], axis=1, join='inner').dropna()
-                                    if len(merged) >= 30:
-                                        if lookback_window and lookback_window > 20:
-                                            merged = merged.iloc[-lookback_window:]
-                                        r_f = merged.iloc[:, 0].pct_change().dropna()
-                                        r_m = merged.iloc[:, 1].pct_change().dropna()
-                                        var_m = float(r_m.var())
-                                        if var_m > 1e-8:
-                                            b_val = float(r_f.cov(r_m) / var_m)
-                                            if np.isfinite(b_val):
-                                                return round(b_val, 4)
-                        except Exception:
-                            pass
-
-                    # 2. 第二顺位：从 FUND_INDEX_PRICE_MAP 获取对应列
-                    target_col = FUND_INDEX_PRICE_MAP.get(clean_code)
-                    if not target_col or target_col not in df_mat.columns:
-                        cat = cls.classify_fund_asset_class(clean_code, fn)
-                        CAT_TO_COL = {
-                            "科技成长进攻": "STAR50_STITCH",
-                            "中小盘成长": "H00852",
-                            "中盘均衡": "H00905",
-                            "核心蓝筹": "H00300",
-                            "A股红利高股息": "H00922",
-                            "A股红利低波": "H30269",
-                            "美股海外对冲": "SPX_CNY",
-                            "黄金对冲": "AU9999",
-                            "纯债固收": "H11009",
-                            "现金管理": None,
-                        }
-                        target_col = CAT_TO_COL.get(cat, "H00300")
-                        if target_col is None:
-                            return 0.0
-
-                    if target_col in df_mat.columns:
-                        s_target = df_mat[target_col]
-                        s_bench = df_mat["H00300"]
-                        if lookback_window and lookback_window > 20:
-                            s_target = s_target.iloc[-lookback_window:]
-                            s_bench = s_bench.iloc[-lookback_window:]
-                        r_t = s_target.pct_change().dropna()
-                        r_m = s_bench.pct_change().dropna()
-                        var_m = float(r_m.var())
-                        if var_m > 1e-8:
-                            b_val = float(r_t.cov(r_m) / var_m)
-                            if np.isfinite(b_val):
-                                return round(b_val, 4)
-        except Exception:
-            pass
-
-        # 3. 极致回退标准值
-        STANDARD_BETAS = {
-            "科技成长进攻": 1.2346,
-            "中小盘成长": 1.0313,
-            "中盘均衡": 1.0174,
-            "核心蓝筹": 1.0000,
-            "A股红利高股息": 0.6667,
-            "A股红利低波": 0.5900,
-            "美股海外对冲": 0.1214,
-            "黄金对冲": 0.0111,
-            "纯债固收": -0.0118,
-            "现金管理": 0.0,
-        }
-        cat = cls.classify_fund_asset_class(clean_code, fn)
-        return STANDARD_BETAS.get(cat, 1.0000)
+        prof = cls.calculate_asset_beta_profile(fund_code_or_class, fund_name, lookback_window)
+        return float(prof["effective_beta"])
 
     def calculate_portfolio_cushion_and_stress_model(
         self,
@@ -905,10 +1116,11 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
     ) -> Dict[str, Any]:
         """
         【浮盈安全垫抗震承压与本金破净/回本临界模型全量精算算子】
-        基于当前账本持仓真实累计浮盈、各标的真实持仓权重及相对沪深 300 历史 Beta 弹性系数：
-        1. 组合加权 Beta 系数与浮盈安全垫厚度（占总本金百分比）；
-        2. 本金破净安全边际（大盘需跌多少 % 或点位跌光安全垫；浮亏状态下大盘需反弹多少 % 回本）；
-        3. 单日急跌 3%、周度回调 5%、极端回调 10% 三档压力推演组合跌幅与剩余安全垫。
+        基于当前账本持仓真实累计浮盈、各标的真实持仓权重及双轨风险 Beta（本土 hs300_beta + 跨市场 cross_market_beta）：
+        1. 组合加权跨市场真实风险 Beta 与本土沪深300相关性 Beta；
+        2. 严格区分「已实现账面浮盈垫」与「未来一年预估票息/股息」：浮亏状态下严禁将未来预估票息粉饰为当前浮盈安全垫；
+        3. 单日急跌 3%、周度回调 5%、极端回调 10% 三档压力推演组合跌幅与剩余安全垫；
+        4. 显式输出全组合封闭锁定期汇总 locked_holdings_summary 与同基 A/C 双持检测 dual_ac_holdings。
         """
         holdings = getattr(self, "holdings", {})
         avail_cash = float(getattr(self, "available_cash", 0.0))
@@ -923,6 +1135,10 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
 
         floating_pnl = sum(float(getattr(h, "floating_pnl", 0.0)) for h in holdings.values())
         floating_pnl_pct = round((floating_pnl / holdings_cost * 100.0), 2) if holdings_cost > 0 else 0.0
+        is_in_floating_loss = bool(floating_pnl < -1e-6)
+
+        # 严格区分：已实现账面浮盈安全垫 vs 未来一年尚未实现的预估票息/股息
+        floating_profit_cushion = 0.0 if is_in_floating_loss else round(max(0.0, floating_pnl), 2)
 
         # 年度票息内生收息安全垫 (来自 StrategyBridge)
         try:
@@ -934,25 +1150,40 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
             annual_yield_cushion = 0.0
             weighted_yield_pct = 0.0
 
-        # 综合安全垫厚度
+        # 综合安全垫（保留向后兼容字段；浮亏状态下不得用于误导性安全垫话术）
         comprehensive_cushion = round(floating_pnl + annual_yield_cushion, 2)
         cushion_ratio_pct = round((comprehensive_cushion / total_cost * 100.0), 2) if total_cost > 0 else 0.0
+        yield_recovery_months = (
+            round((abs(floating_pnl) / (annual_yield_cushion / 12.0)), 1)
+            if (is_in_floating_loss and annual_yield_cushion > 1e-6)
+            else None
+        )
 
-        # 标的 Beta 测算与组合加权 Beta
+        # 标的 Beta 测算（双轨：hs300_beta + cross_market_beta）与组合加权 Beta
         holding_betas = []
         weighted_beta_sum = 0.0
         equity_weighted_beta_sum = 0.0
+        weighted_hs300_beta_sum = 0.0
+        weighted_cross_market_beta_sum = 0.0
+        overseas_weight_sum = 0.0
 
         for fc, h in holdings.items():
             mv = float(getattr(h, "market_value", 0.0))
             fn = getattr(h, "fund_name", fc)
             w_tot = (mv / total_eq) if total_eq > 0 else 0.0
             w_eq = (mv / total_mv) if total_mv > 0 else 0.0
-            beta_i = self.calculate_asset_historical_beta(fc, fn)
+            b_prof = self.calculate_asset_beta_profile(fc, fn)
+            beta_i = float(b_prof["effective_beta"])
+            hs300_b_i = float(b_prof["hs300_beta"])
+            cm_b_i = float(b_prof["cross_market_beta"])
             contrib_tot = w_tot * beta_i
             contrib_eq = w_eq * beta_i
             weighted_beta_sum += contrib_tot
             equity_weighted_beta_sum += contrib_eq
+            weighted_hs300_beta_sum += w_tot * hs300_b_i
+            weighted_cross_market_beta_sum += w_tot * cm_b_i
+            if b_prof.get("is_cross_market"):
+                overseas_weight_sum += w_tot
             cat = self.classify_fund_asset_class(fc, fn)
 
             holding_betas.append({
@@ -962,45 +1193,78 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
                 "weight_pct": round(w_tot * 100.0, 2),
                 "equity_weight_pct": round(w_eq * 100.0, 2),
                 "beta": round(beta_i, 4),
+                "hs300_beta": round(hs300_b_i, 4),
+                "cross_market_beta": round(cm_b_i, 4),
+                "is_cross_market": bool(b_prof.get("is_cross_market")),
+                "benchmark_used": str(b_prof.get("benchmark_used") or "H00300"),
                 "beta_contribution": round(contrib_tot, 4),
                 "asset_class": cat,
             })
 
         portfolio_weighted_beta = round(weighted_beta_sum, 4) if total_mv > 0 and total_eq > 0 else 0.0
         equity_weighted_beta = round(equity_weighted_beta_sum, 4) if total_mv > 0 else 0.0
+        portfolio_hs300_beta = round(weighted_hs300_beta_sum, 4) if total_mv > 0 and total_eq > 0 else 0.0
+        portfolio_cross_market_beta = round(weighted_cross_market_beta_sum, 4) if total_mv > 0 and total_eq > 0 else 0.0
+        overseas_weight_pct = round(overseas_weight_sum * 100.0, 2)
+        has_cross_market_exposure = bool(overseas_weight_pct >= 5.0)
 
-        # 破净安全边际与回本临界点精算
+        # 破净安全边际与回本临界点精算（浮亏态严禁把未来预估票息混算为当前浮盈安全垫！）
         i_pt = float(current_index_point if current_index_point > 0 else 3920.0)
 
-        if portfolio_weighted_beta > 0.001 and total_eq > 0:
-            if comprehensive_cushion > 0:
-                r_break_pct = - (comprehensive_cushion / (total_eq * portfolio_weighted_beta)) * 100.0
+        if is_in_floating_loss:
+            break_even_drop_pct = 0.0
+            break_even_index_point = round(i_pt, 1)
+            if portfolio_weighted_beta > 0.001 and total_eq > 0:
+                r_recover_pct = (abs(floating_pnl) / (total_eq * portfolio_weighted_beta)) * 100.0
+                i_recover = i_pt * (1.0 + r_recover_pct / 100.0)
+                recovery_rise_pct = round(r_recover_pct, 2)
+                recovery_index_point = round(i_recover, 1)
+            else:
+                recovery_rise_pct = 0.0
+                recovery_index_point = round(i_pt, 1)
+
+            loss_prefix = (
+                f"⚠️ 当前已处于账面浮亏 {floating_pnl_pct:.2f}%（约 -¥{abs(floating_pnl):,.2f}），尚无浮盈安全垫；"
+            )
+            if yield_recovery_months is not None and annual_yield_cushion > 1.0:
+                yield_note = (
+                    f"仅按组合未来一年预估票息/股息（约 ¥{annual_yield_cushion:,.2f}，不含净值波动）"
+                    f"静态测算需约 {yield_recovery_months:.1f} 个月方能覆盖当前浮亏"
+                )
+            else:
+                yield_note = "组合当前无显著内生票息/股息缓冲"
+
+            if recovery_rise_pct > 0:
+                bench_label = "跨市场等效权益基准" if has_cross_market_exposure else "对应风险基准"
+                recover_note = (
+                    f"；按跨市场加权 Beta({portfolio_weighted_beta:.2f}) 静态测算，"
+                    f"{bench_label}需反弹 +{recovery_rise_pct:.2f}% 才可平水回本。"
+                )
+            else:
+                recover_note = "，需等待净值逐步修复回本。"
+            safety_margin_summary = loss_prefix + yield_note + recover_note
+        elif portfolio_weighted_beta > 0.001 and total_eq > 0:
+            if floating_profit_cushion > 0:
+                r_break_pct = -(comprehensive_cushion / (total_eq * portfolio_weighted_beta)) * 100.0
                 i_break = i_pt * (1.0 + r_break_pct / 100.0)
                 break_even_drop_pct = round(r_break_pct, 2)
                 break_even_index_point = round(i_break, 1)
                 recovery_rise_pct = 0.0
                 recovery_index_point = round(i_pt, 1)
                 safety_margin_summary = (
-                    f"🎯 破净安全边际：沪深300需连续大跌 {abs(break_even_drop_pct):.2f}% "
-                    f"(跌破 {break_even_index_point:,.0f} 点)，才会将当前账面浮盈与年化收息安全垫全部跌光触及本金成本线！"
-                )
-            elif floating_pnl < 0:
-                r_recover_pct = (abs(floating_pnl) / (total_eq * portfolio_weighted_beta)) * 100.0
-                i_recover = i_pt * (1.0 + r_recover_pct / 100.0)
-                break_even_drop_pct = 0.0
-                break_even_index_point = round(i_pt, 1)
-                recovery_rise_pct = round(r_recover_pct, 2)
-                recovery_index_point = round(i_recover, 1)
-                safety_margin_summary = (
-                    f"🎯 回本临界点：大盘仅需反弹 +{recovery_rise_pct:.2f}% "
-                    f"(回升至 {recovery_index_point:,.0f} 点)，组合即可整体平水回本！"
+                    f"🎯 破净安全边际：当前已实现账面浮盈 ¥{floating_profit_cushion:,.2f}（未来一年预估票息/股息约 ¥{annual_yield_cushion:,.2f}），"
+                    f"按加权 Beta({portfolio_weighted_beta:.2f}) 测算，对应基准需回调 {abs(break_even_drop_pct):.2f}% "
+                    f"(约 {break_even_index_point:,.0f} 点) 才会跌穿综合安全垫触及本金成本线。"
                 )
             else:
                 break_even_drop_pct = 0.0
                 break_even_index_point = round(i_pt, 1)
                 recovery_rise_pct = 0.0
                 recovery_index_point = round(i_pt, 1)
-                safety_margin_summary = "🎯 组合处于平水状态，综合安全垫与本金成本线吻合。"
+                safety_margin_summary = (
+                    f"🎯 组合当前处于平水状态（尚无已实现账面浮盈安全垫），"
+                    f"未来一年预估票息/股息约 ¥{annual_yield_cushion:,.2f}（不含净值波动）。"
+                )
         else:
             break_even_drop_pct = 0.0
             break_even_index_point = round(i_pt, 1)
@@ -1014,9 +1278,15 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
             p_drop = portfolio_weighted_beta * (m_drop / 100.0)
             loss_yuan = round(total_eq * p_drop, 2)
             eq_after = round(total_eq + loss_yuan, 2)
-            rem_cushion = round(comprehensive_cushion + loss_yuan, 2)
+            base_cushion_for_stress = floating_pnl if is_in_floating_loss else comprehensive_cushion
+            rem_cushion = round(base_cushion_for_stress + loss_yuan, 2)
             rem_ratio = round((rem_cushion / total_cost * 100.0), 2) if total_cost > 0 else 0.0
-            status = "🟢 保持本金安全 (安全垫充足)" if rem_cushion >= 0 else "🔴 穿透安全垫 (触及本金)"
+            if is_in_floating_loss:
+                status = "🔴 穿透安全垫 (当前已处浮亏区)"
+                is_safe = False
+            else:
+                is_safe = bool(rem_cushion >= 0)
+                status = "🟢 保持本金安全 (安全垫充足)" if is_safe else "🔴 穿透安全垫 (触及本金)"
             stress_scenarios.append({
                 "name": f"{s_name} {m_drop:+.0f}%",
                 "scenario_type": s_name,
@@ -1027,8 +1297,11 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
                 "remaining_cushion_yuan": rem_cushion,
                 "remaining_cushion_ratio": rem_ratio,
                 "status": status,
-                "is_capital_safe": bool(rem_cushion >= 0)
+                "is_capital_safe": is_safe,
             })
+
+        locked_holdings_summary = summarize_locked_holdings(holdings)
+        dual_ac_holdings = detect_dual_ac_holdings(holdings)
 
         return {
             "total_equity": round(total_eq, 2),
@@ -1039,21 +1312,30 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
             "holdings_cost_basis": round(holdings_cost, 2),
             "floating_pnl": round(floating_pnl, 2),
             "floating_pnl_pct": floating_pnl_pct,
+            "floating_profit_cushion": floating_profit_cushion,
             "annual_yield_cushion": annual_yield_cushion,
+            "estimated_annual_yield_income": round(annual_yield_cushion, 2),
+            "yield_recovery_months": yield_recovery_months,
             "weighted_yield_pct": weighted_yield_pct,
             "comprehensive_cushion": comprehensive_cushion,
             "cushion_ratio_pct": cushion_ratio_pct,
             "portfolio_weighted_beta": portfolio_weighted_beta,
             "equity_weighted_beta": equity_weighted_beta,
+            "hs300_beta": portfolio_hs300_beta,
+            "cross_market_beta": portfolio_cross_market_beta,
+            "has_cross_market_exposure": has_cross_market_exposure,
+            "overseas_weight_pct": overseas_weight_pct,
             "current_index_point": round(i_pt, 1),
             "break_even_drop_pct": break_even_drop_pct,
             "break_even_index_point": break_even_index_point,
             "recovery_rise_pct": recovery_rise_pct,
             "recovery_index_point": recovery_index_point,
             "safety_margin_summary": safety_margin_summary,
-            "is_in_floating_loss": bool(floating_pnl < 0),
+            "is_in_floating_loss": is_in_floating_loss,
             "stress_scenarios": stress_scenarios,
             "holding_betas": holding_betas,
+            "locked_holdings_summary": locked_holdings_summary,
+            "dual_ac_holdings": dual_ac_holdings,
         }
 
     def _get_db_connection(self) -> sqlite3.Connection:
@@ -1688,6 +1970,8 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
                 h.batches.sort(key=lambda b: str(b.buy_date))
             total_shares = sum(b.shares for b in h.batches)
             if total_shares > 0:
+                prev_shares = float(getattr(h, "shares", 0.0) or 0.0)
+                prev_cost_basis = float(getattr(h, "cost_basis", 0.0) or 0.0)
                 h.shares = total_shares
                 # 重算批次持有天数与安全锁（遵循证监会自然日差规范：确认日至今日连续自然日）
                 for b in h.batches:
@@ -1698,6 +1982,9 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
                             # 仅兼容历史单测中硬编码旧日期的合成短锁夹具（calc_days>=14 且显式指定 1~6 天）；
                             # 生产实盘近期新买（calc_days<14）必须每日正常递增并满7天自动解锁！
                             pass
+                        elif b.holding_days >= 7 and b.holding_days > calc_days:
+                            # 显式指定的老仓持有天数（或内存推演模拟天数），禁止被近期导入日期倒退归零
+                            pass
                         else:
                             b.holding_days = calc_days
                         b.safety_lock = (b.holding_days < 7)
@@ -1705,8 +1992,19 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
                         pass
 
                 weighted_cost = sum(b.shares * b.cost_nav for b in h.batches) / total_shares
-                h.cost_price = round(weighted_cost, 4)
-                h.cost_basis = round(total_shares * weighted_cost, 2)
+                calc_cost_basis = round(total_shares * weighted_cost, 2)
+                # 成本精度根治：保留 8 位小数，且当存在显式精确 cost_basis 仅因历史 4~6 位单价截断产生 <=0.05 元漂移时，
+                # 优先保留原精确 cost_basis 并反推 8 位高精度 cost_price，彻底消除大额持仓回读 ±0.01~0.02 漂移！
+                if (
+                    prev_cost_basis > 0.0
+                    and (prev_shares <= 0.0 or abs(prev_shares - total_shares) < 1e-4)
+                    and abs(calc_cost_basis - prev_cost_basis) <= 0.05
+                ):
+                    h.cost_basis = round(prev_cost_basis, 2)
+                    h.cost_price = round(h.cost_basis / total_shares, 8)
+                else:
+                    h.cost_price = round(weighted_cost, 8)
+                    h.cost_basis = calc_cost_basis
                 nav_to_use = live_nav_override.get(h.fund_code, h.current_nav) if live_nav_override else h.current_nav
                 h.market_value = round(total_shares * nav_to_use, 2)
                 h.floating_pnl = round(h.market_value - h.cost_basis, 2)
@@ -2010,10 +2308,18 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
             curr_nav = 1.0
             div_method = "cash"
 
+            explicit_cb_sum = 0.0
+            has_explicit_cb = True
             for idx, r in enumerate(sorted_recs):
                 b_date = str(r.get("buy_date", self.baseline_date))
                 shares = float(r.get("shares", 0.0))
-                cost_nav = float(r.get("cost_nav", 1.0))
+                raw_cb = r.get("cost_basis")
+                if raw_cb is not None and float(raw_cb) > 0 and shares > 0:
+                    explicit_cb_sum += float(raw_cb)
+                    cost_nav = round(float(raw_cb) / shares, 8)
+                else:
+                    has_explicit_cb = False
+                    cost_nav = round(float(r.get("cost_nav", 1.0)), 8)
                 fee = float(r.get("fee", 0.0))
                 curr_nav = float(r.get("current_nav", cost_nav))
                 div_method = str(r.get("dividend_method", "cash"))
@@ -2023,6 +2329,8 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
                     h_days = max(0, (today_dt - b_dt).days)
                 except Exception:
                     h_days = 30
+                if r.get("holding_days") is not None:
+                    h_days = max(h_days, int(r.get("holding_days")))
 
                 safety_lock = (h_days < 7)
 
@@ -2038,10 +2346,14 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
                 )
                 batches.append(batch)
 
+            tot_sh_b = sum(b.shares for b in batches)
             h = FundHolding(
                 fund_code=code,
                 fund_name=meta.get("fund_name", f"基金_{code}"),
                 share_class=meta.get("share_class", "A"),
+                shares=tot_sh_b,
+                cost_price=round(explicit_cb_sum / tot_sh_b, 8) if (has_explicit_cb and tot_sh_b > 0) else 1.0,
+                cost_basis=round(explicit_cb_sum, 2) if (has_explicit_cb and explicit_cb_sum > 0) else 0.0,
                 current_nav=curr_nav,
                 dividend_method=div_method,
                 company=meta.get("company", ""),
@@ -2113,9 +2425,9 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
             baseline_tier_weights = {
                 "C1": {"002351": 0.50, "000086": 0.20, "005561": 0.20, "000216": 0.10},
                 "C2": {"002351": 0.33, "005561": 0.23, "100032": 0.24, "000216": 0.14, "050025": 0.06},
-                "C3": {"100032": 0.24, "005561": 0.16, "000216": 0.14, "002351": 0.12, "050025": 0.06, "011613": 0.16, "001053": 0.12},
-                "C4": {"011613": 0.32, "001053": 0.20, "100032": 0.24, "050025": 0.06, "000216": 0.10, "002351": 0.08},
-                "C5": {"011613": 0.40, "016634": 0.22, "013841": 0.15, "100032": 0.10, "050025": 0.05, "000216": 0.08}
+                "C3": {"100032": 0.24, "005561": 0.16, "000216": 0.14, "002351": 0.12, "050025": 0.06, "011612": 0.16, "001052": 0.12},
+                "C4": {"011612": 0.32, "001052": 0.20, "100032": 0.24, "050025": 0.06, "000216": 0.10, "002351": 0.08},
+                "C5": {"011612": 0.40, "016633": 0.22, "013841": 0.15, "100032": 0.10, "050025": 0.05, "000216": 0.08}
             }
             target_weights_funds = baseline_tier_weights.get(tier, baseline_tier_weights["C3"]).copy()
         else:
@@ -2404,7 +2716,7 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
                 s_info = it["split_info"]
                 t_amt = round(float(s_info.get("today_amount", base_amt)) * deployment_ratio, 2)
                 ex_amt = round(float(s_info.get("excess_amount", 0.0)) * deployment_ratio, 2)
-                fb_code = str(s_info.get("fallback_code", "001071")).strip().zfill(6)
+                fb_code = str(s_info.get("fallback_code", "017641")).strip().zfill(6)
 
                 # 1. 填入限购标的今日首期买入份额
                 q1 = fetch_realtime_fund_quote(code)
@@ -2523,7 +2835,8 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
         notes: str = "手动新增持仓",
         append_batch: bool = False,
         fund_name: Optional[str] = None,
-        record_snapshot: bool = True
+        record_snapshot: bool = True,
+        cost_basis: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
         在不破坏已有其他持仓的前提下，单只增补或直接修改某只基金持仓
@@ -2550,7 +2863,12 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
         else:
             total_shares = 0.0
 
-        cost_val = float(cost_price) if cost_price is not None and cost_price > 0 else nav
+        if cost_basis is not None and float(cost_basis) > 0 and total_shares > 0:
+            explicit_cost_basis = round(float(cost_basis), 2)
+            cost_val = round(explicit_cost_basis / total_shares, 8)
+        else:
+            explicit_cost_basis = None
+            cost_val = round(float(cost_price), 8) if cost_price is not None and cost_price > 0 else nav
 
         # 确定持有天数与安全锁
         if holding_days is not None:
@@ -2624,6 +2942,7 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
                 shares=total_shares,
                 cost_price=cost_val,
                 current_nav=nav,
+                cost_basis=explicit_cost_basis if explicit_cost_basis is not None else round(total_shares * cost_val, 2),
                 dividend_method=dividend_method,
                 company=meta.get("company", ""),
                 is_core_strategy=meta.get("is_core_strategy", False),
@@ -2631,6 +2950,9 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
                 batches=[batch]
             )
             self.holdings[code] = h
+
+        if explicit_cost_basis is not None and code in self.holdings and not append_batch:
+            self.holdings[code].cost_basis = explicit_cost_basis
 
         self._recalculate_totals()
         self._evaluate_all_transition_tags()
@@ -3154,8 +3476,145 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
             else:
                 downside_corr = real_corr
 
-        current_corr = simulated_corr if simulated_corr is not None else real_corr
-        current_corr = round(float(current_corr), 4)
+        # 归一化持仓权重并保留名称与浮盈信息，用于真实持仓同质化集群相关性感知
+        norm_w: Dict[str, float] = {}
+        holding_meta_map: Dict[str, Dict[str, Any]] = {}
+        has_real_holdings_input = False
+
+        def _extract_h_info(raw_c: Any, obj: Any) -> Tuple[str, str, float, float]:
+            c_str = str(raw_c or "").strip()
+            if isinstance(obj, dict):
+                fn_s = str(obj.get("fund_name") or obj.get("name") or "")
+                mv_v = float(obj.get("market_value", obj.get("amount", 0.0)) or 0.0)
+                cp_v = float(obj.get("cost_price", obj.get("cost_nav", 0.0)) or 0.0)
+                cn_v = float(obj.get("current_nav", 0.0) or 0.0)
+                if cp_v > 0.0 and cn_v > 0.0:
+                    pnl_v = round((cn_v - cp_v) / cp_v * 100.0, 2)
+                else:
+                    pnl_v = float(obj.get("floating_pnl_pct") or obj.get("pnl_pct") or 0.0)
+            elif hasattr(obj, "market_value"):
+                fn_s = str(getattr(obj, "fund_name", None) or getattr(obj, "name", "") or "")
+                mv_v = float(getattr(obj, "market_value", 0.0) or 0.0)
+                cp_v = float(getattr(obj, "cost_price", None) or getattr(obj, "cost_nav", 0.0) or 0.0)
+                cn_v = float(getattr(obj, "current_nav", 0.0) or 0.0)
+                if cp_v > 0.0 and cn_v > 0.0:
+                    pnl_v = round((cn_v - cp_v) / cp_v * 100.0, 2)
+                else:
+                    pnl_v = float(getattr(obj, "floating_pnl_pct", None) or getattr(obj, "pnl_pct", None) or 0.0)
+            else:
+                fn_s = ""
+                try:
+                    mv_v = float(obj)
+                except (TypeError, ValueError):
+                    mv_v = 0.0
+                pnl_v = 0.0
+            return c_str, fn_s, max(0.0, mv_v), pnl_v
+
+        if holdings:
+            has_real_holdings_input = True
+            if isinstance(holdings, dict):
+                extracted = [_extract_h_info(k, v) for k, v in holdings.items()]
+                tot = sum(x[2] for x in extracted)
+                for c_str, fn_s, mv_v, pnl_v in extracted:
+                    if not c_str:
+                        continue
+                    norm_w[c_str] = (mv_v / tot) if tot > 0.0 else (1.0 / len(holdings))
+                    holding_meta_map[c_str] = {"fund_name": fn_s, "market_value": mv_v, "pnl_pct": pnl_v}
+            elif isinstance(holdings, (list, tuple)):
+                extracted = []
+                for item in holdings:
+                    c_raw = getattr(item, "fund_code", None) or (item.get("fund_code") or item.get("code") if isinstance(item, dict) else str(item))
+                    extracted.append(_extract_h_info(c_raw, item))
+                tot = sum(x[2] for x in extracted)
+                for c_str, fn_s, mv_v, pnl_v in extracted:
+                    if not c_str:
+                        continue
+                    norm_w[c_str] = (mv_v / tot) if tot > 0.0 else (1.0 / max(1, len(extracted)))
+                    holding_meta_map[c_str] = {"fund_name": fn_s, "market_value": mv_v, "pnl_pct": pnl_v}
+        elif pm_instance and hasattr(pm_instance, "holdings") and pm_instance.holdings:
+            has_real_holdings_input = True
+            tot = sum(float(getattr(h, "market_value", 0.0) or 0.0) for h in pm_instance.holdings.values())
+            for c, h in pm_instance.holdings.items():
+                c_str, fn_s, mv_v, pnl_v = _extract_h_info(c, h)
+                norm_w[c_str] = (mv_v / tot) if tot > 0.0 else (1.0 / len(pm_instance.holdings))
+                holding_meta_map[c_str] = {"fund_name": fn_s, "market_value": mv_v, "pnl_pct": pnl_v}
+
+        if not norm_w:
+            norm_w = {"005561": 0.35, "100032": 0.20, "161725": 0.15, "002351": 0.15, "000216": 0.15}
+
+        # 真实持仓同质化集群相关性感知（仅当传入真实 holdings 且未显式指定 simulated_corr 时启用）
+        macro_corr = round(float(real_corr), 4)
+        holding_cluster_corr: Optional[float] = None
+        dominant_cluster_name = ""
+        dominant_cluster_weight = 0.0
+        dominant_cluster_pnl_pct = 0.0
+        correlation_source = "simulated" if simulated_corr is not None else "macro_ewma"
+
+        if has_real_holdings_input and simulated_corr is None:
+            high_vol_clusters: Dict[str, Dict[str, Any]] = {}
+            for code, w in norm_w.items():
+                if w <= 0.0:
+                    continue
+                h_meta = holding_meta_map.get(code, {})
+                fn = str(h_meta.get("fund_name") or "")
+                if not fn and pm_instance and hasattr(pm_instance, "resolve_fund_meta"):
+                    try:
+                        fn = str(pm_instance.resolve_fund_meta(code).get("fund_name", "") or "")
+                    except Exception:
+                        fn = ""
+                if not fn:
+                    try:
+                        fn = str(get_fund_short_alias(code) or "")
+                    except Exception:
+                        fn = code
+                cat = cls.classify_fund_asset_class(code, fn)
+                if cat in ("纯债固收", "黄金对冲", "货币现金", "固收+/稳健FOF", "多元均衡FOF"):
+                    continue
+
+                cluster_key = ""
+                if (
+                    cat in ("科技成长进攻", "新兴产业成长", "港股科技")
+                    or any(k in fn for k in ["科技", "半导体", "芯片", "集成电路", "科创", "人工智能", "AI", "算力", "机器人", "电子", "计算机", "软件", "信创", "恒生科技", "通信", "云计算", "大数据"])
+                    or str(code).zfill(6) in ("008888", "013841", "011612", "011613", "013402")
+                ):
+                    cluster_key = "科技/半导体/AI高波集群"
+                elif cat in ("美股海外对冲", "海外成熟股票") or any(k in fn for k in ["纳斯达克", "纳指", "标普", "美股", "QDII"]):
+                    cluster_key = "海外美股单一市场集群"
+                elif cat in ("消费医药",) or any(k in fn for k in ["白酒", "医药", "医疗", "生物", "消费"]):
+                    cluster_key = "消费医药单赛道集群"
+                elif any(k in fn for k in ["新能源", "光伏", "军工", "有色", "资源", "周期", "煤炭"]):
+                    cluster_key = "强周期单赛道集群"
+
+                if cluster_key:
+                    bucket = high_vol_clusters.setdefault(cluster_key, {"w": 0.0, "pnl_w_sum": 0.0, "count": 0})
+                    bucket["w"] += w
+                    bucket["pnl_w_sum"] += w * float(h_meta.get("pnl_pct", 0.0) or 0.0)
+                    bucket["count"] += 1
+
+            if high_vol_clusters:
+                top_cname, top_cinfo = max(high_vol_clusters.items(), key=lambda kv: kv[1]["w"])
+                dominant_cluster_name = top_cname
+                dominant_cluster_weight = round(float(top_cinfo["w"]), 4)
+                dominant_cluster_pnl_pct = round(
+                    float(top_cinfo["pnl_w_sum"]) / max(1e-6, float(top_cinfo["w"])), 2
+                )
+                # 当单一高波赛道/同质化科技AI集群占比 >= 40% 时，持仓内部高度同源共振，绝不再报"相关性健康 0.06"
+                if dominant_cluster_weight >= 0.40:
+                    est_corr = 0.76 + (dominant_cluster_weight - 0.40) * 0.30
+                    if dominant_cluster_pnl_pct <= -10.0:
+                        est_corr = max(est_corr, 0.82) + min(0.06, abs(dominant_cluster_pnl_pct + 10.0) * 0.003)
+                    holding_cluster_corr = round(min(0.96, max(0.76, est_corr)), 4)
+                    if holding_cluster_corr > real_corr:
+                        correlation_source = "holdings_cluster_aware"
+                        downside_corr = round(max(downside_corr, holding_cluster_corr), 4)
+
+        if simulated_corr is not None:
+            current_corr = round(float(simulated_corr), 4)
+        elif holding_cluster_corr is not None and holding_cluster_corr > real_corr:
+            current_corr = holding_cluster_corr
+        else:
+            current_corr = macro_corr
+
         is_triggered = bool(current_corr >= threshold)
 
         # 极端相关性跳升 0.80 与跨资产流动性平移预案判定
@@ -3170,31 +3629,6 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
         is_liquidity_shift_triggered = bool(
             current_corr >= stress_threshold or (market_crashed and downside_corr >= stress_threshold and is_triggered)
         )
-
-        # 归一化持仓权重
-        norm_w = {}
-        if holdings:
-            if isinstance(holdings, dict):
-                tot = sum(float(v.market_value if hasattr(v, "market_value") else (v.get("market_value", v) if isinstance(v, dict) else v)) for v in holdings.values())
-                if tot > 0:
-                    norm_w = {str(k): float(v.market_value if hasattr(v, "market_value") else (v.get("market_value", v) if isinstance(v, dict) else v)) / tot for k, v in holdings.items()}
-                else:
-                    norm_w = {str(k): 1.0 / len(holdings) for k in holdings}
-            elif isinstance(holdings, (list, tuple)):
-                tot = sum(float(getattr(item, "market_value", None) or (item.get("market_value", 0.0) if isinstance(item, dict) else 0.0)) for item in holdings)
-                if tot > 0:
-                    for item in holdings:
-                        c = getattr(item, "fund_code", None) or (item.get("fund_code") or item.get("code") if isinstance(item, dict) else str(item))
-                        mv = getattr(item, "market_value", None) or (item.get("market_value", 0.0) if isinstance(item, dict) else 0.0)
-                        if c:
-                            norm_w[str(c)] = float(mv) / tot
-        elif pm_instance and hasattr(pm_instance, "holdings") and pm_instance.holdings:
-            tot = sum(h.market_value for h in pm_instance.holdings.values())
-            if tot > 0:
-                norm_w = {c: h.market_value / tot for c, h in pm_instance.holdings.items()}
-
-        if not norm_w:
-            norm_w = {"005561": 0.35, "100032": 0.20, "161725": 0.15, "002351": 0.15, "000216": 0.15}
 
         adjusted_weights = dict(norm_w)
         cut_details = []
@@ -3218,8 +3652,8 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
                     except Exception:
                         fn = code
 
-                if str(code) == "017436" or "华宝" in fn:
-                    fn = "华安纳斯达克100ETF联接A"
+                if str(code) == "017436" and not fn:
+                    fn = "华宝纳斯达克精选股票发起式(QDII)A"
 
                 cat = cls.classify_fund_asset_class(code, fn)
                 is_div = cat in ("A股红利低波", "A股红利高股息") or any(k in fn for k in ["红利", "高股息"])
@@ -3277,7 +3711,18 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
                 adjusted_weights[k0] = round(adjusted_weights[k0] + diff, 6)
 
         if is_triggered:
-            if is_liquidity_shift_triggered:
+            if correlation_source == "holdings_cluster_aware" and dominant_cluster_name:
+                pnl_note = f"（集群加权浮亏 {dominant_cluster_pnl_pct:.1f}%）" if dominant_cluster_pnl_pct < 0.0 else ""
+                alert_title = (
+                    f"【持仓同质化共振预警】{dominant_cluster_name}占比达 {dominant_cluster_weight*100:.1f}%{pnl_note}，"
+                    f"真实内部等效相关性 {current_corr:.2f} 突破 {stress_threshold if is_liquidity_shift_triggered else threshold:.2f} 警戒线"
+                )
+                alert_message = (
+                    f"虽宏观红利与沪深300相关系数为 {macro_corr:.2f}，但您当前真实持仓中【{dominant_cluster_name}】合计占比高达 "
+                    f"{dominant_cluster_weight*100:.1f}%{pnl_note}，组合内部标的同源高度共振（等效相关性 {current_corr:.2f}），"
+                    "分散对冲机制已失效！已启动组合集中度降级与跨资产流动性平移预案，建议削减高波同质化敞口并平移至纯债 (002351) 与黄金 (000216)。"
+                )
+            elif is_liquidity_shift_triggered:
                 alert_title = f"【相关性压力突变】红利与高Beta共振突破0.80警戒线 (当前: {current_corr:.2f})，触发流动性平移预案与集中度降级"
                 alert_message = (
                     f"基于 EWMA 滚动协方差矩阵测算，当前红利与高Beta/周期权重相关系数达 {current_corr:.2f}，突破 0.80 极端突变警戒线！"
@@ -3299,6 +3744,12 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
             "is_mutation_alarm": is_triggered,
             "is_regime_shift_risk": is_liquidity_shift_triggered,
             "current_correlation": current_corr,
+            "macro_correlation": macro_corr,
+            "holding_cluster_correlation": holding_cluster_corr,
+            "correlation_source": correlation_source,
+            "dominant_cluster_name": dominant_cluster_name,
+            "dominant_cluster_weight_pct": round(dominant_cluster_weight * 100.0, 1),
+            "dominant_cluster_pnl_pct": dominant_cluster_pnl_pct,
             "downside_correlation": downside_corr,
             "threshold": threshold,
             "stress_threshold": stress_threshold,

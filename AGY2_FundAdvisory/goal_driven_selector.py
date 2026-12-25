@@ -2587,6 +2587,18 @@ def evaluate_goal_achievement(
     avg_reach_months: Optional[float] = None
     windows_tested = 0
     eval_error: Optional[str] = None
+    lakehouse_weight_pct = 0.0
+    proxy_fallback_ratio_pct = 100.0
+    proxy_extrapolated_warning = ""
+
+    # 核算组合在 269 真净值精英湖仓中的真实权重覆盖度（绝不静默把代理外推包装成真净值回测）
+    try:
+        cov_info = StrategyBridge.compute_lakehouse_coverage_stats(fund_weights)
+        lakehouse_weight_pct = float(cov_info.get("lakehouse_weight_pct", 0.0))
+        proxy_fallback_ratio_pct = float(cov_info.get("proxy_fallback_ratio_pct", 100.0))
+        proxy_extrapolated_warning = str(cov_info.get("proxy_extrapolated_warning", "") or "")
+    except Exception:
+        pass
 
     try:
         snap = market_snapshot if market_snapshot is not None else StrategyBridge.get_latest_market_snapshot(force_reload=False)
@@ -2597,6 +2609,13 @@ def evaluate_goal_achievement(
             target_return_pct=max(3.0, min(30.0, req_cagr)),
         )
         if df_bt is not None and not df_bt.empty:
+            if not proxy_extrapolated_warning and isinstance(getattr(df_bt, "attrs", None), dict):
+                if "lakehouse_weight_pct" in df_bt.attrs:
+                    lakehouse_weight_pct = float(df_bt.attrs.get("lakehouse_weight_pct", lakehouse_weight_pct))
+                if "proxy_fallback_ratio_pct" in df_bt.attrs:
+                    proxy_fallback_ratio_pct = float(df_bt.attrs.get("proxy_fallback_ratio_pct", proxy_fallback_ratio_pct))
+                if df_bt.attrs.get("proxy_extrapolated_warning"):
+                    proxy_extrapolated_warning = str(df_bt.attrs.get("proxy_extrapolated_warning") or "")
             col = "strategy_nav_otc" if "strategy_nav_otc" in df_bt.columns else "strategy_nav"
             nav_series = df_bt[col].astype(float).ffill().bfill(limit=5)
             navs = nav_series.values
@@ -2696,6 +2715,9 @@ def evaluate_goal_achievement(
         "p05_worst_return_pct": worst_ret_pct,
         "p95_best_return_pct": best_ret_pct,
         "avg_reach_months": avg_reach_months,
+        "lakehouse_weight_pct": round(lakehouse_weight_pct, 2),
+        "proxy_fallback_ratio_pct": round(proxy_fallback_ratio_pct, 2),
+        "proxy_extrapolated_warning": proxy_extrapolated_warning,
         "eval_error": eval_error,
     }
 

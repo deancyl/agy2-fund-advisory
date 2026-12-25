@@ -142,8 +142,8 @@ RADAR_SECTOR_CATALOG: Dict[str, Dict[str, Any]] = {
         "fallback_parquet": "data/processed/indices/000685.SH.parquet",
         "category": "高弹性科技赛道",
         "top_fund_code": "008888",
-        "top_fund_name": "华夏半导体芯片ETF联接A",
-        "default_fund": {"code": "008888", "name": "华夏半导体芯片ETF联接A", "share_class": "A"},
+        "top_fund_name": "华夏国证半导体芯片ETF联接C",
+        "default_fund": {"code": "008888", "name": "华夏国证半导体芯片ETF联接C", "share_class": "C"},
         "core_logic": "国产替代与算力周期驱动，高Beta强周期弹性",
     },
     "pharma_health": {
@@ -1878,7 +1878,7 @@ def calculate_fx_adjusted_intraday_valuation(
             pass
 
     # 判断是否为跨币种/海外 QDII/黄金/半导体资产
-    is_us_qdii = any(k in fn for k in ["标普", "纳指", "纳斯达克", "美股", "海外", "QDII", "全球"]) or clean_code in ("050025", "017436", "017437", "001071", "513500", "159941")
+    is_us_qdii = any(k in fn for k in ["标普", "纳指", "纳斯达克", "美股", "海外", "QDII", "全球"]) or clean_code in ("050025", "006075", "017436", "017437", "017641", "019305", "040046", "014978", "270042", "006479", "513500", "159941")
     is_hk_hstech = any(k in fn for k in ["恒生", "港股"]) or clean_code in ("013402", "513180")
     is_gold = any(k in fn for k in ["黄金", "AU"]) or clean_code in ("000216", "000217", "518880")
     is_semi = any(k in fn for k in ["半导体", "芯片"]) or clean_code in ("008888", "013841", "512760")
@@ -2239,6 +2239,35 @@ class ActiveRiskSentry:
 
         fund_quotes = snapshot.get("fund_quotes") or snapshot.get("realtime_quotes") or {}
 
+        # 计算快照滞后交易日数（防止滞后 >3 交易日的赛道代理乖离贴给个基误报超买）
+        snapshot_lag_days = 0
+        raw_lag = snapshot.get("lag_trade_days")
+        if raw_lag is not None:
+            try:
+                snapshot_lag_days = max(0, int(raw_lag))
+            except (TypeError, ValueError):
+                snapshot_lag_days = 0
+        else:
+            snap_d_str = str(
+                snapshot.get("data_freshness_date")
+                or snapshot.get("date")
+                or snapshot.get("as_of_date")
+                or snapshot.get("latest_date")
+                or ""
+            ).strip()[:10]
+            if len(snap_d_str) == 10:
+                try:
+                    today_d = datetime.now().strftime("%Y-%m-%d")
+                    if snap_d_str < today_d:
+                        bd = pd.bdate_range(start=snap_d_str, end=today_d)
+                        snapshot_lag_days = max(0, len(bd) - 1)
+                except Exception:
+                    snapshot_lag_days = 0
+
+        # 收集未满 7 天惩罚锁仓持仓，数量过多（>5只，典型为批量导入持有期未知）时做聚合展示，避免淹没核心风险
+        short_lock_entries: List[Dict[str, Any]] = []
+        holdings_for_lock_summary: Dict[str, Any] = {}
+
         # 遍历提取持仓各项指标
         for h in holding_list:
             if isinstance(h, dict):
@@ -2295,7 +2324,7 @@ class ActiveRiskSentry:
                     sec_id = "csi_500"
                 elif any(k in name for k in ["1000"]) or code in ["004194"]:
                     sec_id = "csi_1000"
-                elif any(k in name for k in ["标普", "纳指", "美股", "QDII"]) or code in ["001071", "050025"]:
+                elif any(k in name for k in ["标普", "纳指", "美股", "QDII"]) or code in ["017641", "019305", "050025", "006075", "040046", "270042", "017436"]:
                     sec_id = "us_sp500_nasdaq"
                 elif any(k in name for k in ["恒生", "港股"]) or code in ["013402"]:
                     sec_id = "hstech"
@@ -2311,12 +2340,14 @@ class ActiveRiskSentry:
                     sec_id = "banking_dividend"
 
             # 若未显式传入 bias_20，优先从 fund_quotes 获取，缺省回退至赛道动态指标
+            q_bias = fund_quotes.get(code, {}).get("bias_20") if isinstance(fund_quotes.get(code), dict) else None
+            bias_from_sector_fallback = False
             if raw_bias is None:
-                q_bias = fund_quotes.get(code, {}).get("bias_20") if isinstance(fund_quotes.get(code), dict) else None
                 if q_bias is not None:
                     bias_20 = float(q_bias)
                 elif sec_id and sec_id in radar_dynamic:
                     bias_20 = float(radar_dynamic[sec_id].get("bias_20", 0.0))
+                    bias_from_sector_fallback = True
 
             val_percentile = None
             if sec_id and radar_engine and sec_id in RADAR_SECTOR_CATALOG:
@@ -2376,6 +2407,14 @@ class ActiveRiskSentry:
                         comp = f"{k_c}基金"
                         break
 
+            # 统一使用 PortfolioManager.classify_fund_asset_class 判定真实标准资产大类
+            asset_class_label = ""
+            try:
+                from portfolio_manager import PortfolioManager
+                asset_class_label = str(PortfolioManager.classify_fund_asset_class(code, name) or "")
+            except Exception:
+                asset_class_label = ""
+
             item_dict = {
                 "code": code,
                 "name": name,
@@ -2384,37 +2423,36 @@ class ActiveRiskSentry:
                 "min_days": min_days,
                 "holding_days": holding_days,
                 "bias_20": bias_20,
+                "bias_from_sector_fallback": bias_from_sector_fallback,
                 "pnl_pct": pnl_pct,
                 "market_value": mv,
                 "category": cat,
+                "asset_class": asset_class_label,
                 "val_percentile": val_percentile,
             }
             normalized_items.append(item_dict)
 
+            if code:
+                if isinstance(h, dict):
+                    class _LockProxy:
+                        def __init__(self, fc: str, fn: str, mval: float, hd: int):
+                            self.fund_code = fc
+                            self.fund_name = fn
+                            self.market_value = mval
+                            self.holding_days = hd
+                    holdings_for_lock_summary[code] = _LockProxy(code, name, mv, min_days)
+                else:
+                    holdings_for_lock_summary[code] = h
+
             # -------------------------------------------------------------
-            # 维度 1: 未满 7 天惩罚锁仓红牌 (min_days < 7)
+            # 维度 1: 未满 7 天惩罚锁仓红牌 (min_days < 7；批量导入 >5 只时聚合展示)
             # -------------------------------------------------------------
-            if min_days <= 3:
-                alerts.append({
-                    "level": "red",
-                    "dimension": "未满7天锁仓",
-                    "title": f"【{name} ({code})】持有仅 {min_days} 天（≤3天）",
-                    "desc": "严禁赎回！未满 7 天赎回将直接触发证监会规定的 1.50% 巨额惩罚性扣款！",
-                    "action": "锁定持仓下界，暂缓赎回，待持有满 7 天后再行操作。",
-                    "action_type": "lock_shares",
-                    "fund_code": code,
-                    "fund_name": name,
-                })
-            elif 4 <= min_days < 7:
-                alerts.append({
-                    "level": "red",
-                    "dimension": "未满7天锁仓",
-                    "title": f"【{name} ({code})】持有仅 {min_days} 天（未满7天红牌）",
-                    "desc": f"严禁赎回！持仓仅 {min_days} 天未满 7 天，赎回直接扣除 1.50% 惩罚费！",
-                    "action": f"严格锁定持仓下界，距免惩罚还需等待 {7 - min_days} 天。",
-                    "action_type": "lock_shares",
-                    "fund_code": code,
-                    "fund_name": name,
+            if min_days < 7:
+                short_lock_entries.append({
+                    "code": code,
+                    "name": name,
+                    "min_days": min_days,
+                    "market_value": mv,
                 })
             elif 7 <= min_days <= 9:
                 alerts.append({
@@ -2582,7 +2620,12 @@ class ActiveRiskSentry:
                     "pnl_pct": pnl_pct,
                     "hwm_dd": hwm_dd,
                 })
-            elif is_effective_holding and bias_20 > 6.0:
+            elif (
+                is_effective_holding
+                and bias_20 > 6.0
+                and pnl_pct >= 0.0
+                and not (bias_from_sector_fallback and snapshot_lag_days > 3)
+            ):
                 alerts.append({
                     "level": "red",
                     "dimension": "超买拥挤",
@@ -2730,6 +2773,100 @@ class ActiveRiskSentry:
                 })
 
         # -------------------------------------------------------------
+        # 维度 1 收口: 未满 7 天惩罚锁仓红牌输出（<=5只逐只输出；>5只聚合防刷屏淹没核心风险）
+        # -------------------------------------------------------------
+        if len(short_lock_entries) > 5:
+            short_lock_entries_sorted = sorted(short_lock_entries, key=lambda x: x["market_value"], reverse=True)
+            tot_short_mv = round(sum(x["market_value"] for x in short_lock_entries_sorted), 2)
+            sample_names = "、".join(f"{x['name']}({x['code']})" for x in short_lock_entries_sorted[:5])
+            alerts.insert(0, {
+                "level": "red",
+                "dimension": "未满7天锁仓",
+                "title": f"【批量未满7天锁仓聚合】共 {len(short_lock_entries_sorted)} 只基金持有不足7天（合计 ¥{tot_short_mv:,.2f}）",
+                "desc": (
+                    f"检测到 {len(short_lock_entries_sorted)} 只基金当前记录持有期 < 7 天（含 {sample_names} 等），"
+                    "可能为批量截图导入尚未补录真实买入日期，或确系近期新买入；未满 7 天强行赎回将触发 1.50% 惩罚赎回费！"
+                ),
+                "action": "已聚合折叠展示避免刷屏。请先在持仓页核实/补录真实买入日期，真实未满 7 天标的严禁赎回。",
+                "action_type": "lock_shares",
+                "is_aggregated": True,
+                "aggregated_count": len(short_lock_entries_sorted),
+                "aggregated_codes": [x["code"] for x in short_lock_entries_sorted],
+                "aggregated_market_value": tot_short_mv,
+            })
+        else:
+            for sl in short_lock_entries:
+                sl_days = int(sl["min_days"])
+                if sl_days <= 3:
+                    alerts.append({
+                        "level": "red",
+                        "dimension": "未满7天锁仓",
+                        "title": f"【{sl['name']} ({sl['code']})】持有仅 {sl_days} 天（≤3天）",
+                        "desc": "严禁赎回！未满 7 天赎回将直接触发证监会规定的 1.50% 巨额惩罚性扣款！",
+                        "action": "锁定持仓下界，暂缓赎回，待持有满 7 天后再行操作。",
+                        "action_type": "lock_shares",
+                        "fund_code": sl["code"],
+                        "fund_name": sl["name"],
+                    })
+                else:
+                    alerts.append({
+                        "level": "red",
+                        "dimension": "未满7天锁仓",
+                        "title": f"【{sl['name']} ({sl['code']})】持有仅 {sl_days} 天（未满7天红牌）",
+                        "desc": f"严禁赎回！持仓仅 {sl_days} 天未满 7 天，赎回直接扣除 1.50% 惩罚费！",
+                        "action": f"严格锁定持仓下界，距免惩罚还需等待 {7 - sl_days} 天。",
+                        "action_type": "lock_shares",
+                        "fund_code": sl["code"],
+                        "fund_name": sl["name"],
+                    })
+
+        # -------------------------------------------------------------
+        # 维度 1B: 封闭/最短持有锁定期流动性预警 (30天~1年持有期基金，接入 summarize_locked_holdings)
+        # -------------------------------------------------------------
+        locked_holdings_summary: Dict[str, Any] = {
+            "locked_fund_count": 0,
+            "active_locked_count": 0,
+            "locked_total_amount": 0.0,
+            "locked_weight_pct": 0.0,
+            "active_locked_amount": 0.0,
+            "active_locked_weight_pct": 0.0,
+            "items": [],
+        }
+        try:
+            from lookthrough_analyzer import summarize_locked_holdings
+            locked_holdings_summary = summarize_locked_holdings(holdings_for_lock_summary)
+            if int(locked_holdings_summary.get("locked_fund_count", 0) or 0) > 0:
+                lk_cnt = int(locked_holdings_summary["locked_fund_count"])
+                act_cnt = int(locked_holdings_summary.get("active_locked_count", 0) or 0)
+                lk_amt = float(locked_holdings_summary.get("locked_total_amount", 0.0) or 0.0)
+                lk_wt = float(locked_holdings_summary.get("locked_weight_pct", 0.0) or 0.0)
+                act_amt = float(locked_holdings_summary.get("active_locked_amount", 0.0) or 0.0)
+                lk_items = locked_holdings_summary.get("items") or []
+                sample_lk = "、".join(
+                    f"{x['fund_name']}({x['fund_code']}, {x['lock_period_days']}天锁)"
+                    for x in lk_items[:4]
+                )
+                alerts.append({
+                    "level": "red" if (act_cnt > 0 and lk_wt >= 15.0) else "yellow",
+                    "dimension": "封闭锁定期",
+                    "title": f"【流动性锁定期告警】含 {lk_cnt} 只封闭/最短持有期基金（合计 ¥{lk_amt:,.2f}，占 {lk_wt:.1f}%）",
+                    "desc": (
+                        f"组合包含 {lk_cnt} 只 30天~1年最短持有/定开锁仓基金（{sample_lk}），"
+                        f"其中当前处于锁定期内 {act_cnt} 只（¥{act_amt:,.2f}），锁定期内不可提前赎回或做普通转换，请预留充足流动性缓冲！"
+                    ),
+                    "action": "锁定期内标的严禁安排赎回或 C→A 换仓，待满最短持有期后再评估调仓。",
+                    "action_type": "liquidity_lock_warning",
+                    "locked_fund_count": lk_cnt,
+                    "active_locked_count": act_cnt,
+                    "locked_total_amount": lk_amt,
+                    "locked_weight_pct": lk_wt,
+                    "active_locked_amount": act_amt,
+                    "locked_items": lk_items,
+                })
+        except Exception:
+            pass
+
+        # -------------------------------------------------------------
         # 维度 5: 组合赛道集中度与重仓股重叠预警
         # -------------------------------------------------------------
         if total_portfolio_mv > 0.0 and len(normalized_items) >= 3:
@@ -2845,21 +2982,39 @@ class ActiveRiskSentry:
             max_eq = float(tier_cfg.get("equity_range", [50, 78])[1]) / 100.0
             tier_name = tier_cfg.get("name", target_risk_tier)
 
-            # 统计组合权益类资产市值（排除纯债固收、黄金对冲与货币现金）
+            # 统计组合真实权益类资产市值（统一按 PortfolioManager.classify_fund_asset_class 权益折算：
+            # 纯债固收/黄金/货币=0%，固收+/稳健FOF=25%，多元均衡FOF=50%，其余权益=100%，杜绝稳健专户被误报 87.8% 超标）
             equity_mv = 0.0
             has_high_vol_tech = False
             for item in normalized_items:
                 c_name = item.get("name", "")
                 c_code = item.get("code", "")
                 c_cat = item.get("category", "")
-                is_defensive = (
-                    c_cat in ["纯债固收", "黄金对冲", "货币现金"]
-                    or any(k in c_name for k in ["债", "裕祥", "黄金", "货币", "固收"])
-                    or c_code in ["002351", "018757", "000216", "518880"]
-                )
-                if not is_defensive:
-                    equity_mv += item.get("market_value", 0.0)
-                    if any(k in c_name for k in ["集成电路", "芯片", "半导体", "科创"]) or c_code in ["013841", "008888", "011612", "011613"]:
+                c_asset_cls = item.get("asset_class", "")
+                c_mv_val = float(item.get("market_value", 0.0) or 0.0)
+
+                if c_asset_cls in ("纯债固收", "黄金对冲", "货币现金"):
+                    eq_factor = 0.0
+                elif c_asset_cls == "固收+/稳健FOF":
+                    eq_factor = 0.25
+                elif c_asset_cls == "多元均衡FOF":
+                    eq_factor = 0.50
+                elif not c_asset_cls:
+                    is_defensive = (
+                        c_cat in ["纯债固收", "黄金对冲", "货币现金"]
+                        or (any(k in c_name for k in ["债", "裕祥", "黄金", "货币", "固收", "同业存单"]) and "可转债" not in c_name and "FOF" not in c_name.upper())
+                        or c_code in ["002351", "018757", "000216", "518880"]
+                    )
+                    eq_factor = 0.0 if is_defensive else 1.0
+                else:
+                    eq_factor = 1.0
+
+                if eq_factor > 0.0:
+                    equity_mv += c_mv_val * eq_factor
+                    if eq_factor >= 0.8 and (
+                        any(k in c_name for k in ["集成电路", "芯片", "半导体", "科创"])
+                        or c_code in ["013841", "008888", "011612", "011613"]
+                    ):
                         has_high_vol_tech = True
 
             if total_portfolio_mv > 0.0:
@@ -3019,7 +3174,7 @@ class ActiveRiskSentry:
                         "take_profit_ratio": tp_ratio,
                     })
 
-            # 2. 高波科技类行业暴露上限监控 (上限 35.0%)
+            # 2. 高波科技/半导体/AI 集群暴露上限与集群回撤预警 (上限 35.0%)
             high_vol_tech_mv = 0.0
             high_vol_tech_funds = []
             high_vol_tech_items = []
@@ -3028,10 +3183,12 @@ class ActiveRiskSentry:
                 c_name = it.get("name", "")
                 c_mv = float(it.get("market_value", 0.0))
                 c_sec = it.get("sector") or it.get("category") or ""
+                c_ac = it.get("asset_class") or ""
                 is_tech = (
-                    any(k in c_name for k in ["芯片", "半导体", "集成电路", "科创", "恒生科技", "科技", "算力"])
+                    any(k in c_name for k in ["芯片", "半导体", "集成电路", "科创", "恒生科技", "科技", "算力", "人工智能", "AI", "机器人", "电子", "计算机", "软件", "信创", "通信"])
                     or c_code in ["008888", "013841", "011612", "011613", "013402", "588000", "512760", "513180"]
                     or c_sec in ["semiconductor", "star_50", "hstech"]
+                    or c_ac in ("科技成长进攻", "新兴产业成长", "港股科技")
                 )
                 if is_tech:
                     high_vol_tech_mv += c_mv
@@ -3040,30 +3197,66 @@ class ActiveRiskSentry:
 
             if high_vol_tech_mv > 0.0:
                 tech_ratio = high_vol_tech_mv / total_portfolio_mv
+                tech_weighted_pnl_pct = (
+                    sum(float(x.get("market_value", 0.0)) * float(x.get("pnl_pct", 0.0) or 0.0) for x in high_vol_tech_items)
+                    / max(1.0, high_vol_tech_mv)
+                )
                 if tech_ratio > 0.35:
                     excess_tech_mv = (tech_ratio - 0.35) * total_portfolio_mv
                     top_tech_item = max(high_vol_tech_items, key=lambda x: x.get("market_value", 0.0)) if high_vol_tech_items else None
                     top_tech_code = top_tech_item["code"] if top_tech_item else ""
                     top_tech_name = top_tech_item["name"] if top_tech_item else "高波科技标的"
                     tp_tech_ratio = round(min(0.50, excess_tech_mv / max(1.0, top_tech_item["market_value"])), 2) if top_tech_item else 0.30
+                    is_cluster_drawdown = tech_weighted_pnl_pct <= -10.0
 
                     alerts.append({
-                        "level": "yellow",
+                        "level": "red" if is_cluster_drawdown else "yellow",
                         "dimension": "同类集中度与单基上限",
-                        "title": f"【高波科技行业暴露超标】高波科技赛道占比 {tech_ratio*100:.1f}% 超过 35.0% 上限",
-                        "desc": f"组合在高波科技成长赛道 (含 {', '.join(high_vol_tech_funds[:3])}) 的合计敞口达到 ¥{high_vol_tech_mv:,.2f} ({tech_ratio*100:.1f}%)，"
-                                f"超出 35.0% 行业暴露上限 (超配 ¥{excess_tech_mv:,.2f})！科技板块高 Beta 属性在行情震荡回踩时将加剧组合波动。",
-                        "action": f"建议启动行业平衡平移：将超配的 ¥{excess_tech_mv:,.2f} 科技敞口平移至低波红利 (005561) 或纯债固收 (002351) 压舱石，实现平滑降波。",
+                        "title": (
+                            f"【科技/AI集群高集中且深回撤预警】高波科技集群占比 {tech_ratio*100:.1f}%，加权回撤 {tech_weighted_pnl_pct:.1f}%"
+                            if is_cluster_drawdown
+                            else f"【高波科技行业暴露超标】高波科技赛道占比 {tech_ratio*100:.1f}% 超过 35.0% 上限"
+                        ),
+                        "desc": (
+                            f"组合在科技/半导体/AI 集群 (含 {', '.join(high_vol_tech_funds[:4])}) 的合计敞口达到 ¥{high_vol_tech_mv:,.2f} ({tech_ratio*100:.1f}%)，"
+                            f"超出 35.0% 行业暴露上限 (超配 ¥{excess_tech_mv:,.2f})"
+                            + (f"，且该集群整体已出现 {tech_weighted_pnl_pct:.1f}% 深度回撤，同源高 Beta 下行共振风险显著！" if is_cluster_drawdown else "！科技板块高 Beta 属性在行情震荡回踩时将加剧组合波动。")
+                        ),
+                        "action": f"建议启动行业平衡平移：暂停向同质化科技/AI 标的追加仓位，逢反弹将超配的 ¥{excess_tech_mv:,.2f} 科技敞口平移至低波红利 (005561) 或纯债固收 (002351) 压舱石。",
                         "action_type": "rebalance_sector_exposure",
                         "sector": "高波科技成长",
                         "sector_mv": high_vol_tech_mv,
                         "ratio": tech_ratio,
+                        "cluster_pnl_pct": round(tech_weighted_pnl_pct, 2),
                         "excess_amount": excess_tech_mv,
                         "fund_code": top_tech_code,
                         "fund_name": top_tech_name,
                         "target_shield_code": "005561",
                         "take_profit_ratio": tp_tech_ratio,
                     })
+
+            # 2B. 红利/高股息主题集中度预警 (合计占比 > 30%)
+            div_theme_items = [
+                it for it in normalized_items
+                if (it.get("asset_class") in ("A股红利低波", "A股红利高股息"))
+                or any(k in str(it.get("name", "")) for k in ["红利", "高股息"])
+            ]
+            div_theme_mv = sum(float(x.get("market_value", 0.0) or 0.0) for x in div_theme_items)
+            if div_theme_mv > 0.0 and (div_theme_mv / total_portfolio_mv) > 0.30:
+                div_ratio = div_theme_mv / total_portfolio_mv
+                div_sample = "、".join(f"{x['name']}({x['code']})" for x in sorted(div_theme_items, key=lambda y: y["market_value"], reverse=True)[:3])
+                alerts.append({
+                    "level": "yellow",
+                    "dimension": "主题集中度",
+                    "title": f"【红利高股息主题集中度预警】合计占比达 {div_ratio*100:.1f}% (>30%主题红线)",
+                    "desc": f"组合持有 {len(div_theme_items)} 只红利/高股息主题基金（含 {div_sample}），合计 ¥{div_theme_mv:,.2f}（占比 {div_ratio*100:.1f}%），超过 30% 单一风格集中度红线，风格切换期存在集中回撤风险。",
+                    "action": "建议控制红利主题总权重在 30% 以内，将超配仓位向纯债、宽基或低相关海外资产适度分散。",
+                    "action_type": "rebalance_sector",
+                    "theme": "红利高股息",
+                    "theme_mv": round(div_theme_mv, 2),
+                    "ratio": round(div_ratio, 4),
+                    "fund_count": len(div_theme_items),
+                })
 
             # 3. 尾盘 14:45 折溢价套利机会巡检
             try:
@@ -3123,41 +3316,50 @@ class ActiveRiskSentry:
             pass
 
         # -------------------------------------------------------------
-        # 维度 12: 跨境 QDII 溢价与外汇期货锁汇成本套利机会巡检 (G14 实装)
+        # 维度 12: 未锁汇人民币 QDII 双向汇率风险提示（严禁单边“锁汇增厚报喜”刷屏）
         # -------------------------------------------------------------
         try:
-            holding_codes_set = {it.get("code") for it in normalized_items if it.get("code")}
-            qdii_targets = []
+            qdii_items: List[Dict[str, Any]] = []
+            seen_qdii_codes = set()
             for it in normalized_items:
-                c = it.get("code")
-                n = it.get("name", "")
-                if not c:
+                c = str(it.get("code") or "").strip()
+                n = str(it.get("name") or "")
+                ac = str(it.get("asset_class") or "")
+                if not c or c in seen_qdii_codes:
                     continue
-                if c in ("050025", "513500", "000834", "017436", "017437", "513100", "008888", "014543", "512760", "159941"):
-                    qdii_targets.append(c)
-                elif any(k in n for k in ["标普", "纳指", "纳斯达克", "QDII", "美股", "海外"]):
-                    qdii_targets.append(c)
-            qdii_targets = list(dict.fromkeys(qdii_targets))
-            if qdii_targets:
-                from portfolio_manager import PortfolioManager
-                qdii_arb_rep = PortfolioManager.evaluate_all_qdii_fx_arbitrage(
-                    candidate_codes=qdii_targets,
-                    spot_usdcnh=snapshot.get("spot_usdcnh")
+                is_qdii = (
+                    c in ("050025", "513500", "000834", "017436", "017437", "513100", "159941", "017641", "006075", "040046", "270042", "096001", "008401")
+                    or any(k in n for k in ["标普", "纳指", "纳斯达克", "QDII", "美股", "海外"])
+                    or ac in ("美股海外对冲", "海外成熟股票", "全球配置")
                 )
-                for q_item in qdii_arb_rep.get("results", []):
-                    if q_item.get("is_arbitrage_viable"):
-                        alerts.append({
-                            "level": "green_notice",
-                            "dimension": "跨市场汇率锁汇套利",
-                            "title": f"【跨市场锁汇增厚】{q_item['fund_name']} 真实到手收益增厚 +{q_item['net_yield_enhancement_bps']:.1f} bps",
-                            "desc": f"标的跨境溢价 +{q_item['qdii_premium_pct']:.2f}%，远期锁汇成本 {q_item['period_hedging_cost_pct']:.2f}%，真实到手收益增厚 +{q_item['net_yield_enhancement_bps']:.1f} bps，锁汇套利具有高可行性！",
-                            "action": q_item["recommendation"],
-                            "action_type": "fx_hedged_arbitrage",
-                            "fund_code": q_item["fund_code"],
-                            "fund_name": q_item["fund_name"],
-                            "net_yield_enhancement_bps": q_item["net_yield_enhancement_bps"],
-                            "is_arbitrage_viable": True,
-                        })
+                # 排除已显式标注人民币对冲/锁汇的份额
+                is_hedged_share = any(k in n for k in ["对冲", "锁汇", "人民币对冲"])
+                if is_qdii and not is_hedged_share:
+                    seen_qdii_codes.add(c)
+                    qdii_items.append(it)
+
+            if qdii_items:
+                qdii_total_mv = round(sum(float(x.get("market_value", 0.0) or 0.0) for x in qdii_items), 2)
+                qdii_ratio = (qdii_total_mv / total_portfolio_mv) if total_portfolio_mv > 0.0 else 0.0
+                qdii_sample = "、".join(
+                    f"{x['name']}({x['code']})"
+                    for x in sorted(qdii_items, key=lambda y: float(y.get("market_value", 0.0) or 0.0), reverse=True)[:4]
+                )
+                alerts.append({
+                    "level": "yellow" if qdii_ratio >= 0.25 else "green_notice",
+                    "dimension": "跨境汇率风险",
+                    "title": f"【未锁汇QDII双向汇率风险提示】持有 {len(qdii_items)} 只人民币计价 QDII（合计 ¥{qdii_total_mv:,.2f}，占 {qdii_ratio*100:.1f}%）",
+                    "desc": (
+                        f"组合持有 {len(qdii_items)} 只未锁汇人民币计价 QDII 基金（含 {qdii_sample}），敞口同时承受海外资产波动与 USD/CNY 双向汇率波动："
+                        "若人民币升值将产生净值汇兑回撤，若人民币贬值则产生汇兑增厚；场外零售投资者无法低成本零滑点锁汇，请勿将其视为单边无风险套利。"
+                    ),
+                    "action": "建议控制未锁汇 QDII 总敞口在合理区间，结合人民币汇率周期与海外资产估值分批配置。",
+                    "action_type": "qdii_fx_risk_notice",
+                    "qdii_count": len(qdii_items),
+                    "qdii_total_mv": qdii_total_mv,
+                    "qdii_ratio": round(qdii_ratio, 4),
+                    "qdii_codes": [x["code"] for x in qdii_items],
+                })
         except Exception:
             pass
 
@@ -3206,6 +3408,7 @@ class ActiveRiskSentry:
             "alerts": alerts,
             "summary": "主动风控巡检全通" if all_passed else f"发现 {len(alerts)} 项风险与提示项",
             "correlation_mutation": corr_eval,
+            "locked_holdings_summary": locked_holdings_summary,
         }
 
         # 持久化落盘至 data/portfolio_watchdog.json
@@ -3434,7 +3637,7 @@ class SmartExecutionDCAEngine:
             "510880": "csindex_H00922.parquet", "000922": "csindex_H00922.parquet",
             "011612": "indices/000688.SH.parquet", "011613": "indices/000688.SH.parquet",
             "588000": "indices/000688.SH.parquet", "000688": "indices/000688.SH.parquet",
-            "002351": "csindex_H11009.parquet", "002352": "csindex_H11009.parquet",
+            "002351": "csindex_H11009.parquet", "017420": "csindex_H11009.parquet",
             "018756": "csindex_H11009.parquet", "018757": "csindex_H11009.parquet",
             "511010": "csindex_H11009.parquet",
             "000216": "indices/AU9999.SGE.parquet", "000217": "indices/AU9999.SGE.parquet",
@@ -3442,7 +3645,7 @@ class SmartExecutionDCAEngine:
             "510050": "indices/000016.SH.parquet", "000016": "indices/000016.SH.parquet",
             "007339": "csindex_H00300.parquet", "110020": "csindex_H00300.parquet",
             "510300": "csindex_H00300.parquet", "000300": "csindex_H00300.parquet",
-            "000478": "csindex_H00905.parquet", "001053": "csindex_H00905.parquet",
+            "000478": "csindex_H00905.parquet", "006382": "csindex_H00905.parquet",
             "510500": "csindex_H00905.parquet",
             "004194": "csindex_H00852.parquet", "016634": "csindex_H00852.parquet",
             "512100": "csindex_H00852.parquet",
@@ -3482,7 +3685,7 @@ class SmartExecutionDCAEngine:
             try:
                 df_mat = pd.read_parquet(mat_path)
                 target_col = "H00300"
-                if any(k in fn for k in ["纯债", "固收", "裕祥", "双债", "存单", "理财"]) or clean_code in ("002351", "002352", "018756", "018757", "511010"):
+                if any(k in fn for k in ["纯债", "固收", "裕祥", "双债", "存单", "理财"]) or clean_code in ("002351", "017420", "018756", "018757", "511010"):
                     target_col = "H11009"
                 elif any(k in fn for k in ["黄金", "AU", "金ETF"]) or clean_code in ("000216", "000217", "518880"):
                     target_col = "AU9999"
@@ -3492,7 +3695,7 @@ class SmartExecutionDCAEngine:
                     target_col = "H00922"
                 elif any(k in fn for k in ["科创", "半导体", "芯片", "集成电路"]) or clean_code in ("011612", "011613", "008888", "013841", "013840"):
                     target_col = "STAR50_STITCH"
-                elif any(k in fn for k in ["标普", "纳指", "纳斯达克", "海外", "美股", "QDII"]) or clean_code in ("050025", "017436", "017437", "001071"):
+                elif any(k in fn for k in ["标普", "纳指", "纳斯达克", "海外", "美股", "QDII"]) or clean_code in ("050025", "006075", "017436", "017437", "017641", "019305", "040046", "270042"):
                     target_col = "SPX_CNY"
                 elif any(k in fn for k in ["500", "医药", "医疗"]):
                     target_col = "H00905"
@@ -4268,7 +4471,7 @@ def compute_ten_dimension_votes(
 
     # 数据有效性/新鲜度探测：若未传入有效字段或超3个交易日陈旧，触发中立化门禁 (delta_pct = 0.0)
     from datetime import datetime as _dt_fresh
-    _snap_date_str = str(snap.get("date") or snap.get("as_of_date") or "").strip()[:10]
+    _snap_date_str = str(snap.get("date") or snap.get("as_of_date") or snap.get("latest_date") or snap.get("trade_date") or "").strip()[:10]
     _is_macro_stale = False
     if _snap_date_str:
         try:
@@ -4737,6 +4940,8 @@ def compute_ten_dimension_votes(
         verdict = "🛡️ 回撤硬性降仓防御"
     elif drawdown_derisk == "soft":
         verdict = "🛡️ 回撤预警控仓"
+    elif valid_count < 4:
+        verdict = "数据过期/有效维度不足（已中立化）"
     elif bear_damping_applied:
         verdict = "熊市左侧审慎蓄力"
     elif effective_vote_count == 0:
@@ -4747,6 +4952,8 @@ def compute_ten_dimension_votes(
         verdict = "防守防御"
     else:
         verdict = "稳健攻防"
+
+    vote_status = "degraded_stale" if valid_count < 4 else "ok"
 
     equity_tilt = round((target_equity - base_equity) / 100.0, 4)
     suggested_equity_ratio = round(target_equity / 100.0, 4)
@@ -4783,8 +4990,10 @@ def compute_ten_dimension_votes(
             "effective_votes": effective_vote_count,
             "valid_dimensions": valid_count,
             "total_score": total_score,
-            "verdict": verdict
+            "verdict": verdict,
+            "status": vote_status,
         },
+        "status": vote_status,
         "causal_formula": causal_formula,
         "target_equity_pct": target_equity,
         "target_defensive_pct": target_defensive,
