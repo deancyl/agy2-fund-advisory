@@ -1,12 +1,13 @@
 # Wind 量化投顾系统持续进化日志 (PROGRESS_LOG.md)
 
 ## 世代版本概览
-- 当前版本：**v2.9.5 (实盘持仓扩展净值湖仓 100% 覆盖根治 × 批量持有天数校准全链路三端升级)**
-- 最新进展（2026-12-28）：
-  - **实盘持仓历史净值湖仓根治**：新增 `user_holdings_lakehouse.py`（`.gitignore` 隔离 `data/processed/user_holdings_nav_matrix.parquet` + `user_holdings_nav_meta.json`，绝不污染公开 269 基种子），通过东财 `pingzhongdata` 并发补齐实盘持仓真实历史复权净值（严格零 `bfill()`），统一接入 `private_advice_auditor` / `portfolio_manager` / `strategy_bridge` / `advisory_engine` / `run_daily_forward_tracker` 及 `POST /api/v1/lakehouse/sync_holdings_nav`，实测 52 只真实持仓覆盖率由 `7.69%` 跃升至 `100.0%`（4.64s）。
-  - **持仓天数体验全链路三端打通**：新增 `holding_age_service.py` 与 Python + Rust `POST /api/v1/holdings/bulk_holding_days`（写前冷备、零篡改份额/成本、支持 `only_under_days` 与 `apply_all_live`），补齐 `/api/v1/overview` 与 `/api/v1/rebalance` 占位锁仓诊断；前端新增 `BulkHoldingDaysModal.tsx` 并升级 `DataCenterModal` / `HoldingsPage` / `RebalancePage` / `PrivateFourDimAuditCard`。
-  - **门禁验证**：新增 `test_v295_user_holdings_lakehouse.py` 与 `test_v295_holding_age_ux_and_api.py` 并合入 CI；4/4 只读哈希、87 项 Python 测试、Web 构建与 Rust 实包 15/15 测试全绿。
+- 当前版本：**v2.9.6 (调仓四项根治修复 × 多维投顾文字分析建议 × 操作级人文关怀语录)**
+- 最新进展（2026-12-29）：
+  - **调仓核心逻辑与安全四项根治**：① 消除 `strategy_bridge.py` 资金池 `(¥1, ¥10]` 裁剪死区并实现全局严格「先卖后买」排序与 `cheat_sheet_text` 段落换行保留；② 清理 `api_server.py` 全部硬编码单一二级债基锚点及漏传 `pm/tier` 调用，修正二级债基品类误标，落地湖仓开放申购/无限额/无锁定期「中短债 + 利率纯债」双核补债分散（Python + Android Rust 双端对齐，且 Rust `existing_bond` 增补锁定期与暂停申购校验）；③ 优化 `_target_weights_for_ledger` 专户与高档位（C4/C5）单基超配资金流向，纯海外/QDII 及高弹性主题专户不再无条件向国内债基倾倒；④ C→A 换仓接入 `fund_trading_rules.parquet` 真实申购费率与销售服务费精算（实测回本 >12 个月自动拦截，并提示银行非 1 折原价与在途踏空风险），修复 `RebalancePage.tsx` 拦截理由字段映射 Bug。
+  - **多维文字分析建议与操作级人文关怀**：新增 `AGY2_FundAdvisory/rebalance_narrative.py`，为 `/api/v1/rebalance` 注入 4 维结构化投顾研判 `advisory_narrative`（宏观利率面含沪深 300 异常 PE/ERP 口径防呆降权、量化风险平价面、基本面费率侦测面、消息面与 15:00 尾盘/QDII 纪律）及 5 类操作情境语录 `operation_care_quote`（同步展示于前端有操作态卡片与 `cheat_sheet_text` 末尾）。
+  - **门禁验证**：新增 `tests/test_rebalance_audit_fixes.py` 并合入 CI；4/4 只读哈希、38 项 Python 测试、Web 构建（0 error）与 Android Rust 实包 15/15 测试全绿。
 - 历史版本基线：
+  - **v2.9.5**（2026-12-28）：实盘持仓扩展净值湖仓 100% 覆盖根治（`user_holdings_lakehouse.py`）× 批量持有天数校准全链路三端升级（`holding_age_service.py` + `BulkHoldingDaysModal` + Rust 对齐）。
   - **v2.9.4**（2026-12-25）：真实持仓四维回检闭环 × OCR 批量去重提速 × 买方交易安全硬闸门 × 双轨风控与 Android Rust 同步。
   - **v2.9.3**（2026-12-24）：全量静态审计复核修复（Docker 探针/RFC1918/构建瘦身/DuckDB 与 SQLite 句柄/原子写盘/前端按需分包）。
   - **v2.9.2**（2026-12-23）：前瞻实盘验真尺子全自动校准（NAS cron `30 6 * * 2-6`、基准 `930609/SPX_CNY` 自动级联回填、`ten_dim_score` 取键修复、QDII `last_known_navs` 无损补齐、CI90 非退化门槛 `max(10, 2*block_size)`）。

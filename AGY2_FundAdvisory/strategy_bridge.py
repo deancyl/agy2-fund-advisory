@@ -98,7 +98,7 @@ INDEX_TO_FUND_MAP: Dict[str, Dict[str, Any]] = {
         "share_class": "A",
         "company": "易方达基金",
         "role": "BOND_SHIELD",
-        "role_desc": "纯债稳健避风港压舱石"
+        "role_desc": "稳健二级债基压舱石（固收+底仓）"
     },
     "SPX_CNY": {
         "fund_code": "050025",
@@ -340,10 +340,10 @@ SECTOR_FUND_SELECTION_BY_TIER: Dict[str, Dict[str, Dict[str, Any]]] = {
             "sector_name": "纯债稳健压舱石赛道 (首选底仓)",
             "champion_code": "002351",
             "champion_name": "易方达裕祥回报债券A",
-            "champion_reason": "百亿级纯债旗舰，历史回撤极低仅 -2.1%，票息累积扎实，大熊市避险压舱第一首选。",
+            "champion_reason": "百亿级稳健二级债基（固收+底仓），历史回撤控制优秀，票息与转债/少量权益增强兼顾。",
             "target_weight_pct": 50.0,
             "alternatives": [
-                {"code": "002351", "name": "易方达裕祥回报债券A (冠军)", "share_class": "A", "tag": "百亿纯债旗舰 / 回撤极小"},
+                {"code": "002351", "name": "易方达裕祥回报债券A (冠军)", "share_class": "A", "tag": "百亿二级债基旗舰 / 固收+底仓"},
                 {"code": "000086", "name": "南方稳利1年持有期债券A", "share_class": "A", "tag": "高信用等级债券标杆"},
                 {"code": "018757", "name": "睿远稳益增强30天持有C", "share_class": "C", "tag": "稀缺限购稳健债基"},
                 {"code": "017420", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
@@ -363,12 +363,12 @@ SECTOR_FUND_SELECTION_BY_TIER: Dict[str, Dict[str, Dict[str, Any]]] = {
             "target_weight_pct": 20.0,
             "alternatives": [
                 {"code": "000086", "name": "南方稳利1年持有期债券A (冠军)", "share_class": "A", "tag": "高信用等级纯债标杆"},
-                {"code": "002351", "name": "易方达裕祥回报债券A", "share_class": "A", "tag": "百亿纯债旗舰"},
+                {"code": "002351", "name": "易方达裕祥回报债券A", "share_class": "A", "tag": "百亿二级债基旗舰"},
                 {"code": "018757", "name": "睿远稳益增强30天持有C", "share_class": "C", "tag": "稀缺限购稳健债基"},
                 {"code": "017420", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
             ],
             "top_alternatives": [
-                {"code": "002351", "name": "易方达裕祥回报债券A", "share_class": "A", "tag": "百亿纯债旗舰"},
+                {"code": "002351", "name": "易方达裕祥回报债券A", "share_class": "A", "tag": "百亿二级债基旗舰"},
                 {"code": "018757", "name": "睿远稳益增强30天持有C", "share_class": "C", "tag": "稀缺限购稳健债基"},
                 {"code": "017420", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
             ]
@@ -418,10 +418,10 @@ SECTOR_FUND_SELECTION_BY_TIER: Dict[str, Dict[str, Dict[str, Any]]] = {
             "sector_name": "纯债稳健固收压舱石赛道",
             "champion_code": "002351",
             "champion_name": "易方达裕祥回报债券A",
-            "champion_reason": "百亿级纯债旗舰，历史回撤极低仅 -2.1%，票息累积扎实，大熊市避险压舱第一首选。",
+            "champion_reason": "百亿级稳健二级债基（固收+底仓），历史回撤控制优秀，票息与转债/少量权益增强兼顾。",
             "target_weight_pct": 35.0,
             "alternatives": [
-                {"code": "002351", "name": "易方达裕祥回报债券A (冠军)", "share_class": "A", "tag": "百亿纯债旗舰 / 回撤极小"},
+                {"code": "002351", "name": "易方达裕祥回报债券A (冠军)", "share_class": "A", "tag": "百亿二级债基旗舰 / 固收+底仓"},
                 {"code": "000086", "name": "南方稳利1年持有期债券A", "share_class": "A", "tag": "高信用等级债券标杆"},
                 {"code": "018757", "name": "睿远稳益增强30天持有C", "share_class": "C", "tag": "稀缺限购稳健债基"},
                 {"code": "017420", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
@@ -575,7 +575,7 @@ SECTOR_FUND_SELECTION_BY_TIER: Dict[str, Dict[str, Dict[str, Any]]] = {
             "champion_reason": "百亿级公募稳健纯债旗舰，历史回撤极低仅 -2.1%，票息累积扎实，大熊市避险压舱第一首选。",
             "target_weight_pct": 12.0,
             "alternatives": [
-                {"code": "002351", "name": "易方达裕祥回报债券A (冠军)", "share_class": "A", "tag": "百亿纯债旗舰 / 回撤极小"},
+                {"code": "002351", "name": "易方达裕祥回报债券A (冠军)", "share_class": "A", "tag": "百亿二级债基旗舰 / 固收+底仓"},
                 {"code": "000086", "name": "南方稳利1年持有期债券A", "share_class": "A", "tag": "高信用等级债券标杆"},
                 {"code": "018757", "name": "睿远稳益增强30天持有C", "share_class": "C", "tag": "稀缺限购稳健债基"},
                 {"code": "017420", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购费满30天免赎债基"}
@@ -691,7 +691,7 @@ SECTOR_FUND_SELECTION_BY_TIER: Dict[str, Dict[str, Dict[str, Any]]] = {
             "champion_reason": "百亿级公募纯债旗舰，保留适度固收流动性垫以备逢低补仓加码成长。",
             "target_weight_pct": 8.0,
             "alternatives": [
-                {"code": "002351", "name": "易方达裕祥回报债券A (冠军)", "share_class": "A", "tag": "百亿纯债旗舰"},
+                {"code": "002351", "name": "易方达裕祥回报债券A (冠军)", "share_class": "A", "tag": "百亿二级债基旗舰"},
                 {"code": "000086", "name": "南方稳利1年持有期债券A", "share_class": "A", "tag": "高信用等级纯债标杆"},
                 {"code": "018757", "name": "睿远稳益增强30天持有C", "share_class": "C", "tag": "稀缺稳健固收增强"},
                 {"code": "017420", "name": "易方达裕祥回报债券C", "share_class": "C", "tag": "0申购满30天免赎债基"}
@@ -3962,6 +3962,148 @@ class StrategyBridge:
             pass
         return any(k in n for k in ("港股通", "港股", "恒生", "恒科", "沪港深", "中概"))
 
+    _TRADING_RULES_CACHE: Dict[str, Any] = {"key": None, "data": {}}
+    _SHORT_MED_BOND_POOL: Tuple[str, ...] = ("006668", "016717", "007901")
+    _PURE_RATE_BOND_POOL: Tuple[str, ...] = ("003407", "006043", "007540")
+
+    @classmethod
+    def _load_trading_rules_map(cls) -> Dict[str, Dict[str, Any]]:
+        """懒加载并缓存 data/master/fund_trading_rules.parquet，按路径+mtime自动失效。"""
+        cand_paths = [
+            runtime_paths.get_data_dir() / "master" / "fund_trading_rules.parquet",
+            Path(__file__).resolve().parent.parent / "data" / "master" / "fund_trading_rules.parquet",
+        ]
+        target_path: Optional[Path] = None
+        for p in cand_paths:
+            if p.exists():
+                target_path = p
+                break
+        if target_path is None:
+            return {}
+        try:
+            mtime = target_path.stat().st_mtime
+        except Exception:
+            mtime = 0.0
+        cache_key = (str(target_path.resolve()), mtime)
+        if cls._TRADING_RULES_CACHE.get("key") == cache_key:
+            return cls._TRADING_RULES_CACHE.get("data") or {}
+        rules: Dict[str, Dict[str, Any]] = {}
+        try:
+            cols = [
+                "symbol",
+                "fund_name",
+                "fund_type",
+                "purchase_status",
+                "daily_limit_amount",
+                "discount_purchase_fee_pct",
+                "est_sales_service_fee",
+                "is_purchase_allowed",
+            ]
+            df = pd.read_parquet(target_path)
+            use_cols = [c for c in cols if c in df.columns]
+            if "symbol" in use_cols:
+                for row in df[use_cols].itertuples(index=False):
+                    rec = row._asdict()
+                    code = str(rec.get("symbol") or "").strip().zfill(6)
+                    if not code or code == "000000":
+                        continue
+                    def _safe_float(v: Any) -> Optional[float]:
+                        try:
+                            if v is None or pd.isna(v):
+                                return None
+                            return float(v)
+                        except Exception:
+                            return None
+                    rules[code] = {
+                        "fund_name": str(rec.get("fund_name") or "").strip(),
+                        "fund_type": str(rec.get("fund_type") or "").strip(),
+                        "purchase_status": str(rec.get("purchase_status") or "").strip(),
+                        "daily_limit_amount": _safe_float(rec.get("daily_limit_amount")),
+                        "discount_purchase_fee_pct": _safe_float(rec.get("discount_purchase_fee_pct")),
+                        "est_sales_service_fee": _safe_float(rec.get("est_sales_service_fee")),
+                        "is_purchase_allowed": bool(rec.get("is_purchase_allowed", True)),
+                    }
+        except Exception:
+            rules = {}
+        cls._TRADING_RULES_CACHE = {"key": cache_key, "data": rules}
+        return rules
+
+    @classmethod
+    def _is_eligible_open_bond_candidate(cls, code: str, fund_name: str = "") -> bool:
+        c = str(code or "").strip().zfill(6)
+        rules = cls._load_trading_rules_map()
+        rule = rules.get(c, {})
+        fname = fund_name or str(rule.get("fund_name") or "")
+        if infer_lock_period_days(c, fname) > 0:
+            return False
+        status = str(rule.get("purchase_status") or "")
+        if ("暂停" in status) or ("封闭" in status) or (rule and not rule.get("is_purchase_allowed", True)):
+            return False
+        d_lim = rule.get("daily_limit_amount")
+        if d_lim is not None and d_lim < 10000.0:
+            return False
+        sec = cls._inspect_fund_quota_and_aum(c, fname)
+        if sec.get("is_suspended") or float(sec.get("daily_limit", 1e11) or 0.0) < 10000.0:
+            return False
+        return True
+
+    @classmethod
+    def select_primary_bond_anchor(cls) -> str:
+        """返回首选开放申购、无限额、无锁定期的 A 类中短债/纯债锚点（替代硬编码 002351）。"""
+        for code in cls._SHORT_MED_BOND_POOL + cls._PURE_RATE_BOND_POOL:
+            if cls._is_eligible_open_bond_candidate(code):
+                return code
+        return "006668"
+
+    @classmethod
+    def select_diversified_bond_anchors(
+        cls,
+        tier: str = "C3",
+        rem_weight: float = 0.20,
+        existing_bond_codes: Optional[List[str]] = None,
+    ) -> Dict[str, float]:
+        """
+        基于湖仓交易规则筛选开放申购、无限额、无锁定期的 A 类纯债/中短债分散配置：
+        - 避免单一集中于二级债基 002351；
+        - 当补债权重 >= 10% 时，自动在中短债与利率/纯债之间分散配置（最多 2 只）。
+        """
+        rem = max(0.0, float(rem_weight or 0.0))
+        if rem <= 1e-6:
+            return {}
+        tier_u = str(tier or "C3").upper()
+        rules = cls._load_trading_rules_map()
+
+        eligible_existing: List[str] = []
+        for raw_c in (existing_bond_codes or []):
+            cc = str(raw_c or "").strip().zfill(6)
+            if cc and cc not in eligible_existing and cls._is_eligible_open_bond_candidate(cc):
+                eligible_existing.append(cc)
+
+        short_med = next((c for c in cls._SHORT_MED_BOND_POOL if cls._is_eligible_open_bond_candidate(c)), None)
+        pure_rate = next((c for c in cls._PURE_RATE_BOND_POOL if cls._is_eligible_open_bond_candidate(c)), None)
+
+        if len(eligible_existing) >= 2:
+            w1 = round(rem * 0.5, 6)
+            return {eligible_existing[0]: w1, eligible_existing[1]: round(rem - w1, 6)}
+
+        if len(eligible_existing) == 1:
+            ex0 = eligible_existing[0]
+            if rem >= 0.15:
+                ex_type = str(rules.get(ex0, {}).get("fund_type") or "")
+                partner = pure_rate if ("短债" in ex_type or ex0 in cls._SHORT_MED_BOND_POOL) else short_med
+                if partner and partner != ex0:
+                    w1 = round(rem * 0.55, 6)
+                    return {ex0: w1, partner: round(rem - w1, 6)}
+            return {ex0: round(rem, 6)}
+
+        # 无合适存量可买债基：按档位在中短债 + 利率/纯债之间分散
+        if rem >= 0.10 and short_med and pure_rate and short_med != pure_rate:
+            short_share = 0.55 if tier_u in ("C1", "C2") else 0.50
+            w_short = round(rem * short_share, 6)
+            return {short_med: w_short, pure_rate: round(rem - w_short, 6)}
+        primary = short_med or pure_rate or "006668"
+        return {primary: round(rem, 6)}
+
     @staticmethod
     def _inspect_fund_quota_and_aum(code: str, fund_name: str = "") -> Dict[str, Any]:
         """
@@ -3988,14 +4130,38 @@ class StrategyBridge:
         except Exception:
             disk_meta = {}
 
-        status_str = str(quota_info.get("status") or disk_meta.get("purchase_status") or "").strip()
+        rule_info: Dict[str, Any] = {}
+        try:
+            rule_info = StrategyBridge._load_trading_rules_map().get(c, {}) or {}
+        except Exception:
+            rule_info = {}
+
+        status_str = str(
+            quota_info.get("status")
+            or disk_meta.get("purchase_status")
+            or rule_info.get("purchase_status")
+            or ""
+        ).strip()
         raw_lim = quota_info.get("daily_limit")
+        if raw_lim is None:
+            raw_lim = rule_info.get("daily_limit_amount")
         if raw_lim is None:
             raw_lim = meta_p.get("daily_limit", 1e11)
         try:
             daily_limit = float(raw_lim if raw_lim is not None else 1e11)
         except Exception:
             daily_limit = 1e11
+        rule_lim = rule_info.get("daily_limit_amount")
+        if rule_lim is not None:
+            try:
+                rl_f = float(rule_lim)
+                if rl_f < daily_limit:
+                    daily_limit = rl_f
+            except Exception:
+                pass
+        rule_status = str(rule_info.get("purchase_status") or "").strip()
+        if rule_status and (("暂停" in rule_status) or ("封闭" in rule_status)) and ("暂停" not in status_str and "封闭" not in status_str):
+            status_str = rule_status
 
         # 精确解析单基规模（单位：百万元）：兼容 aum_million / scale_million / aum(亿元)
         aum_million = 500.0
@@ -4135,10 +4301,32 @@ class StrategyBridge:
             is_locked = bool(lp_days_c > 0 and h_days < lp_days_c)
             has_lock_period = bool(lp_days > 0)
 
-            fee_rate = 0.0025 if "债" in (a_info.get("c_name") or fn) else 0.004
+            rules_map = cls._load_trading_rules_map()
+            a_rule = rules_map.get(a_code, {})
+            c_rule = rules_map.get(code, {})
+
+            raw_c_sales = c_rule.get("est_sales_service_fee")
+            if raw_c_sales is not None and raw_c_sales > 0.0:
+                fee_rate = float(raw_c_sales) / 100.0
+            else:
+                fee_rate = 0.0025 if "债" in (a_info.get("c_name") or fn) else 0.004
             est_save = round(mv * fee_rate, 2)
-            discounted_fee_rate = 0.0012  # 1 折申购补差费率默认 0.12%
-            full_fee_rate = 0.012         # 原价申购费率参考（如银行渠道 1.20%）
+
+            raw_a_disc = a_rule.get("discount_purchase_fee_pct")
+            if raw_a_disc is not None and raw_a_disc >= 0.0:
+                discounted_fee_rate = float(raw_a_disc) / 100.0
+                fee_source = "fund_trading_rules"
+            else:
+                discounted_fee_rate = 0.0012  # 缺省 1 折申购补差费率 0.12%
+                fee_source = "default_estimate"
+
+            # 银行渠道（如招行）常见非1折原价申购费参考：若实测费率本身已 >=0.80%（无1折优惠），直接采用实测费率
+            if discounted_fee_rate >= 0.008:
+                full_fee_rate = discounted_fee_rate
+            else:
+                default_full = 0.008 if "债" in (a_name or fn) else 0.012
+                full_fee_rate = min(0.015, max(discounted_fee_rate * 10.0, default_full))
+
             est_fee = round(mv * discounted_fee_rate, 2)
             full_fee_est = round(mv * full_fee_rate, 2)
             payback_months_discounted = round((est_fee / est_save) * 12.0, 1) if est_save > 0 else 999.0
@@ -4183,14 +4371,27 @@ class StrategyBridge:
             if a_sec["liquidation_risk"] or c_sec["liquidation_risk"] or min_aum_m < 50.0:
                 hard_block_reasons.append(f"迷你清盘高危基(规模约{min_aum_m:.1f}百万元<5000万清盘警戒线)")
 
-            caution = ""
-            if is_deep_loss or is_long_payback:
-                caution = "深度浮亏/回本周期过长，慎折腾"
-                soft_block_reasons.append(caution)
+            caution_parts: List[str] = []
+            if is_long_payback:
+                caution_parts.append(
+                    f"目标A类({a_code})实测申购费率 {discounted_fee_rate*100:.2f}%，转换回本需约 {payback_months_discounted:.1f} 个月（>12个月）"
+                )
+            if is_deep_loss:
+                caution_parts.append(f"当前深度浮亏 {pnl_pct:.2f}%（<-10%），慎折腾")
+            caution_detail = "；".join(caution_parts)
+            if caution_detail:
+                soft_block_reasons.append(caution_detail)
+            caution = "深度浮亏/回本周期过长，慎折腾" if (is_deep_loss or is_long_payback) else ""
 
             all_block_reasons = hard_block_reasons + soft_block_reasons
             auto_switch_blocked = bool(all_block_reasons)
             auto_switch_blocked_reason = "；".join(all_block_reasons)
+
+            channel_fee_warning = (
+                f"招行等传统银行渠道常见非1折申购费（按原价 {full_fee_rate*100:.2f}% 计约 ¥{full_fee_est:.2f}、回本约 {payback_months_full:.1f} 个月），"
+                "下单前请先核实渠道实际转换补差费率；若不支持0在途基金转换而改用先赎后买，将面临 T+1~T+3 在途踏空/波动风险。"
+            )
+            transit_risk_tip = "优先使用基金公司/代销「基金转换」实现0在途无缝衔接；若渠道仅支持先赎后买，需警惕 T+1~T+3 资金在途踏空风险。"
 
             if is_locked:
                 loss_tip = (
@@ -4202,11 +4403,11 @@ class StrategyBridge:
                 )
             elif is_in_loss:
                 loss_tip = (
-                    f"⚠️ 当前处于账面浮亏 {pnl_pct:.2f}%（约 -¥{abs(pnl):,.2f}），1折补差费约 ¥{est_fee:.2f}（回本约 {payback_months_discounted:.1f} 个月；原价1.2%约 ¥{full_fee_est:.2f}/回本 {payback_months_full:.1f} 月），建议确认长期持有再转换"
+                    f"⚠️ 当前处于账面浮亏 {pnl_pct:.2f}%（约 -¥{abs(pnl):,.2f}），实测申购费率 {discounted_fee_rate*100:.2f}% 约 ¥{est_fee:.2f}（回本约 {payback_months_discounted:.1f} 个月；银行非1折原价 {full_fee_rate*100:.2f}% 约 ¥{full_fee_est:.2f}/回本 {payback_months_full:.1f} 月），且需留意先赎后买在途踏空风险"
                 )
             else:
                 loss_tip = (
-                    f"🟢 已满30天免赎回费，1折转换补差费约 ¥{est_fee:.2f}（约 {payback_months_discounted:.1f} 个月回本；银行原价1.2%约 ¥{full_fee_est:.2f}/回本 {payback_months_full:.1f} 月）"
+                    f"🟢 已满30天免赎回费，实测申购费率 {discounted_fee_rate*100:.2f}% 约 ¥{est_fee:.2f}（约 {payback_months_discounted:.1f} 个月回本；招行等银行非1折原价 {full_fee_rate*100:.2f}% 约 ¥{full_fee_est:.2f}/回本 {payback_months_full:.1f} 月），优先走0在途转换防踏空"
                 )
 
             opps.append({
@@ -4231,12 +4432,15 @@ class StrategyBridge:
                 "full_fee_est": full_fee_est,
                 "payback_months_discounted": payback_months_discounted,
                 "payback_months_full": payback_months_full,
+                "fee_source": fee_source,
                 "caution": caution,
                 "auto_switch_blocked": auto_switch_blocked,
                 "hard_switch_blocked": bool(hard_block_reasons),
                 "auto_switch_blocked_reason": auto_switch_blocked_reason,
                 "is_dual_ac_held": is_dual,
                 "loss_caution_tip": loss_tip,
+                "channel_fee_warning": channel_fee_warning,
+                "transit_risk_tip": transit_risk_tip,
             })
 
         opps.sort(key=lambda x: x["market_value"], reverse=True)
@@ -4456,7 +4660,7 @@ class StrategyBridge:
                     released_tail_weight += w_rel
 
         if released_tail_weight > 0:
-            anchor_f = kwargs.get("core_anchor_code") or "002351"
+            anchor_f = kwargs.get("core_anchor_code") or cls.select_primary_bond_anchor()
             if anchor_f in target_weights_funds:
                 target_weights_funds[anchor_f] = round(target_weights_funds[anchor_f] + released_tail_weight, 4)
             elif target_weights_funds:
@@ -5273,7 +5477,7 @@ class StrategyBridge:
         )
         funding_gap = round(max(0.0, intended_total_buy - available_funding_pool), 2)
 
-        if scenario_mode == "standard" and funding_gap > 10.0:
+        if scenario_mode == "standard" and funding_gap > 1.0:
             c_switch_sell_pool = round(
                 sum(max(0.0, float(it["amount"]) - float(it.get("est_fee", 0.0))) for it in items if it.get("action") == "SELL" and it.get("is_c_replace")),
                 2,
@@ -5294,7 +5498,7 @@ class StrategyBridge:
             if other_funding_pool < 100.0 and blocked_intended_other_buys:
                 for it in blocked_intended_other_buys:
                     orig_amt = round(float(it.get("intended_buy_amount", 0.0) or 0.0), 2)
-                    if orig_amt > other_funding_pool + 10.0:
+                    if orig_amt > other_funding_pool + 1.0:
                         it["ideal_buy_amount"] = orig_amt
                         it["funding_blocked"] = True
                         gap_tip = (
@@ -5306,19 +5510,27 @@ class StrategyBridge:
                             it["safety_warning"] = (str(it.get("safety_warning") or "") + " ｜ " + gap_tip).strip(" ｜")
 
             # 若 C→A 买单总额超过 C→A 卖单回笼，则先对 C→A 买单按自身回笼等比校准
-            if c_switch_buy_raw > c_switch_sell_pool + 1.0 and c_switch_buy_raw > 0:
+            if c_switch_buy_raw > c_switch_sell_pool + 0.01 and c_switch_buy_raw > 0:
                 c_scale = c_switch_sell_pool / c_switch_buy_raw
-                for it in items:
-                    if it.get("action") == "BUY" and it.get("is_c_replace"):
-                        orig_amt = round(float(it.get("amount", 0.0)), 2)
-                        new_amt = round(orig_amt * c_scale, 2)
-                        it["ideal_buy_amount"] = orig_amt
-                        it["diff_amount"] = new_amt
-                        it["amount"] = new_amt
-                        it["buy_amount"] = new_amt
-                        it["action_text"] = f"🔄 C转A零费率置换 (+¥{new_amt:,.2f})"
+                c_buy_items = [it for it in items if it.get("action") == "BUY" and it.get("is_c_replace")]
+                for it in c_buy_items:
+                    orig_amt = round(float(it.get("amount", 0.0)), 2)
+                    new_amt = round(orig_amt * c_scale, 2)
+                    it["ideal_buy_amount"] = orig_amt
+                    it["diff_amount"] = new_amt
+                    it["amount"] = new_amt
+                    it["buy_amount"] = new_amt
+                    it["action_text"] = f"🔄 C转A零费率置换 (+¥{new_amt:,.2f})"
+                c_over = round(sum(float(it["amount"]) for it in c_buy_items) - c_switch_sell_pool, 2)
+                if c_over > 0.0 and c_buy_items:
+                    top_c = max(c_buy_items, key=lambda x: float(x.get("amount", 0.0)))
+                    adj_c = round(max(0.0, float(top_c["amount"]) - c_over), 2)
+                    top_c["diff_amount"] = adj_c
+                    top_c["amount"] = adj_c
+                    top_c["buy_amount"] = adj_c
+                    top_c["action_text"] = f"🔄 C转A零费率置换 (+¥{adj_c:,.2f})"
 
-            if other_buy_raw > other_funding_pool + 10.0:
+            if other_buy_raw > other_funding_pool + 1.0:
                 if other_funding_pool < 100.0:
                     for it in other_buy_items:
                         orig_amt = round(float(it.get("amount", 0.0)), 2)
@@ -5349,8 +5561,27 @@ class StrategyBridge:
                         it["action_text"] = f"建议买入 +¥{new_amt:,.2f} (资金裁剪)"
                         scale_tip = f"💰【资金闭环裁剪】已按可用资金池（¥{other_funding_pool:,.2f}）等比裁剪，若需一步到位需外部追加 ¥{funding_gap:,.2f}"
                         it["safety_warning"] = (str(it.get("safety_warning") or "") + " ｜ " + scale_tip).strip(" ｜")
+                    # 消除分币四舍五入尾差，确保总买额严格 <= 可用资金池
+                    over_amt = round(sum(float(it["amount"]) for it in other_buy_items) - other_funding_pool, 2)
+                    if over_amt > 0.0 and other_buy_items:
+                        top_b = max(other_buy_items, key=lambda x: float(x.get("amount", 0.0)))
+                        adj_b = round(max(0.0, float(top_b["amount"]) - over_amt), 2)
+                        top_b["diff_amount"] = adj_b
+                        top_b["amount"] = adj_b
+                        top_b["buy_amount"] = adj_b
+                        top_b["action_text"] = f"建议买入 +¥{adj_b:,.2f} (资金裁剪)"
 
-        items.sort(key=lambda x: abs(x["diff_amount"]), reverse=True)
+        # 执行顺序硬约束：先卖后买再维持（先回笼资金/提交转换，再执行买入），同方向按金额降序
+        def _exec_phase(it: Dict[str, Any]) -> int:
+            act = str(it.get("action") or "").upper()
+            d_amt = float(it.get("diff_amount") or 0.0)
+            if act == "SELL" or d_amt < -1e-6:
+                return 0
+            if act == "BUY" or d_amt > 1e-6:
+                return 1
+            return 2
+
+        items.sort(key=lambda x: (_exec_phase(x), -abs(float(x.get("diff_amount") or 0.0))))
 
         any_crowd_warn = any(it.get("crowding_warning") for it in items)
 

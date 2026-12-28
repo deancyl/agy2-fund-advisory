@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Copy, Check, RefreshCw, ChevronDown, ChevronRight, CalendarClock, Coins, Calculator, Clock, ShieldCheck, Share2, Lock } from 'lucide-react';
+import { Copy, Check, RefreshCw, ChevronDown, ChevronRight, CalendarClock, Coins, Calculator, Clock, ShieldCheck, Share2, Lock, HeartHandshake, Compass } from 'lucide-react';
 import { api, type CutoffQuickBriefResponse, type DividendAdviceResponse, type RebalanceItem, type RebalanceResponse } from '../api/client';
 import { useWorkbench } from '../context/WorkbenchContext';
 import { HumanisticQuote } from '../components/HumanisticQuote';
+import { isHumanisticCareEnabled, subscribeHumanisticCare } from '../utils/humanisticCare';
 import { NumericInput } from '../components/NumericInput';
 import { BulkHoldingDaysModal } from '../components/BulkHoldingDaysModal';
 import { shareTextNativeOrCopy, triggerNativeHaptic } from '../utils/androidNative';
@@ -33,6 +34,9 @@ export function RebalancePage() {
   const [copied, setCopied] = useState(false);
   const [showHold, setShowHold] = useState(false);
   const [showTails, setShowTails] = useState(false);
+  const [careEnabled, setCareEnabled] = useState<boolean>(() => isHumanisticCareEnabled());
+
+  useEffect(() => subscribeHumanisticCare(setCareEnabled), []);
   const [bulkDaysOpen, setBulkDaysOpen] = useState(false);
   const [quickCalibrating, setQuickCalibrating] = useState(false);
 
@@ -148,9 +152,16 @@ export function RebalancePage() {
         out.push({ group: gName, item: it, code, name, amount: amt });
       }
     };
+    pushGroup('清理尾仓', data.tail_sweep?.items || []);
     pushGroup('C转A省费', data.c_replace?.items || []);
     pushGroup('核心调仓', data.core_trades?.items || []);
-    pushGroup('清理尾仓', data.tail_sweep?.items || []);
+    // 严格按先卖后买排序（卖出/转出优先，再执行买入），与 cheat_sheet_text 保持一致
+    out.sort((a, b) => {
+      const aBuy = a.amount > 0 ? 1 : 0;
+      const bBuy = b.amount > 0 ? 1 : 0;
+      if (aBuy !== bBuy) return aBuy - bBuy;
+      return Math.abs(b.amount) - Math.abs(a.amount);
+    });
     return out;
   }, [data]);
 
@@ -339,7 +350,7 @@ export function RebalancePage() {
       )}
 
       {/* 1. 顶部目标基准切换 + 一键复制 + 次日同步 */}
-      {data?.funding_summary && data.funding_summary.funding_gap > 10 && (
+      {data?.funding_summary && (data.funding_summary.funding_gap > 1 || !data.funding_summary.funding_balanced) && (
         <div
           data-testid="rebalance-funding-gap-banner"
           className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-900"
@@ -576,19 +587,128 @@ export function RebalancePage() {
       {data?.c_to_a_opportunities && data.c_to_a_opportunities.length > 0 && (
         <div
           data-testid="rebalance-c-to-a-opportunities"
-          className="rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-2.5 text-xs text-blue-950"
+          className="rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3 text-xs text-blue-950 space-y-2"
         >
-          <span className="font-bold">C→A 省费诊断机会（{data.c_to_a_opportunities.length} 组）：</span>
-          {data.c_to_a_opportunities
-            .slice(0, 4)
-            .map((op) => {
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold">C→A 省费与真实费率诊断（{data.c_to_a_opportunities.length} 组）</span>
+            <span className="text-[11px] text-blue-800/80">
+              招行等银行渠道常见非 1 折费率，且先赎后买存在 T+1~T+3 在途踏空风险，下单前请核实实际费率
+            </span>
+          </div>
+          <div className="space-y-1.5">
+            {data.c_to_a_opportunities.slice(0, 6).map((op, idx) => {
               const cCode = String(op.c_code || op.from_code || op.fund_code || '');
               const aCode = String(op.a_code || op.to_code || op.sibling_a_code || '');
-              const note = String(op.reason || op.status || op.action_hint || '');
-              return `${cCode}${aCode ? `→${aCode}` : ''}${note ? `（${note}）` : ''}`;
-            })
-            .join('；')}
-          {data.c_to_a_opportunities.length > 4 ? ` 等共 ${data.c_to_a_opportunities.length} 组。` : ''}
+              const blocked = Boolean(op.auto_switch_blocked);
+              const tip = String(
+                op.loss_caution_tip ||
+                  op.auto_switch_blocked_reason ||
+                  op.reason ||
+                  op.status ||
+                  op.action_hint ||
+                  ''
+              );
+              return (
+                <div
+                  key={`${cCode}-${aCode}-${idx}`}
+                  className="flex flex-wrap items-baseline gap-1.5 text-[11.5px] leading-relaxed"
+                >
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                      blocked
+                        ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                        : 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                    }`}
+                  >
+                    {blocked ? '已拦截' : '可参考'}
+                  </span>
+                  <span className="font-mono font-semibold text-slate-900">
+                    {cCode}
+                    {aCode ? `→${aCode}` : ''}
+                  </span>
+                  {tip && <span className="text-slate-700">{tip}</span>}
+                </div>
+              );
+            })}
+            {data.c_to_a_opportunities.length > 6 && (
+              <div className="text-[11px] text-blue-800/80">
+                等共 {data.c_to_a_opportunities.length} 组 C→A 诊断记录。
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 2.8 多维调仓文字分析建议 + 针对操作的人文关怀语录 */}
+      {data?.advisory_narrative && (
+        <section
+          data-testid="rebalance-advisory-narrative"
+          className="inst-panel rounded-xl overflow-hidden text-xs"
+        >
+          <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-bold text-slate-900">
+              <Compass className="w-4 h-4 text-blue-700" />
+              <span>首席投顾多维调仓研判</span>
+              {data.advisory_narrative.account_profile?.mandate && (
+                <span className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-800 text-[10px] font-semibold">
+                  {data.advisory_narrative.account_profile.mandate}
+                </span>
+              )}
+            </div>
+            {data.advisory_narrative.account_profile?.tier_mismatch && (
+              <span className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded font-medium">
+                当前 {data.advisory_narrative.account_profile.current_tier} · 建议对比参考{' '}
+                {data.advisory_narrative.account_profile.recommended_reference_tier}（只读未改动）
+              </span>
+            )}
+          </div>
+
+          <div className="p-4 space-y-3">
+            <p className="text-xs font-semibold text-slate-800 leading-relaxed">
+              {data.advisory_narrative.executive_summary}
+            </p>
+
+            {data.advisory_narrative.valuation_data_warning && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-900 leading-relaxed">
+                {data.advisory_narrative.valuation_data_warning}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {(data.advisory_narrative.pillars || []).map((p) => (
+                <div
+                  key={p.key}
+                  className="rounded-lg border border-slate-200 bg-slate-50/50 p-3 space-y-1"
+                >
+                  <div className="text-[11px] font-bold text-slate-900">{p.title}</div>
+                  <p className="text-[11.5px] text-slate-600 leading-relaxed">{p.content}</p>
+                </div>
+              ))}
+            </div>
+
+            {careEnabled &&
+              (data.operation_care_quote || data.humanistic_care || data.advisory_narrative.humanistic_care) && (
+                <div
+                  data-testid="rebalance-operation-humanistic-care"
+                  className="rounded-lg border border-amber-200/80 bg-amber-50/55 px-3.5 py-2.5 flex items-start gap-2.5"
+                >
+                  <HeartHandshake className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div className="text-[12px] text-amber-950/90 leading-relaxed">
+                    <span className="inline-block mr-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold align-middle">
+                      {(data.operation_care_quote || data.humanistic_care || data.advisory_narrative.humanistic_care)?.tag}
+                    </span>
+                    <span>
+                      {(data.operation_care_quote || data.humanistic_care || data.advisory_narrative.humanistic_care)?.quote}
+                    </span>
+                  </div>
+                </div>
+              )}
+          </div>
+        </section>
+      )}
+      {!data?.advisory_narrative && actionableList.length > 0 && careEnabled && (
+        <div className="px-1">
+          <HumanisticQuote context="operation_rebalance" allowRefresh />
         </div>
       )}
 
@@ -648,7 +768,7 @@ export function RebalancePage() {
       <section className="inst-panel rounded-lg overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-xs font-bold text-slate-900">建议调整执行清单（勾选记录已在 App 手动完成的笔数）</h2>
+            <h2 className="text-xs font-bold text-slate-900">建议调整执行清单（按先卖后买排序 · 勾选记录已完成笔数）</h2>
           </div>
           <div className="flex items-center gap-2 text-xs">
             {saveStatus === 'saving' && <span className="text-slate-500">正在保存...</span>}

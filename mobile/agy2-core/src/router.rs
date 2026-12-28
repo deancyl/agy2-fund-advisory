@@ -203,7 +203,7 @@ impl Agy2Engine {
         match (m.as_str(), path) {
             ("GET", "/api/v1/health") => Ok(json!({
                 "status": "ok",
-                "version": "2.9.5",
+                "version": "2.9.6",
                 "engine": "rust_full_quant_core",
                 "fund_count": lh.meta.n_funds,
                 "latest_date": lh.meta.end_date,
@@ -329,6 +329,7 @@ impl Agy2Engine {
                     name: name.clone(),
                     description: desc,
                     is_demo: false,
+                    default_tier: None,
                     available_cash: cash,
                     holdings: HashMap::new(),
                 });
@@ -426,6 +427,7 @@ impl Agy2Engine {
                     name: target_name.clone(),
                     description: format!("克隆自「{}」", src.name),
                     is_demo: false,
+                    default_tier: src.default_tier.clone(),
                     available_cash: src.available_cash,
                     holdings: src.holdings,
                 });

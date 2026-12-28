@@ -1224,6 +1224,45 @@ export interface SyncHoldingsNavResponse {
   message?: string;
 }
 
+export interface RebalanceNarrativePillar {
+  key: string;
+  title: string;
+  content: string;
+}
+
+export interface RebalanceAccountProfile {
+  ledger_id: string;
+  ledger_name: string;
+  mandate: string;
+  mandate_note: string;
+  current_tier: string;
+  recommended_reference_tier: string;
+  tier_mismatch: boolean;
+  tier_tip: string;
+  holding_count: number;
+  equity_pct: number;
+  bond_pct: number;
+  gold_pct: number;
+  overseas_pct: number;
+  top1_weight_pct: number;
+  hhi: number;
+  effective_n: number;
+}
+
+export interface RebalanceHumanisticCare {
+  context: string;
+  tag: string;
+  quote: string;
+}
+
+export interface RebalanceAdvisoryNarrative {
+  executive_summary: string;
+  account_profile: RebalanceAccountProfile;
+  valuation_data_warning?: string;
+  pillars: RebalanceNarrativePillar[];
+  humanistic_care?: RebalanceHumanisticCare;
+}
+
 export interface RebalanceResponse {
   ledger_id: string;
   tier?: string;
@@ -1232,6 +1271,9 @@ export interface RebalanceResponse {
   plan_mode: string;
   is_empty: boolean;
   holding_age_advisory?: HoldingAgeAdvisory | null;
+  advisory_narrative?: RebalanceAdvisoryNarrative | null;
+  humanistic_care?: RebalanceHumanisticCare | null;
+  operation_care_quote?: RebalanceHumanisticCare | null;
   goal_comparison?: {
     target_return_pct: number;
     horizon_months: number;

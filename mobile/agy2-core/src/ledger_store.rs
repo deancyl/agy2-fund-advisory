@@ -260,6 +260,8 @@ pub struct LedgerRecord {
     pub description: String,
     #[serde(default)]
     pub is_demo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_tier: Option<String>,
     #[serde(default)]
     pub available_cash: f64,
     #[serde(default)]
@@ -353,6 +355,7 @@ impl LocalLedgerStore {
                     name: "我的实盘账本".to_string(),
                     description: "100% 仅保存在本机，支持文本粘贴与手工核对".to_string(),
                     is_demo: false,
+                    default_tier: None,
                     available_cash: 0.0,
                     holdings: HashMap::new(),
                 }],
@@ -371,6 +374,7 @@ impl LocalLedgerStore {
                 name: "我的实盘账本".to_string(),
                 description: "100% 本地私有账本".to_string(),
                 is_demo: false,
+                default_tier: None,
                 available_cash: 0.0,
                 holdings: HashMap::new(),
             }],
@@ -2257,8 +2261,26 @@ pub fn build_rebalance_plan(
         let bond_target_min = (100.0 - equity_cap_pct - 5.0).max(0.0);
         if deployable_cash >= 200.0 && total_equity > 100.0 {
             let deploy_pct = round2(deployable_cash / total_equity * 100.0);
-            // Prefer existing held bond fund if user already owns one; otherwise pick top 1 bond fund from blueprint
-            let existing_bond = held_list.iter().find(|h| h.asset_class == "bond" && working_w.contains_key(&h.code));
+            // Prefer existing held bond fund ONLY if unlocked & open for subscription (avoid suspended/locked bonds like 018757)
+            let is_open_unlocked_bond = |code: &str, name: &str| -> bool {
+                if name.contains("持有") || name.contains("定开") {
+                    return false;
+                }
+                if let Some(fm) = lh.meta.funds.iter().find(|f| f.code == code) {
+                    if fm.purchase_status.contains("暂停")
+                        || fm.purchase_status.contains("封闭")
+                        || fm.daily_limit_amount < 100.0
+                    {
+                        return false;
+                    }
+                }
+                true
+            };
+            let existing_bond = held_list.iter().find(|h| {
+                h.asset_class == "bond"
+                    && working_w.contains_key(&h.code)
+                    && is_open_unlocked_bond(&h.code, &h.name)
+            });
             if cur_bond_pct < bond_target_min {
                 if let Some(eb) = existing_bond {
                     let new_w = round2(working_w.get(&eb.code).copied().unwrap_or(eb.cur_w) + deploy_pct);
@@ -2271,21 +2293,56 @@ pub fn build_rebalance_plan(
                         "amount": deployable_cash,
                         "current_weight": round1(eb.cur_w),
                         "target_weight": round1(new_w),
-                        "reason": format!("当前固收防守占比 {:.1}% 低于 {tier_str} 建议下限 {:.0}%，用释放资金加仓您已持有的债券底仓（不引入陌生新基）", cur_bond_pct, bond_target_min)
+                        "reason": format!("当前固收防守占比 {:.1}% 低于 {tier_str} 建议下限 {:.0}%，用释放资金加仓您已持有的开放可买债券底仓（不引入陌生新基）", cur_bond_pct, bond_target_min)
                     }));
-                } else if let Some((bc, bn, _, blim, _)) = bp_items.iter().find(|x| x.4 == "bond").or_else(|| bp_items.first()) {
-                    after_weights_map.insert(bc.clone(), deploy_pct);
-                    push_quota_split(&mut quota_splits, bc, bn, deployable_cash, *blim);
-                    core_items.push(json!({
-                        "fund_code": bc,
-                        "fund_name": bn,
-                        "action": "➕ 补齐防守底仓",
-                        "diff_amount": deployable_cash,
-                        "amount": deployable_cash,
-                        "current_weight": 0.0,
-                        "target_weight": round1(deploy_pct),
-                        "reason": format!("您当前组合固收债券占比为 {:.1}%（{tier_str} 档建议 ≥ {:.0}%），用上述减仓/尾仓资金补齐 1 只低波债券底仓以压降极端回撤", cur_bond_pct, bond_target_min)
-                    }));
+                } else {
+                    let eligible_bp_bonds: Vec<_> = bp_items
+                        .iter()
+                        .filter(|x| x.4 == "bond" && x.3 >= 100.0 && is_open_unlocked_bond(&x.0, &x.1))
+                        .collect();
+                    if eligible_bp_bonds.len() >= 2 && deployable_cash >= 2000.0 {
+                        let amt1 = round2(deployable_cash * 0.5);
+                        let amt2 = round2(deployable_cash - amt1);
+                        let pct1 = round2(deploy_pct * 0.5);
+                        let pct2 = round2(deploy_pct - pct1);
+                        for (idx, ((bc, bn, _, blim, _), (a_part, p_part))) in eligible_bp_bonds
+                            .iter()
+                            .take(2)
+                            .zip([(amt1, pct1), (amt2, pct2)])
+                            .enumerate()
+                        {
+                            after_weights_map.insert(bc.clone(), p_part);
+                            push_quota_split(&mut quota_splits, bc, bn, a_part, *blim);
+                            core_items.push(json!({
+                                "fund_code": bc,
+                                "fund_name": bn,
+                                "action": "➕ 分散补齐纯债底仓",
+                                "diff_amount": a_part,
+                                "amount": a_part,
+                                "current_weight": 0.0,
+                                "target_weight": round1(p_part),
+                                "reason": format!("当前固收债券占比 {:.1}%（{tier_str} 档建议 ≥ {:.0}%），分散补齐第 {}/2 只开放可买低波债基以防单一集中", cur_bond_pct, bond_target_min, idx + 1)
+                            }));
+                        }
+                    } else if let Some((bc, bn, _, blim, _)) = eligible_bp_bonds
+                        .first()
+                        .copied()
+                        .or_else(|| bp_items.iter().find(|x| x.4 == "bond"))
+                        .or_else(|| bp_items.first())
+                    {
+                        after_weights_map.insert(bc.clone(), deploy_pct);
+                        push_quota_split(&mut quota_splits, bc, bn, deployable_cash, *blim);
+                        core_items.push(json!({
+                            "fund_code": bc,
+                            "fund_name": bn,
+                            "action": "➕ 补齐防守底仓",
+                            "diff_amount": deployable_cash,
+                            "amount": deployable_cash,
+                            "current_weight": 0.0,
+                            "target_weight": round1(deploy_pct),
+                            "reason": format!("您当前组合固收债券占比为 {:.1}%（{tier_str} 档建议 ≥ {:.0}%），用上述减仓/尾仓资金补齐开放可买低波债券底仓以压降极端回撤", cur_bond_pct, bond_target_min)
+                        }));
+                    }
                 }
             } else if let Some(lowest_core) = held_list
                 .iter()
@@ -2353,10 +2410,24 @@ pub fn build_rebalance_plan(
     let ideal_buy_clean = round2(ideal_buy_amount);
     let executable_buy_amount = round2(ideal_buy_clean.min(available_funding_pool));
     let funding_gap = round2((ideal_buy_clean - available_funding_pool).max(0.0));
-    let funding_balanced = funding_gap <= 10.0;
+    let funding_balanced = funding_gap <= 1.0;
 
+    let mut ordered_sheet: Vec<&Value> = tail_items
+        .iter()
+        .chain(c_replace_items.iter())
+        .chain(core_items.iter())
+        .collect();
+    ordered_sheet.sort_by(|a, b| {
+        let a_buy = if a["diff_amount"].as_f64().unwrap_or(0.0) > 0.0 { 1 } else { 0 };
+        let b_buy = if b["diff_amount"].as_f64().unwrap_or(0.0) > 0.0 { 1 } else { 0 };
+        a_buy.cmp(&b_buy).then_with(|| {
+            let a_abs = a["amount"].as_f64().unwrap_or(0.0);
+            let b_abs = b["amount"].as_f64().unwrap_or(0.0);
+            b_abs.partial_cmp(&a_abs).unwrap_or(std::cmp::Ordering::Equal)
+        })
+    });
     let mut lines = vec![format!("【AGY2 调仓清单｜账本：{}】", ledger.name)];
-    for it in tail_items.iter().chain(c_replace_items.iter()).chain(core_items.iter()) {
+    for it in ordered_sheet {
         lines.push(format!(
             "- {} {} ({})：¥{:.0}",
             it["action"].as_str().unwrap_or(""),

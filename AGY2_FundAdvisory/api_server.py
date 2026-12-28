@@ -428,7 +428,7 @@ except Exception:
     pass
 
 
-app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.9.5", lifespan=_lifespan)
+app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.9.6", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_ALLOWED_CORS_ORIGINS,
@@ -552,7 +552,9 @@ def _clean_text(val: Any) -> str:
     s = str(val or "")
     s = _HTML_TAG_RE.sub("", s)
     s = _EMOJI_RE.sub("", s)
-    return re.sub(r"\s{2,}", " ", s).strip()
+    s = re.sub(r"[ \t\r\f\v]{2,}", " ", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
 
 
 def _sanitize_v1_payload(obj: Any) -> Any:
@@ -630,33 +632,110 @@ def _target_weights_for_ledger(
                 eq_weight = 1.0
             has_lock = bool(re.search(r"持有|定开", fname))
             is_c_share = _infer_share_class(fname, getattr(h, "share_class", None)) == "C"
-            core_rows.append((str(code).strip().zfill(6), mv, is_bond, is_gold, eq_weight, has_lock, is_c_share))
+            is_overseas = bool(
+                any(
+                    k in fname.upper()
+                    for k in ("QDII", "纳斯达克", "纳指", "标普", "海外", "美国", "全球", "日经", "德国", "亚太", "新兴市场", "恒生", "港股")
+                )
+                or (pm is not None and hasattr(pm, "is_qdii_fund") and pm.is_qdii_fund(code, fname))
+            )
+            core_rows.append((str(code).strip().zfill(6), mv, is_bond, is_gold, eq_weight, has_lock, is_c_share, is_overseas))
         if core_rows and tot_eq > 100.0:
-            eq_cap = {"C1": 0.25, "C2": 0.45, "C3": 0.65, "C4": 0.80, "C5": 0.95}.get(str(tier).upper(), 0.65)
-            single_cap = 0.28 if len(core_rows) >= 3 else (0.45 if len(core_rows) == 2 else 1.0)
+            tier_u = str(tier or "C3").upper()
+            eq_cap = {"C1": 0.25, "C2": 0.45, "C3": 0.65, "C4": 0.80, "C5": 0.95}.get(tier_u, 0.65)
+            tot_core_mv = sum(r[1] for r in core_rows)
+            overseas_core_mv = sum(r[1] for r in core_rows if r[7])
+            bond_core_mv = sum(r[1] for r in core_rows if r[2])
+            is_pure_overseas_mandate = (
+                tot_core_mv > 0.0
+                and (overseas_core_mv / tot_core_mv) >= 0.70
+                and (bond_core_mv / tot_core_mv) <= 0.05
+            )
+            effective_eq_cap = 0.95 if (tier_u in ("C4", "C5") and is_pure_overseas_mandate) else eq_cap
+            tier_single_cap = {"C1": 0.25, "C2": 0.28, "C3": 0.30, "C4": 0.35, "C5": 0.40}.get(tier_u, 0.30)
+            single_cap = tier_single_cap if len(core_rows) >= 3 else (0.50 if (len(core_rows) == 2 and tier_u in ("C4", "C5") and is_pure_overseas_mandate) else (0.45 if len(core_rows) == 2 else 1.0))
             tw: Dict[str, float] = {}
-            for c, mv, is_bond, is_gold, eq_weight, _, _ in core_rows:
+            trimmed_single_excess = 0.0
+            for c, mv, is_bond, is_gold, eq_weight, _, _, _ in core_rows:
                 w = mv / tot_eq
                 if (not is_bond) and (eq_weight >= 0.5) and w > single_cap + 0.03:
+                    trimmed_single_excess += (w - single_cap)
                     w = single_cap
                 tw[c] = w
-            eq_sum = sum(tw[c] * eq_weight for c, _, _, _, eq_weight, _, _ in core_rows)
-            if eq_sum > eq_cap + 0.05:
-                scale = eq_cap / eq_sum
-                for c, _, _, _, eq_weight, _, _ in core_rows:
+
+            # 高弹性档位(C4/C5)或当前权益未超上限时，先将单基超配释放的权重在账户内其他未超配存量标的间均衡再分配，
+            # 避免对海外/AI/激进专户无条件强灌国内债基
+            if trimmed_single_excess > 0.005:
+                cur_eq_after_single = sum(tw[c] * eq_weight for c, _, _, _, eq_weight, _, _, _ in core_rows)
+                eq_headroom = max(0.0, effective_eq_cap - cur_eq_after_single)
+                internal_budget = trimmed_single_excess if tier_u in ("C4", "C5") else min(trimmed_single_excess, eq_headroom)
+                if internal_budget > 0.005:
+                    receivers = [
+                        (c, max(0.0, single_cap - tw[c]), eq_weight)
+                        for c, _, is_bond, _, eq_weight, _, _, _ in core_rows
+                        if (not is_bond) and (eq_weight >= 0.5) and tw[c] < single_cap - 1e-4
+                    ]
+                    total_cap_room = sum(r[1] for r in receivers)
+                    if total_cap_room > 1e-4:
+                        alloc_pool = min(internal_budget, total_cap_room)
+                        if tier_u not in ("C4", "C5"):
+                            alloc_pool = min(alloc_pool, eq_headroom)
+                        for rc, room, _ in receivers:
+                            tw[rc] = tw[rc] + alloc_pool * (room / total_cap_room)
+
+            eq_sum = sum(tw[c] * eq_weight for c, _, _, _, eq_weight, _, _, _ in core_rows)
+            if eq_sum > effective_eq_cap + 0.05:
+                scale = effective_eq_cap / eq_sum
+                for c, _, _, _, eq_weight, _, _, _ in core_rows:
                     if eq_weight >= 0.5:
                         tw[c] = tw[c] * scale
+
             rem = max(0.0, 1.0 - sum(tw.values()))
-            if rem > 0.02:
-                unlocked_a_bonds = [c for c, _, is_bond, _, _, has_lock, is_c in core_rows if is_bond and not has_lock and not is_c]
-                unlocked_bonds = [c for c, _, is_bond, _, _, has_lock, _ in core_rows if is_bond and not has_lock]
-                anchor = unlocked_a_bonds[0] if unlocked_a_bonds else (unlocked_bonds[0] if unlocked_bonds else "002351")
-                tw[anchor] = tw.get(anchor, 0.0) + rem
+            if rem > 0.02 and not (tier_u in ("C4", "C5") and is_pure_overseas_mandate):
+                unlocked_a_bonds = [
+                    c for c, _, is_bond, _, _, has_lock, is_c, _ in core_rows
+                    if is_bond and not has_lock and not is_c
+                ]
+                unlocked_bonds = [
+                    c for c, _, is_bond, _, _, has_lock, _, _ in core_rows
+                    if is_bond and not has_lock
+                ]
+                bond_alloc = StrategyBridge.select_diversified_bond_anchors(
+                    tier=tier_u,
+                    rem_weight=rem,
+                    existing_bond_codes=unlocked_a_bonds or unlocked_bonds,
+                )
+                for b_code, b_w in bond_alloc.items():
+                    tw[b_code] = tw.get(b_code, 0.0) + b_w
             s_tw = sum(tw.values())
             if s_tw > 0:
                 return {k: round(v / s_tw, 4) for k, v in tw.items() if v > 0.001}
 
     return dict(StrategyBridge.compute_dynamic_tier_weights(tier or "C3", snap).get("weights", {}))
+
+
+def _resolve_core_anchor_code(lid: str, target_weights: Optional[Dict[str, float]] = None) -> str:
+    """解析尾仓归拢主锚：combat_29_funds 兼容 002351，其余账本优先复用目标纯债/中短债锚点，严禁硬编码单一二级债基。"""
+    if lid == "combat_29_funds":
+        return "002351"
+    tw = target_weights or {}
+    for cand in StrategyBridge._SHORT_MED_BOND_POOL + StrategyBridge._PURE_RATE_BOND_POOL:
+        if cand in tw:
+            return cand
+    return StrategyBridge.select_primary_bond_anchor()
+
+
+def _resolve_ledger_default_tier(lid: str, mlm: Optional[Any] = None, fallback: str = "C3") -> str:
+    """只读查询账本默认风险档位，未配置时回退 fallback。"""
+    try:
+        mgr = mlm or MultiLedgerManager.get_instance()
+        meta = next((x for x in (mgr.list_ledgers() or []) if x.get("id") == lid), {})
+        t = str(meta.get("default_tier") or "").upper().strip()
+        if t in _RISK_TIER_META:
+            return t
+    except Exception:
+        pass
+    return fallback
 
 
 def _infer_share_class(fund_name: str, share_class: Optional[str] = None) -> str:
@@ -908,7 +987,7 @@ class RebalanceExecuteRequest(BaseModel):
 @app.get("/api/health", deprecated=True)
 def api_health() -> Dict[str, Any]:
     health = data_resilience_guard.DataSourceHealthRegistry.get_health_summary()
-    return {"status": "ok", "version": "2.9.5", "data_sources": health}
+    return {"status": "ok", "version": "2.9.6", "data_sources": health}
 
 
 @app.get("/api/v1/health")
@@ -916,7 +995,7 @@ async def api_v1_health() -> Dict[str, Any]:
     """轻量级本地探针（供 Tauri 2 桌面客户端 Sidecar 启动检测，< 2ms 响应）。"""
     return {
         "status": "ok",
-        "version": "2.9.5",
+        "version": "2.9.6",
         "pid": os.getpid(),
         "data_dir": str(runtime_paths.get_data_dir()),
         "web_dist_ready": bool((_WEB_DIST_DIR / "index.html").exists()),
@@ -973,8 +1052,8 @@ def api_holdings(ledger_id: Optional[str] = None) -> Dict[str, Any]:
 
 @app.get("/api/rebalance", deprecated=True)
 def api_rebalance(ledger_id: Optional[str] = None) -> Dict[str, Any]:
-    _, lid, pm, snap = _get_active_context(ledger_id)
-    tw = _target_weights_for_ledger(lid, snap)
+    mlm, lid, pm, snap = _get_active_context(ledger_id)
+    tw = _target_weights_for_ledger(lid, snap, pm=pm, tier=_resolve_ledger_default_tier(lid, mlm))
     res = StrategyBridge.generate_ai_rebalance_orders(
         pm.holdings,
         pm.available_cash,
@@ -983,7 +1062,7 @@ def api_rebalance(ledger_id: Optional[str] = None) -> Dict[str, Any]:
         mode="gentle",
         min_buffer_pct=3.0,
         c_replace="011613" if lid == "combat_29_funds" else None,
-        core_anchor_code="002351",
+        core_anchor_code=_resolve_core_anchor_code(lid, tw),
     )
     grouped = group_rebalance_orders_by_intent(res.get("items", []))
     return {
@@ -998,8 +1077,8 @@ def api_rebalance(ledger_id: Optional[str] = None) -> Dict[str, Any]:
 
 @app.post("/api/cashflow/plan", deprecated=True)
 def api_cashflow_plan(req: CashflowPlanRequest) -> Dict[str, Any]:
-    _, lid, pm, snap = _get_active_context(req.ledger_id)
-    tw = _target_weights_for_ledger(lid, snap)
+    mlm, lid, pm, snap = _get_active_context(req.ledger_id)
+    tw = _target_weights_for_ledger(lid, snap, pm=pm, tier=_resolve_ledger_default_tier(lid, mlm))
     holdings = getattr(pm, "holdings", {}) or {}
     codes = list(holdings.keys())
     quotes_map = prefetch_batch_fund_quotes(codes) if codes else {}
@@ -1526,7 +1605,7 @@ def api_v1_rebalance(
         mode="gentle",
         min_buffer_pct=min_buffer_pct,
         c_replace=_detect_c_replace_code(lid, pm.holdings),
-        core_anchor_code="002351",
+        core_anchor_code=_resolve_core_anchor_code(lid, tw),
     )
     items = res.get("items", [])
     # 全市场目标模式下补全湖仓新基金中文名称，避免退化为纯代码
@@ -1568,13 +1647,28 @@ def api_v1_rebalance(
                 "settlement": settlement,
             })
 
-    actionable = [
-        it for it in (grouped["tail_items"] + grouped["c_items"] + grouped["core_items"])
-        if abs(float(it.get("diff_amount") or it.get("amount") or 0.0)) > 1e-4
+    # 严格先卖后买排序（清理尾仓卖出 -> C转A卖出 -> 核心卖出 -> C转A买入 -> 核心买入），消除“先买后卖”顺序错误
+    def _actionable_sort_key(pair: Any) -> Any:
+        grp_prio, it = pair
+        amt_v = float(it.get("diff_amount") or it.get("amount") or 0.0)
+        is_buy_flag = 1 if amt_v > 0 else 0
+        return (is_buy_flag, grp_prio, -abs(amt_v))
+
+    tagged_actionable = (
+        [(0, it) for it in grouped["tail_items"]]
+        + [(1, it) for it in grouped["c_items"]]
+        + [(2, it) for it in grouped["core_items"]]
+    )
+    tagged_actionable = [
+        pair for pair in tagged_actionable
+        if abs(float(pair[1].get("diff_amount") or pair[1].get("amount") or 0.0)) > 1e-4
     ]
+    tagged_actionable.sort(key=_actionable_sort_key)
+    actionable = [it for _, it in tagged_actionable]
+
     funding_summary = res.get("funding_summary") or {}
     cheat_lines = []
-    if float(funding_summary.get("funding_gap", 0.0) or 0.0) > 10.0:
+    if float(funding_summary.get("funding_gap", 0.0) or 0.0) > 1.0:
         cheat_lines.append(
             f"[资金闭环提示] 可用现金+可执行卖出回笼 ¥{float(funding_summary.get('available_funding_pool', 0.0)):,.2f}，"
             f"存在 ¥{float(funding_summary.get('funding_gap', 0.0)):,.2f} 资金缺口，无源买单已自动暂缓/裁剪。"
@@ -1651,6 +1745,32 @@ def api_v1_rebalance(
             "suggested_action": sugg_action,
         }
 
+    # 生成多维文字分析建议 + 操作级人文关怀语录（纯只读分析）
+    advisory_narrative: Optional[Dict[str, Any]] = None
+    humanistic_care: Optional[Dict[str, str]] = None
+    try:
+        from rebalance_narrative import build_rebalance_advisory_narrative
+        _mlm_nar = MultiLedgerManager.get_instance()
+        ledger_meta = next((x for x in (_mlm_nar.list_ledgers() or []) if x.get("id") == lid), {})
+        ledger_name_str = str(ledger_meta.get("name") or lid)
+        advisory_narrative = build_rebalance_advisory_narrative(
+            ledger_id=lid,
+            ledger_name=ledger_name_str,
+            tier=clean_tier,
+            target_source=clean_source,
+            holdings=getattr(pm, "holdings", {}) or {},
+            pm=pm,
+            snap=snap,
+            grouped=grouped,
+            funding_summary=funding_summary,
+            c_to_a_opportunities=res.get("c_to_a_opportunities") or [],
+            goal_comparison=goal_comparison,
+            holding_age_advisory=holding_age_advisory,
+        )
+        humanistic_care = advisory_narrative.get("humanistic_care")
+    except Exception as exc:
+        logger.warning("rebalance_narrative 生成跳过 (%s): %s", lid, exc)
+
     payload = {
         "ledger_id": lid,
         "tier": clean_tier,
@@ -1660,6 +1780,9 @@ def api_v1_rebalance(
         "is_empty": grouped["is_empty"],
         "goal_comparison": goal_comparison,
         "holding_age_advisory": holding_age_advisory,
+        "advisory_narrative": advisory_narrative,
+        "humanistic_care": humanistic_care,
+        "operation_care_quote": humanistic_care,
         "groups": {
             "tail_sweep": {"title": grouped["tail_sweep"]["title"], "count": len(grouped["tail_items"]), "recovered_cash": grouped["tail_total_cash"], "items": grouped["tail_items"]},
             "c_replace": {"title": grouped["c_replace"]["title"], "count": len(grouped["c_items"]), "c_sell_count": grouped["c_replace"].get("c_sell_count", 0), "items": grouped["c_items"]},
@@ -1676,7 +1799,12 @@ def api_v1_rebalance(
         "dual_ac_holdings": res.get("dual_ac_holdings") or [],
         "locked_holdings_summary": res.get("locked_holdings_summary") or {},
         "cheat_sheet_lines": cheat_lines,
-        "cheat_sheet_text": "\n".join(cheat_lines) if cheat_lines else "今日无需买卖操作。",
+        "cheat_sheet_text": (
+            (("\n".join(cheat_lines) if cheat_lines else "今日无需买卖操作。")
+             + (f"\n\n【{humanistic_care.get('tag') or '投顾陪伴'}】{humanistic_care['quote']}"
+                if (isinstance(humanistic_care, dict) and humanistic_care.get("quote"))
+                else ""))
+        ),
     }
     return _sanitize_v1_payload(payload)
 
@@ -1690,7 +1818,9 @@ def api_v1_rebalance_execute(req: RebalanceExecuteRequest) -> Dict[str, Any]:
                 LedgerBackupVault.create_snapshot(reason=f"rebalance_execute_{lid}")
             except Exception as exc:
                 logger.warning("rebalance/execute 备份快照跳过 (%s): %s", lid, exc)
-        tw = _target_weights_for_ledger(lid, snap)
+        ledger_meta = next((x for x in (mlm.list_ledgers() or []) if x.get("id") == lid), {})
+        exec_tier = str(ledger_meta.get("default_tier") or "C3").upper()
+        tw = _target_weights_for_ledger(lid, snap, pm=pm, tier=exec_tier)
         res = StrategyBridge.generate_ai_rebalance_orders(
             pm.holdings,
             pm.available_cash,
@@ -1699,7 +1829,7 @@ def api_v1_rebalance_execute(req: RebalanceExecuteRequest) -> Dict[str, Any]:
             mode=req.mode or "gentle",
             min_buffer_pct=3.0,
             c_replace="011613" if lid == "combat_29_funds" else None,
-            core_anchor_code="002351",
+            core_anchor_code=_resolve_core_anchor_code(lid, tw),
         )
         items = res.get("items", []) if isinstance(res, dict) else []
         return _sanitize_v1_payload({
@@ -1714,8 +1844,8 @@ def api_v1_rebalance_execute(req: RebalanceExecuteRequest) -> Dict[str, Any]:
 
 @app.post("/api/v1/cashflow/plan")
 def api_v1_cashflow_plan(req: CashflowPlanRequest) -> Dict[str, Any]:
-    _, lid, pm, snap = _get_active_context(req.ledger_id)
-    tw = _target_weights_for_ledger(lid, snap)
+    mlm, lid, pm, snap = _get_active_context(req.ledger_id)
+    tw = _target_weights_for_ledger(lid, snap, pm=pm, tier=_resolve_ledger_default_tier(lid, mlm))
     holdings = getattr(pm, "holdings", {}) or {}
     codes = list(holdings.keys())
     quotes_map = prefetch_batch_fund_quotes(codes) if codes else {}
@@ -1919,7 +2049,7 @@ def api_v1_audit_private_snapshot(req: PrivateAuditSnapshotRequest) -> Dict[str,
                 mode="gentle",
                 min_buffer_pct=3.0,
                 c_replace=_detect_c_replace_code(lid, holdings),
-                core_anchor_code="002351",
+                core_anchor_code=_resolve_core_anchor_code(lid, tw),
             )
             rec = private_advice_auditor.record_ledger_advice_snapshot(
                 ledger_id=lid,
@@ -3189,7 +3319,7 @@ def api_v1_diagnose_subview(subview: str, ledger_id: Optional[str] = None) -> Di
                 ind_pct = float(row.get("暴露占比(%)", 0.0) or 0.0)
                 if ind_name:
                     top_industries[ind_name] = round(ind_pct / 100.0, 4)
-        tw = _target_weights_for_ledger(lid, snapshot)
+        tw = _target_weights_for_ledger(lid, snapshot, pm=pm, tier=_resolve_ledger_default_tier(lid))
         tgt_cats: Dict[str, float] = {}
         for tcode, tw_val in (tw or {}).items():
             tname = (CORE_STRATEGY_POOL.get(tcode) or {}).get("fund_name", tcode)

@@ -1,5 +1,30 @@
 # Changelog
 
+## [v2.9.6] - 2026-12-29
+
+### 大白话一句话总结：修掉调仓清单「先买后卖」、资金池微小超买、单一押注二级债基、高风险/海外专户被强灌国内债基和 C→A 假 1 折费率 5 大隐患，并给每个账户配上「四维投顾文字研判 + 操作情境人文关怀语录」
+- **1. 资金闭环更严、清单严格「先卖后买」（不再出现钱还没卖出来就叫你先买）**：
+  - **大白话**：以前调仓遇到 ¥1~¥10 的微小资金差额会被裁剪阈值漏过去，导致提示“资金不平衡”；而且买卖单按金额排序，常常把大额买单排在卖单前面。现在只要超买超过 ¥1 就会自动对齐资金池，且全局清单强制把**所有卖出/转出排在所有买入/转入之前**，并在末尾独立分段附上操作寄语。
+  - **技术细节**：消除 `AGY2_FundAdvisory/strategy_bridge.py` 资金裁剪外层 `funding_gap > 10.0` 与内层 `<= 1.0` 判定之间的 `(¥1.00, ¥10.00]` 死区；统一 `strategy_bridge.py`、`api_server.py` 与 `mobile/agy2-core/src/ledger_store.rs` 全局 `SELL` 先于 `BUY` 排序；修复 `api_server.py` `_clean_text` 仅压缩水平空白保留 `\n\n` 段落换行；前端 `RebalancePage.tsx` 放宽至 `funding_gap > 1` 显式展示资金提示。
+- **2. 补债不再全押同一只二级债基，改用「中短债 + 利率纯债」双核分散**：
+  - **大白话**：以前只要账户缺固收，系统不管三七二十一全推同一只带股票仓位的二级债基（`002351`），多账户叠加容易买成单基重仓。现在会自动从湖仓挑出**开放申购、无限额、无锁定期的 A 类纯债与中短债**做双核分散，既真防震又好进出。
+  - **技术细节**：清理 `AGY2_FundAdvisory/api_server.py` 全部硬编码 `"002351"` 及 `/api/v1/rebalance/execute` 漏传 `pm`/`tier` 的调用点，修正二级债基品类误标；新增 `select_diversified_bond_anchors` 动态校验湖仓与 `fund_trading_rules.parquet`（剔除暂停申购、限大额与持有期锁定标的）；Android Rust `ledger_store.rs` 同步补齐 `existing_bond` 锁定期与 `is_purchase_allowed` 校验及双核补债。
+- **3. 尊重专户定位：高风险 / 纯海外 / 主题专户不再被无条件硬塞国内债基**：
+  - **大白话**：如果你专门建了一个纯海外专户或高弹性 AI/科技专户，在 `C4/C5` 高风险档位下，单只基金占比过高时系统现在优先在账户内其他未超配同类标的中做分散，不再硬把海外/科技卖出的钱全灌进国内债基。
+  - **技术细节**：优化 `api_server.py` `_target_weights_for_ledger` 的 `single_cap` 释放资金流向，识别高档位（`C4/C5`）及纯海外/QDII 专户（核心持仓海外占比 ≥70% 且无债基）避免无条件向国内债基倾倒；Rust `LedgerRecord` 补齐 `default_tier` 字段并对齐契约。
+- **4. C→A 换仓改用真实费率精算，专治“看似省费、实则 3 年回不了本”的坑**：
+  - **大白话**：以前 C 转 A 默认按 1 折（0.12%）估算申购费，容易把实际根本没打折（收 1.50%、要 45 个月才回本）的 A 类基金放行出来；同时银行渠道经常不打 1 折。现在系统会读取每只基金的真实交易规则，回本超过 12 个月自动拦截，并明确提醒银行渠道非 1 折费率及 T+1~T+3 在途踏空风险。
+  - **技术细节**：`strategy_bridge.py` `detect_c_to_a_opportunities` 接入 `data/master/fund_trading_rules.parquet` 真实 `discount_purchase_fee_pct` 与销售服务费精算回本周期（`>12` 个月自动拦截），同步修复 `RebalancePage.tsx` 未读取后端 `loss_caution_tip` / `auto_switch_blocked_reason` 的字段映射 Bug。
+- **5. 新增四维投顾文字分析建议 + 操作情境人文关怀语录**：
+  - **大白话**：调仓页面不再只有冷冰冰的买卖金额，现在每个账户都会自动生成一段讲人话、有数据支撑的四维研判（宏观利率、量化风控、费率侦测、消息与尾盘纪律），并针对你这次是在止盈、省费换仓还是浮亏降险，附上一句真诚克制的人文关怀寄语。
+  - **技术细节**：新增 `AGY2_FundAdvisory/rebalance_narrative.py` 并在 `/api/v1/rebalance` 返回 `advisory_narrative`（含本地沪深 300 异常 PE/ERP 口径防呆降权，杜绝自相矛盾）与 `operation_care_quote`（止盈降超配 / C转A省费 / 浮亏降险 / 扫尾轻装 / 量力而行 / 安心持有）；前端 `client.ts`、`humanisticCare.ts` 与 `RebalancePage.tsx` 完整接入并同步两份 `openapi_v1.json`。
+
+#### 工程改动索引
+- 后端与叙事：`AGY2_FundAdvisory/{rebalance_narrative,strategy_bridge,api_server}.py`、`docs/openapi_v1.json`、`AGY2_FundAdvisory/docs/openapi_v1.json`
+- 安卓 Rust 核心：`mobile/agy2-core/src/{ledger_store,router}.rs`
+- 前端：`web/src/api/client.ts`、`web/src/utils/humanisticCare.ts`、`web/src/pages/RebalancePage.tsx`
+- 门禁与测试：`tests/test_rebalance_audit_fixes.py`、`.github/workflows/ci-quality-gate.yml`
+
 ## [v2.9.5] - 2026-12-28
 
 ### 大白话一句话总结：彻底根治实盘持仓湖仓覆盖率偏低（7.7% → 100%）与截图导入默认未满7天导致的「0卖/0买」卡死体验，全链路打通批量持有天数校准与本地持仓扩展净值库

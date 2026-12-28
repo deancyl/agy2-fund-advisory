@@ -1,4 +1,4 @@
-export type CareContext = 'loading' | 'idle_hold' | 'drawdown_empathy';
+export type CareContext = 'loading' | 'idle_hold' | 'drawdown_empathy' | 'operation_rebalance';
 
 export interface CareQuote {
   text: string;
@@ -47,6 +47,24 @@ export const CARE_QUOTES: Record<CareContext, CareQuote[]> = {
     {
       text: '真正的风险不是净值回撤，而是在慌乱中卖在地板上、或超出能力范围重仓。先稳住呼吸，再对照纪律行动。',
       tag: '睡得着觉',
+    },
+  ],
+  operation_rebalance: [
+    {
+      text: '先卖后买、按步就班，把计算交给量化纪律，把情绪留给生活里的确定性。慢一点，往往比盲目快更稳。',
+      tag: '从容执行',
+    },
+    {
+      text: '适度减仓不是否定曾经的好眼光，而是把一部分确定性装进口袋，让剩下的仓位陪你走得更稳更远。',
+      tag: '止盈降超配',
+    },
+    {
+      text: '给组合补上纯债安全垫，不是看空未来，而是为了遇到市场颠簸时，晚上依然能踏实睡个好觉。',
+      tag: '系好安全带',
+    },
+    {
+      text: '给持仓做减法，也是给注意力做减法。清掉琐碎尾仓，才能把精力留给真正重要的主线与生活。',
+      tag: '扫尾轻装',
     },
   ],
 };
