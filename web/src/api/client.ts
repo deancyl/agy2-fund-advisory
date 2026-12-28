@@ -168,6 +168,16 @@ export interface IndexQuote {
   is_fallback?: boolean;
 }
 
+export interface OverviewDataHealth {
+  lakehouse_coverage_pct?: number | null;
+  elite_coverage_pct?: number | null;
+  user_holdings_nav_count?: number;
+  missing_nav_codes?: string[];
+  under_7d_count?: number;
+  all_under_7d_placeholder?: boolean;
+  [key: string]: unknown;
+}
+
 export interface OverviewResponse {
   ledger_id: string;
   total_equity: number;
@@ -199,6 +209,7 @@ export interface OverviewResponse {
     lakehouse_coverage_pct?: number | null;
     ten_dim_valid_count?: number;
   };
+  data_health?: OverviewDataHealth;
   indices: Record<string, IndexQuote>;
   top_risk_alert: {
     level: string;
@@ -1164,6 +1175,55 @@ export interface QuotaSplitPlan {
   settlement?: { confirm_date?: string; description?: string; t_plus?: string };
 }
 
+export interface HoldingAgeAdvisory {
+  under_7d_count: number;
+  total_holdings: number;
+  all_under_7d_placeholder: boolean;
+  blocked_sell_count: number;
+  suggested_action: string;
+}
+
+export interface BulkHoldingDaysRequest {
+  ledger_id?: string | null;
+  apply_all_live?: boolean;
+  fund_codes?: string[] | null;
+  only_under_days?: number | null;
+  holding_days?: number;
+  confirm_date?: string | null;
+}
+
+export interface BulkHoldingDaysResponse {
+  status: string;
+  updated_ledgers: string[];
+  updated_count: number;
+  skipped_count: number;
+  applied_holding_days: number;
+  applied_confirm_date: string;
+  backup_created: boolean;
+}
+
+export interface SyncHoldingsNavRequest {
+  ledger_id?: string | null;
+  all_live_ledgers?: boolean;
+  fund_codes?: string[] | null;
+  force?: boolean;
+}
+
+export interface SyncHoldingsNavResponse {
+  status: string;
+  requested_count: number;
+  already_in_elite_count: number;
+  synced_count: number;
+  failed_codes: string[];
+  coverage_before_pct: number;
+  coverage_after_pct: number;
+  elite_coverage_pct: number;
+  latest_date: string;
+  elapsed_sec: number;
+  ledger_ids?: string[];
+  message?: string;
+}
+
 export interface RebalanceResponse {
   ledger_id: string;
   tier?: string;
@@ -1171,6 +1231,7 @@ export interface RebalanceResponse {
   target_summary?: string;
   plan_mode: string;
   is_empty: boolean;
+  holding_age_advisory?: HoldingAgeAdvisory | null;
   goal_comparison?: {
     target_return_pct: number;
     horizon_months: number;
@@ -1687,6 +1748,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ cooldown_minutes: cooldownMinutes, prefer_bundle: preferBundle }),
     }),
+  syncHoldingsNav: (params: SyncHoldingsNavRequest = {}) =>
+    requestJson<SyncHoldingsNavResponse>('/api/v1/lakehouse/sync_holdings_nav', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
   getBacktestSummary: (ledgerId?: string) =>
     requestJson<BacktestSummaryResponse>(`/api/v1/backtest/summary${ledgerId ? `?ledger_id=${encodeURIComponent(ledgerId)}` : ''}`),
   getBacktestCurves: (
@@ -1763,6 +1829,11 @@ export const api = {
     requestJson<{ available_cash: number; updated: boolean; undo_snapshot_id?: string | null; undo_summary?: string | null }>('/api/v1/holdings/cash', {
       method: 'POST',
       body: JSON.stringify({ ledger_id, available_cash }),
+    }),
+  bulkUpdateHoldingDays: (params: BulkHoldingDaysRequest) =>
+    requestJson<BulkHoldingDaysResponse>('/api/v1/holdings/bulk_holding_days', {
+      method: 'POST',
+      body: JSON.stringify(params),
     }),
   getDiagnoseExposure: (ledgerId?: string) =>
     requestJson<ExposureResponse>(`/api/v1/diagnose/exposure${ledgerId ? `?ledger_id=${encodeURIComponent(ledgerId)}` : ''}`),
@@ -2268,7 +2339,9 @@ export interface PrivateFourDimAuditResponse {
   };
   dim_b_prediction_boundary: {
     latest_lag_trade_days: number;
-    lakehouse_coverage_pct: number;
+    lakehouse_coverage_pct?: number | null;
+    elite_lakehouse_coverage_pct?: number | null;
+    user_holdings_nav_coverage_count?: number;
     ten_dim_valid_count: number;
     degraded_ratio_pct: number;
     latest_quality_gate?: string;

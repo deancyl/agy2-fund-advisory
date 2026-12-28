@@ -1,5 +1,24 @@
 # Changelog
 
+## [v2.9.5] - 2026-12-28
+
+### 大白话一句话总结：彻底根治实盘持仓湖仓覆盖率偏低（7.7% → 100%）与截图导入默认未满7天导致的「0卖/0买」卡死体验，全链路打通批量持有天数校准与本地持仓扩展净值库
+- **1. 实盘持仓历史净值覆盖率彻底根治（零污染公开仓）**：
+  - 新增本地私有持仓扩展湖仓 `AGY2_FundAdvisory/user_holdings_lakehouse.py`，自动并发拉取用户实盘持仓在东财 `pingzhongdata` 的真实历史累计复权净值（`Data_ACWorthTrend`，空时回退 `Data_netWorthTrend`），严格禁用 `bfill()`（仅在真实首日之后对小缺口做 `ffill(limit=5)`），原子落盘至 `.gitignore` 严格隔离的 `data/processed/user_holdings_nav_matrix.parquet` 与 `user_holdings_nav_meta.json`，绝不污染公开 269 只精英基准种子。
+  - 全链路统一接入 `load_unified_nav_matrix` / `get_unified_nav_coverage`：`private_advice_auditor.py`（`T+1/T+5/T+20` 官方净值归因与 `dim_b_prediction_boundary` 同时诚实披露「统一历史净值覆盖率」与「269 精英池重合率」）、`portfolio_manager.py`（双轨 Beta 计算）、`strategy_bridge.py`（覆盖率与自定义回测）、`advisory_engine.py`（ActiveRiskSentry 60日高点回撤实算）与 `scripts/run_daily_forward_tracker.py`（NAS 每日 06:30 定时任务自动先补齐实盘持仓历史净值，再留存私有快照）。
+  - 新增 `POST /api/v1/lakehouse/sync_holdings_nav` 一键补齐接口，并在 OCR 批量导入提交成功后后台非阻塞自动补齐。
+- **2. 持有天数校准全链路体验升级（Python + Android Rust + React Web 三端同步）**：
+  - 解决截图不含买入日期导致导入默认 `<7天` 触发大面积 7 天免罚拦截、进而引发资金闭环裁剪「0 卖 / 0 买」的体验断链。
+  - 新增原子批量校准服务 `AGY2_FundAdvisory/holding_age_service.py` 与双端接口 `POST /api/v1/holdings/bulk_holding_days`（Python FastAPI 与 `mobile/agy2-core` Rust 核心完全对齐）：支持单户 / 全部实盘户 / 仅校准 `<7天` 占位项、按天数（`0..36500`）或确认买入日校准，写前自动生成不可变冷备快照，严格零改动份额/市值/成本/浮盈，并即时失效概览缓存。
+  - 修复导入链路（`import/commit`、`commit_batch_accounts`、`holdings/reconcile`）确保 `default_holding_days` 预设与单行自定义天数不被回落覆盖；在 `/api/v1/overview`（`data_health`）与 `/api/v1/rebalance`（`holding_age_advisory`）透出占位锁仓诊断。
+  - 前端新增 `BulkHoldingDaysModal.tsx`（桌面+移动端底部抽屉，`1天 / 30天 / 180天 / 365天` 预设 + 自定义天数/日期双向联动 + 默认安全范围「仅校准未满7天标的」）；升级 `DataCenterModal.tsx` 导入预设条，并在 `HoldingsPage.tsx`、`RebalancePage.tsx` 与 `PrivateFourDimAuditCard.tsx` 补齐上下文引导卡与一键补齐持仓历史净值按钮。
+
+#### 工程改动索引
+- 后端与数据湖：`AGY2_FundAdvisory/{user_holdings_lakehouse,holding_age_service,api_server,private_advice_auditor,portfolio_manager,strategy_bridge,advisory_engine}.py`、`scripts/run_daily_forward_tracker.py`、`.gitignore`
+- 前端：`web/src/api/client.ts`、`web/src/components/{BulkHoldingDaysModal,DataCenterModal,PrivateFourDimAuditCard}.tsx`、`web/src/pages/{HoldingsPage,RebalancePage}.tsx`
+- 安卓 Rust 核心：`mobile/agy2-core/src/{ledger_store,router,lib}.rs`
+- 测试与门禁：`tests/test_v295_user_holdings_lakehouse.py`、`tests/test_v295_holding_age_ux_and_api.py`、`.github/workflows/ci-quality-gate.yml`
+
 ## [v2.9.4] - 2026-12-25
 
 ### 大白话一句话总结：用真实实盘持仓视角跑通四轮根治——修掉错码/无源买单/卖空踏空/假安全垫/假蓝灯，离线 OCR 批量提速与准确率升至 100%，并补齐私有四维回检闭环与安卓 Rust 同步

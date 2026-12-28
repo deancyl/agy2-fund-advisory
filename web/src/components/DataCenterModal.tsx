@@ -93,7 +93,15 @@ function inferShareClass(name: string, explicit?: unknown): string {
   return 'A';
 }
 
-function normalizePreviewRows(items: Array<Record<string, unknown>>): EditableImportRow[] {
+const IMPORT_HOLDING_DAY_PRESETS: Array<{ days: number; label: string }> = [
+  { days: 1, label: '1天·新买' },
+  { days: 30, label: '30天·满月' },
+  { days: 180, label: '180天·半年' },
+  { days: 365, label: '365天·满1年' },
+];
+
+function normalizePreviewRows(items: Array<Record<string, unknown>>, defaultDays = 30): EditableImportRow[] {
+  const safeDefault = Math.max(0, Math.round(defaultDays));
   return (items || []).map((it, idx) => {
     const code = String(it.fund_code || it.code || '').trim();
     const name = String(it.fund_name || it.name || code).trim();
@@ -104,7 +112,9 @@ function normalizePreviewRows(items: Array<Record<string, unknown>>): EditableIm
     const cp = Number(it.cost_price ?? safeNav);
     const pnlRaw = it.floating_pnl ?? it.pnl;
     const pnl = pnlRaw !== undefined && pnlRaw !== null && Number.isFinite(Number(pnlRaw)) ? Number(pnlRaw) : null;
-    const hd = Number(it.holding_days ?? 30);
+    const parsedDays = it.holding_days !== undefined && it.holding_days !== null ? Number(it.holding_days) : NaN;
+    // 截图/文本解析若无真实买入日或仅给默认占位值(<=3天)，直接套用用户选定的默认持有天数预设
+    const hd = Number.isFinite(parsedDays) && parsedDays > 3 ? Math.round(parsedDays) : safeDefault;
     const scoreRaw = it.match_score;
     const score = scoreRaw !== undefined && scoreRaw !== null && Number.isFinite(Number(scoreRaw)) ? Number(scoreRaw) : null;
     const candidates = Array.isArray(it.candidates) ? (it.candidates as OcrCandidate[]).slice(0, 3) : [];
@@ -119,7 +129,7 @@ function normalizePreviewRows(items: Array<Record<string, unknown>>): EditableIm
       shares: Number.isFinite(sh) && sh > 0 ? sh : safeNav > 0 ? Number((mv / safeNav).toFixed(4)) : 0,
       cost_price: Number.isFinite(cp) && cp > 0 ? cp : safeNav,
       current_nav: safeNav,
-      holding_days: Number.isFinite(hd) && hd >= 0 ? Math.round(hd) : 30,
+      holding_days: hd,
       match_score: score,
       is_questionable: Boolean(it.is_questionable) || (score !== null && score < 0.78),
       candidates,
@@ -186,7 +196,8 @@ export function DataCenterModal() {
   // 导入子状态（100% 所见即所写：文本 & OCR 均先 preview 核对再 commit）
   const [importMethod, setImportMethod] = useState<'text' | 'ocr' | 'manual'>('text');
   const [writeMode, setWriteMode] = useState<'merge' | 'overwrite'>('merge');
-  const [assumeOldHolding, setAssumeOldHolding] = useState(true);
+  const [importDefaultDays, setImportDefaultDays] = useState<number>(30);
+  const [syncingHoldingsNav, setSyncingHoldingsNav] = useState(false);
   const [rawText, setRawText] = useState('');
   const [ocrFiles, setOcrFiles] = useState<File[]>([]);
   const [ocrGroups, setOcrGroups] = useState<EditableOcrGroup[]>([]);
@@ -478,6 +489,37 @@ export function DataCenterModal() {
     };
   }, [isOpen, activeTab]);
 
+  const applyImportDefaultDays = (days: number) => {
+    const safeDays = Math.max(0, Math.min(36500, Math.round(days)));
+    setImportDefaultDays(safeDays);
+    setPreviewRows((prev) => prev.map((r) => ({ ...r, holding_days: safeDays })));
+    setOcrGroups((prev) =>
+      prev.map((g) => ({
+        ...g,
+        rows: g.rows.map((r) => ({ ...r, holding_days: safeDays })),
+      }))
+    );
+  };
+
+  const handleSyncAllHoldingsNav = async () => {
+    if (syncingHoldingsNav) return;
+    setSyncingHoldingsNav(true);
+    try {
+      const res = await api.syncHoldingsNav({ all_live_ledgers: true });
+      const beforeStr = `${Number(res.coverage_before_pct ?? 0).toFixed(1)}%`;
+      const afterStr = `${Number(res.coverage_after_pct ?? 0).toFixed(1)}%`;
+      const msg =
+        res.status === 'up_to_date' || res.status === 'no_missing'
+          ? `全部实盘持仓历史净值已最新（覆盖率 ${afterStr}）`
+          : `已补齐 ${res.synced_count} 只实盘持仓历史净值（覆盖率 ${beforeStr} → ${afterStr}${res.failed_codes?.length ? `，${res.failed_codes.length} 只暂未获取到` : ''}）`;
+      await notifyDataMutated(msg);
+    } catch (e) {
+      pushToast(e instanceof Error ? e.message : '补齐持仓历史净值失败', 'error');
+    } finally {
+      setSyncingHoldingsNav(false);
+    }
+  };
+
   const handleParsePreview = async () => {
     setBusy(true);
     setErr('');
@@ -485,14 +527,14 @@ export function DataCenterModal() {
       if (importMethod === 'text') {
         if (!rawText.trim()) throw new Error('请先粘贴基金持仓文本，例如：005561 8000');
         const res = await api.importText(rawText, 'preview', activeLedgerId);
-        const rows = normalizePreviewRows(res.items || []);
+        const rows = normalizePreviewRows(res.items || [], importDefaultDays);
         setPreviewRows(rows);
         if (!rows.length) throw new Error('未识别出有效 6 位基金代码与金额，请检查格式');
       } else if (importMethod === 'ocr') {
         if (!ocrFiles.length) throw new Error('请先选择一张或多张支付宝 / 天天基金持仓截图');
         if (ocrFiles.length === 1) {
           const res = await api.importOcr(ocrFiles[0], 'preview', activeLedgerId);
-          const rows = normalizePreviewRows(res.items || []);
+          const rows = normalizePreviewRows(res.items || [], importDefaultDays);
           const cashVal = typeof res.declared_cash === 'number' && Number.isFinite(res.declared_cash) ? res.declared_cash : 0;
           setOcrGroups([
             {
@@ -518,7 +560,7 @@ export function DataCenterModal() {
               declared_cash: typeof acc.declared_cash === 'number' ? acc.declared_cash : null,
               available_cash: cashVal,
               in_transit_notes: Array.isArray(acc.in_transit_notes) ? acc.in_transit_notes : [],
-              rows: normalizePreviewRows((acc.items || []) as Array<Record<string, unknown>>),
+              rows: normalizePreviewRows((acc.items || []) as Array<Record<string, unknown>>, importDefaultDays),
               elapsed_ms: acc.elapsed_ms,
             };
           });
@@ -600,7 +642,7 @@ export function DataCenterModal() {
 
       // 批量多账户 OCR 核对提交
       if (importMethod === 'ocr' && ocrGroups.length > 0) {
-        const defaultDays = assumeOldHolding ? 30 : 1;
+        const defaultDays = Math.max(0, Math.round(importDefaultDays));
         const accountsPayload = ocrGroups
           .map((g) => {
             const validRows = g.rows.filter(
@@ -612,6 +654,7 @@ export function DataCenterModal() {
               mode: writeMode,
               available_cash: Number.isFinite(g.available_cash) ? Math.max(0, g.available_cash) : undefined,
               default_holding_days: defaultDays,
+              assume_over_7d: defaultDays >= 7,
               items: validRows.map((r) => ({
                 ...r.raw,
                 fund_code: r.fund_code,
@@ -649,6 +692,7 @@ export function DataCenterModal() {
             accounts: accountsPayload,
             mode: writeMode,
             default_holding_days: defaultDays,
+            assume_over_7d: defaultDays >= 7,
           });
           if (!res.applied) throw new Error('分账写入失败');
           await notifyDataMutated(
@@ -684,7 +728,7 @@ export function DataCenterModal() {
         floating_pnl: r.floating_pnl ?? undefined,
         holding_days: r.holding_days,
       }));
-      const defaultDays = assumeOldHolding ? 30 : 1;
+      const defaultDays = Math.max(0, Math.round(importDefaultDays));
       const parsedCash = importCashInput.trim() !== '' ? Number(importCashInput) : undefined;
       const res = await api.commitImport(
         commitItems,
@@ -856,28 +900,61 @@ export function DataCenterModal() {
                       />
                       <span>全量覆盖</span>
                     </label>
-                    <label className="inline-flex items-center gap-1 cursor-pointer ml-2 text-slate-600">
-                      <input
-                        type="checkbox"
-                        checked={assumeOldHolding}
-                        onChange={(e) => {
-                          const next = e.target.checked;
-                          setAssumeOldHolding(next);
-                          setPreviewRows((prev) => prev.map((r) => ({ ...r, holding_days: next ? 30 : 1 })));
-                          setOcrGroups((prev) =>
-                            prev.map((g) => ({
-                              ...g,
-                              rows: g.rows.map((r) => ({ ...r, holding_days: next ? 30 : 1 })),
-                            }))
-                          );
-                        }}
-                        className="accent-blue-700"
-                      />
-                      <span>存量老持仓（默认已满30天免7天罚息）</span>
-                    </label>
                   </div>
                 )}
               </div>
+
+              {/* 4 档默认持有天数分段器 + 自定义天数（同时应用于单表预览与多账户批量 OCR 分组） */}
+              {importMethod !== 'manual' && (
+                <div
+                  data-testid="import-holding-days-preset-bar"
+                  className="rounded-md bg-slate-50 border border-slate-200 p-2.5 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-slate-800">默认持有天数预设</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="grid grid-cols-2 sm:inline-flex items-center gap-0.5 bg-slate-200/70 p-0.5 rounded-md">
+                        {IMPORT_HOLDING_DAY_PRESETS.map((p) => {
+                          const active = importDefaultDays === p.days;
+                          return (
+                            <button
+                              key={p.days}
+                              type="button"
+                              onClick={() => applyImportDefaultDays(p.days)}
+                              data-testid={`import-days-preset-${p.days}`}
+                              className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                                active
+                                  ? 'bg-[#0A1628] text-white shadow-2xs'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              {p.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <label className="inline-flex items-center gap-1 text-[11px] text-slate-600">
+                        <span>自定义</span>
+                        <NumericInput
+                          min={0}
+                          max={36500}
+                          fallback={30}
+                          allowDecimal={false}
+                          value={importDefaultDays}
+                          onChange={(val) => applyImportDefaultDays(val)}
+                          aria-label="导入默认持有天数"
+                          data-testid="import-days-custom-input"
+                          className="w-16 h-7 px-1.5 rounded border border-slate-300 bg-white text-right font-mono font-semibold text-slate-900 tabular-nums"
+                        />
+                        <span>天</span>
+                      </label>
+                    </div>
+                  </div>
+                  <p className="text-[10.5px] text-slate-500 leading-relaxed">
+                    持仓截图与复制文本不含买入日期，系统将按上述天数批量写入（满7天免1.5%短期惩罚费、满30天免C类赎回费、满1年常规免赎）；若其中有刚买入不足7天的新仓，可在下方预览表中单独改回真实天数。
+                  </p>
+                </div>
+              )}
 
               {importMethod === 'text' && (
                 <div className="space-y-2">
@@ -1304,8 +1381,9 @@ export function DataCenterModal() {
                       <div className="flex items-center gap-1">
                         {[
                           { label: '1天', d: 1 },
-                          { label: '10天', d: 10 },
-                          { label: '35天', d: 35 },
+                          { label: '30天', d: 30 },
+                          { label: '180天', d: 180 },
+                          { label: '365天', d: 365 },
                         ].map((c) => (
                           <button
                             key={c.d}
@@ -1388,7 +1466,17 @@ export function DataCenterModal() {
                               setPreviewRows((prev) =>
                                 prev.map((x) =>
                                   x.uid === row.uid
-                                    ? { ...x, holding_days: x.holding_days < 7 ? 15 : x.holding_days < 30 ? 30 : 3 }
+                                    ? {
+                                        ...x,
+                                        holding_days:
+                                          x.holding_days < 30
+                                            ? 30
+                                            : x.holding_days < 180
+                                            ? 180
+                                            : x.holding_days < 365
+                                            ? 365
+                                            : 1,
+                                      }
                                     : x
                                 )
                               )
@@ -1861,6 +1949,28 @@ export function DataCenterModal() {
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${syncingDaily ? 'animate-spin' : ''}`} />
                   <span>{syncingDaily ? '同步中...' : '立即安全日更'}</span>
+                </button>
+              </div>
+
+              <div className="p-3.5 rounded-md bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                    <Database className="w-4 h-4 text-emerald-700" />
+                    <span>私有持仓历史净值扩展湖仓补齐</span>
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    为个人实盘持有但不在 269 只精英池内的基金补拉真实历史复权净值（仅存于本机），提升回撤测算与四维实证覆盖率。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={syncingHoldingsNav}
+                  onClick={() => void handleSyncAllHoldingsNav()}
+                  data-testid="btn-dc-sync-holdings-nav"
+                  className="min-h-[40px] md:min-h-0 px-3.5 py-2 md:py-1.5 rounded-md bg-blue-700 text-white font-semibold hover:bg-blue-800 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingHoldingsNav ? 'animate-spin' : ''}`} />
+                  <span>{syncingHoldingsNav ? '补齐中...' : '一键补齐全部实盘历史净值'}</span>
                 </button>
               </div>
 

@@ -1170,4 +1170,176 @@ mod tests {
             is_real, lh_orig.meta.n_funds, hit_cnt, lh_orig.meta.n_funds, c1_bond_pct, mwr
         );
     }
+
+    #[test]
+    fn test_v295_bulk_holding_days_overview_health_rebalance_advisory_and_sync_nav() {
+        let raw = build_synthetic_compact_bundle();
+        let td = tempfile::tempdir().unwrap();
+        let engine = Agy2Engine::from_tar_gz_bytes(&raw, td.path().to_path_buf())
+            .unwrap()
+            .with_network(false);
+
+        // 1. Import 2 holdings with OCR placeholder holding_days=1 & holding_days_estimated=true,
+        //    plus verify default_holding_days overrides placeholder when supplied!
+        let imp_override = engine
+            .dispatch(
+                "POST",
+                "/api/v1/import/commit",
+                Some(
+                    r#"{
+                        "mode": "overwrite",
+                        "default_holding_days": 180,
+                        "items": [
+                            {"fund_code": "110020", "fund_name": "易方达沪深300ETF联接A", "shares": 5000.0, "cost_price": 1.0, "current_nav": 1.2, "holding_days": 1, "holding_days_estimated": true},
+                            {"fund_code": "999888", "fund_name": "测试外部非湖仓成长A", "shares": 4000.0, "cost_price": 1.0, "current_nav": 1.5, "holding_days": 2, "holding_days_estimated": false}
+                        ]
+                    }"#,
+                ),
+            )
+            .unwrap();
+        assert_eq!(imp_override["applied"], true);
+        let h_after_imp = engine.dispatch("GET", "/api/v1/holdings", None).unwrap();
+        let by_code: std::collections::HashMap<String, &serde_json::Value> = h_after_imp["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["fund_code"].as_str().unwrap().to_string(), r))
+            .collect();
+        assert_eq!(by_code["110020"]["holding_days"].as_i64(), Some(180));
+        assert_eq!(by_code["999888"]["holding_days"].as_i64(), Some(2));
+
+        // 2. Set all holdings to 2 days (simulating screenshot import without purchase date)
+        let set_short = engine
+            .dispatch(
+                "POST",
+                "/api/v1/holdings/bulk_holding_days",
+                Some(r#"{"holding_days": 2}"#),
+            )
+            .unwrap();
+        assert_eq!(set_short["status"], "ok");
+        assert_eq!(set_short["updated_count"], 2);
+        assert_eq!(set_short["applied_holding_days"], 2);
+        assert_eq!(set_short["backup_created"], true);
+
+        // 3. Overview data_health exposes coverage + missing_nav_codes + under_7d_count + all_under_7d_placeholder
+        let ov_before = engine.dispatch("GET", "/api/v1/overview", None).unwrap();
+        let dh = &ov_before["data_health"];
+        assert_eq!(dh["lakehouse_coverage_pct"].as_f64(), Some(50.0));
+        assert_eq!(dh["elite_coverage_pct"].as_f64(), Some(50.0));
+        assert_eq!(dh["user_holdings_nav_count"].as_u64(), Some(0));
+        assert_eq!(dh["missing_nav_codes"], json!(["999888"]));
+        assert_eq!(dh["under_7d_count"].as_u64(), Some(2));
+        assert_eq!(dh["all_under_7d_placeholder"], json!(true));
+
+        // 4. Rebalance emits holding_age_advisory and blocks sells while <7d
+        let reb_before = engine
+            .dispatch("GET", "/api/v1/rebalance?tier=C3&target_source=ledger_smooth", None)
+            .unwrap();
+        let adv = &reb_before["holding_age_advisory"];
+        assert_eq!(adv["under_7d_count"].as_u64(), Some(2));
+        assert_eq!(adv["total_holdings"].as_u64(), Some(2));
+        assert_eq!(adv["all_under_7d_placeholder"], json!(true));
+        assert!(adv["blocked_sell_count"].as_u64().unwrap_or(0) >= 1);
+        assert!(adv["suggested_action"].as_str().unwrap_or("").contains("校准"));
+
+        // 5. Create a second live ledger with 1 holding (holding_days=3) to verify apply_all_live + only_under_days
+        let l2 = engine
+            .dispatch("POST", "/api/v1/ledgers", Some(r#"{"name":"实盘二号","initial_cash":0}"#))
+            .unwrap();
+        let l2_id = l2["ledger_id"].as_str().unwrap().to_string();
+        engine
+            .dispatch(
+                "POST",
+                "/api/v1/holdings/reconcile",
+                Some(&format!(
+                    r#"{{"ledger_id":"{l2_id}","updates":[{{"fund_code":"011612","fund_name":"华夏科创50ETF联接A","shares":2000.0,"cost_price":1.1,"current_nav":1.3,"holding_days":3}},{{"fund_code":"000171","fund_name":"易方达裕丰回报债券A","shares":1000.0,"cost_price":1.0,"current_nav":1.05,"holding_days":90}}]}}"#
+                )),
+            )
+            .unwrap();
+
+        // Calibrate only_under_days=7 across all live ledgers to 365 days
+        let bulk_all = engine
+            .dispatch(
+                "POST",
+                "/api/v1/holdings/bulk_holding_days",
+                Some(r#"{"apply_all_live": true, "only_under_days": 7, "holding_days": 365}"#),
+            )
+            .unwrap();
+        assert_eq!(bulk_all["status"], "ok");
+        assert_eq!(bulk_all["updated_count"], 3); // 2 in my_ledger + 1 in l2
+        assert_eq!(bulk_all["skipped_count"], 1); // 000171 (90d) skipped!
+        assert_eq!(bulk_all["applied_holding_days"], 365);
+        assert_eq!(bulk_all["backup_created"], true);
+        assert_eq!(bulk_all["updated_ledgers"].as_array().unwrap().len(), 2);
+
+        // Verify zero mutation of shares/cost_price and 90d untouched
+        let h_my = engine.dispatch("GET", "/api/v1/holdings?ledger_id=my_ledger", None).unwrap();
+        for it in h_my["items"].as_array().unwrap() {
+            assert_eq!(it["holding_days"].as_i64(), Some(365));
+            if it["fund_code"] == "110020" {
+                assert!((it["shares"].as_f64().unwrap() - 5000.0).abs() < 1e-6);
+                assert!((it["cost_price"].as_f64().unwrap() - 1.0).abs() < 1e-6);
+            }
+        }
+        let h_l2 = engine.dispatch("GET", &format!("/api/v1/holdings?ledger_id={l2_id}"), None).unwrap();
+        for it in h_l2["items"].as_array().unwrap() {
+            if it["fund_code"] == "000171" {
+                assert_eq!(it["holding_days"].as_i64(), Some(90));
+            } else {
+                assert_eq!(it["holding_days"].as_i64(), Some(365));
+            }
+        }
+
+        // Verify overview & rebalance unlocked after calibration
+        let ov_after = engine.dispatch("GET", "/api/v1/overview?ledger_id=my_ledger", None).unwrap();
+        assert_eq!(ov_after["data_health"]["under_7d_count"].as_u64(), Some(0));
+        assert_eq!(ov_after["data_health"]["all_under_7d_placeholder"], json!(false));
+
+        let reb_after = engine
+            .dispatch("GET", "/api/v1/rebalance?ledger_id=my_ledger&tier=C3&target_source=ledger_smooth", None)
+            .unwrap();
+        assert!(reb_after["holding_age_advisory"].is_null());
+        assert!(
+            reb_after["core_trades"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|it| it["diff_amount"].as_f64().unwrap_or(0.0) < -200.0),
+            "Expected real sell trades unlocked after calibrating to 365 days"
+        );
+
+        // 6. confirm_date validation & invalid holding_days rejection
+        let by_cd = engine
+            .dispatch(
+                "POST",
+                "/api/v1/holdings/bulk_holding_days",
+                Some(r#"{"ledger_id":"my_ledger","fund_codes":["110020"],"confirm_date":"2024-01-15"}"#),
+            )
+            .unwrap();
+        assert_eq!(by_cd["updated_count"], 1);
+        assert_eq!(by_cd["skipped_count"], 1);
+        assert_eq!(by_cd["applied_confirm_date"], "2024-01-15");
+
+        assert!(engine
+            .dispatch("POST", "/api/v1/holdings/bulk_holding_days", Some(r#"{"holding_days": -5}"#))
+            .is_err());
+        assert!(engine
+            .dispatch("POST", "/api/v1/holdings/bulk_holding_days", Some(r#"{"holding_days": 50000}"#))
+            .is_err());
+
+        // 7. POST /api/v1/lakehouse/sync_holdings_nav returns honest 200 contract response
+        let sync_resp = engine
+            .dispatch(
+                "POST",
+                "/api/v1/lakehouse/sync_holdings_nav",
+                Some(r#"{"ledger_id":"my_ledger"}"#),
+            )
+            .unwrap();
+        assert_eq!(sync_resp["status"], "unsupported_on_mobile_core");
+        assert_eq!(sync_resp["requested_count"], 2);
+        assert_eq!(sync_resp["already_in_elite_count"], 1);
+        assert_eq!(sync_resp["synced_count"], 0);
+        assert_eq!(sync_resp["failed_codes"], json!(["999888"]));
+        assert_eq!(sync_resp["ledger_ids"], json!(["my_ledger"]));
+    }
 }

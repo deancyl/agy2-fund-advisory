@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "AGY2-FundAdvisory Local Quant API",
-    "version": "2.9.4"
+    "version": "2.9.5"
   },
   "paths": {
     "/api/health": {
@@ -1169,6 +1169,88 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Api V1 Import Commit Batch Accounts Api V1 Import Commit Batch Accounts Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/import/ocr_batch_commit": {
+      "post": {
+        "summary": "Api V1 Import Ocr Batch Commit",
+        "description": "批量 OCR 分账提交契约别名（等价于 /api/v1/import/commit_batch_accounts）。",
+        "operationId": "api_v1_import_ocr_batch_commit_api_v1_import_ocr_batch_commit_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportCommitBatchAccountsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Api V1 Import Ocr Batch Commit Api V1 Import Ocr Batch Commit Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/bulk_holding_days": {
+      "post": {
+        "summary": "Api V1 Holdings Bulk Holding Days",
+        "description": "批量校准持仓持有天数/份额确认日（写前自动冷备，严格零修改份额/市值/成本，实时失效概览缓存）。",
+        "operationId": "api_v1_holdings_bulk_holding_days_api_v1_holdings_bulk_holding_days_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkHoldingDaysRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Api V1 Holdings Bulk Holding Days Api V1 Holdings Bulk Holding Days Post"
                 }
               }
             }
@@ -2511,6 +2593,54 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Api V1 Lakehouse Sync Daily Api V1 Lakehouse Sync Daily Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/lakehouse/sync_holdings_nav": {
+      "post": {
+        "summary": "Api V1 Lakehouse Sync Holdings Nav",
+        "description": "按需补齐当前账本/全部实盘账本/指定基金代码的本地真历史净值矩阵（不污染269公开精英种子）。",
+        "operationId": "api_v1_lakehouse_sync_holdings_nav_api_v1_lakehouse_sync_holdings_nav_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SyncHoldingsNavRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Req"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Api V1 Lakehouse Sync Holdings Nav Api V1 Lakehouse Sync Holdings Nav Post"
                 }
               }
             }
@@ -4153,6 +4283,75 @@
         "type": "object",
         "title": "BriefingTestRequest"
       },
+      "BulkHoldingDaysRequest": {
+        "properties": {
+          "ledger_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ledger Id"
+          },
+          "apply_all_live": {
+            "type": "boolean",
+            "title": "Apply All Live",
+            "default": false
+          },
+          "fund_codes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fund Codes"
+          },
+          "only_under_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Only Under Days"
+          },
+          "holding_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Holding Days"
+          },
+          "confirm_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirm Date"
+          }
+        },
+        "type": "object",
+        "title": "BulkHoldingDaysRequest"
+      },
       "CashflowPlanRequest": {
         "properties": {
           "ledger_id": {
@@ -4386,6 +4585,17 @@
             "type": "boolean",
             "title": "Dry Run",
             "default": true
+          },
+          "default_holding_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Holding Days"
           }
         },
         "type": "object",
@@ -4413,6 +4623,11 @@
             "type": "boolean",
             "title": "Assume Over 7D",
             "default": false
+          },
+          "auto_sync_nav": {
+            "type": "boolean",
+            "title": "Auto Sync Nav",
+            "default": true
           },
           "accounts": {
             "items": {
@@ -4470,6 +4685,11 @@
             "type": "boolean",
             "title": "Assume Over 7D",
             "default": false
+          },
+          "auto_sync_nav": {
+            "type": "boolean",
+            "title": "Auto Sync Nav",
+            "default": true
           },
           "items": {
             "items": {
@@ -4816,6 +5036,47 @@
           "items"
         ],
         "title": "StagedEntryRequest"
+      },
+      "SyncHoldingsNavRequest": {
+        "properties": {
+          "ledger_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ledger Id"
+          },
+          "all_live_ledgers": {
+            "type": "boolean",
+            "title": "All Live Ledgers",
+            "default": false
+          },
+          "fund_codes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fund Codes"
+          },
+          "force": {
+            "type": "boolean",
+            "title": "Force",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "SyncHoldingsNavRequest"
       },
       "UpdateCashRequest": {
         "properties": {

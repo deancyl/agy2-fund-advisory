@@ -25,6 +25,7 @@ import pandas as pd
 import forward_audit_logger as fal
 import runtime_paths
 import shadow_portfolio_tracker as spt
+import user_holdings_lakehouse as uhl
 
 SCHEMA_VERSION = "1.0"
 EVAL_HORIZONS: Tuple[Tuple[str, int, int], ...] = (
@@ -93,10 +94,10 @@ def _resolve_lakehouse_paths(data_dir: Optional[Path] = None) -> Tuple[Optional[
 
 
 def _load_lakehouse_metadata(data_dir: Optional[Path] = None) -> Tuple[Set[str], str]:
-    """返回 (精英湖仓6位基金代码集合, 湖仓最新日期 YYYY-MM-DD)。"""
+    """返回 (统一湖仓6位基金代码集合[269精英+用户持仓扩展], 湖仓最新日期 YYYY-MM-DD)。"""
     codes: Set[str] = set()
     latest_date = ""
-    nav_p, meta_p = _resolve_lakehouse_paths(data_dir)
+    _, meta_p = _resolve_lakehouse_paths(data_dir)
     if meta_p is not None:
         try:
             meta_df = pd.read_parquet(meta_p)
@@ -105,14 +106,13 @@ def _load_lakehouse_metadata(data_dir: Optional[Path] = None) -> Tuple[Set[str],
                 codes.update(str(x).strip().zfill(6) for x in meta_df[col].dropna().tolist() if str(x).strip())
         except Exception:
             pass
-    if nav_p is not None:
-        try:
-            nav_df = pd.read_parquet(nav_p)
-            codes.update(str(c).strip().zfill(6) for c in nav_df.columns if str(c).strip())
-            if not nav_df.empty:
-                latest_date = str(pd.to_datetime(nav_df.index, errors="coerce").max())[:10]
-        except Exception:
-            pass
+    try:
+        nav_df = uhl.load_unified_nav_matrix(data_dir=data_dir)
+        if not nav_df.empty:
+            codes.update(str(c).strip().zfill(6) for c in nav_df.columns if str(c).strip() and nav_df[c].notna().any())
+            latest_date = str(pd.to_datetime(nav_df.index, errors="coerce").max())[:10]
+    except Exception:
+        pass
     return codes, latest_date
 
 
@@ -284,15 +284,12 @@ def _load_lakehouse_latest_navs(
     trade_date: str,
     data_dir: Optional[Path] = None,
 ) -> Dict[str, float]:
-    """从本地湖仓 `market_elite_nav_matrix.parquet` 读取截至 `trade_date` 的最新真实净值（作为 quotes_map 缺项兜底）。"""
+    """从统一历史净值湖仓（269 精英 + 用户持仓扩展库）读取截至 `trade_date` 的最新真实净值。"""
     out: Dict[str, float] = {}
     if not codes:
         return out
-    nav_p, _ = _resolve_lakehouse_paths(data_dir)
-    if nav_p is None:
-        return out
     try:
-        df = pd.read_parquet(nav_p)
+        df = uhl.load_unified_nav_matrix(data_dir=data_dir, codes=list(codes))
         if df.empty:
             return out
         idx_str = pd.to_datetime(df.index, errors="coerce").strftime("%Y-%m-%d")
@@ -526,13 +523,19 @@ def record_ledger_advice_snapshot(
     else:
         lag_trade_days = _count_lag_trade_days(data_freshness_date, t_date)
 
-    if holdings_snapshot and lakehouse_codes:
-        hit_cnt = sum(1 for c in holdings_snapshot if c in lakehouse_codes)
-        lakehouse_coverage_pct = round(hit_cnt / len(holdings_snapshot) * 100.0, 1)
+    cov_snap = uhl.get_unified_nav_coverage(list(holdings_snapshot.keys()), data_dir=data_dir) if holdings_snapshot else None
+    if holdings_snapshot and (lakehouse_codes or (cov_snap and cov_snap.get("unified_hit_count", 0) > 0)):
+        lakehouse_coverage_pct = round(float(cov_snap["unified_coverage_pct"]), 1) if cov_snap else 0.0
+        elite_lakehouse_coverage_pct = round(float(cov_snap["elite_coverage_pct"]), 1) if cov_snap else 0.0
+        user_holdings_nav_coverage_count = int(cov_snap["extension_hit_count"]) if cov_snap else 0
     elif snap.get("lakehouse_coverage_pct") is not None:
         lakehouse_coverage_pct = round(float(snap["lakehouse_coverage_pct"]), 1)
+        elite_lakehouse_coverage_pct = lakehouse_coverage_pct
+        user_holdings_nav_coverage_count = 0
     else:
         lakehouse_coverage_pct = 0.0
+        elite_lakehouse_coverage_pct = 0.0
+        user_holdings_nav_coverage_count = 0
 
     ten_dim_valid_count = _resolve_ten_dim_valid_count(snap, clean_tier, lag_trade_days)
     market_regime = str(
@@ -569,6 +572,8 @@ def record_ledger_advice_snapshot(
         "data_freshness_date": data_freshness_date,
         "lag_trade_days": lag_trade_days,
         "lakehouse_coverage_pct": lakehouse_coverage_pct,
+        "elite_lakehouse_coverage_pct": elite_lakehouse_coverage_pct,
+        "user_holdings_nav_coverage_count": user_holdings_nav_coverage_count,
         "ten_dim_valid_count": ten_dim_valid_count,
         "market_regime": market_regime,
         "quality_gate": quality_gate,
@@ -776,17 +781,16 @@ def _load_real_nav_series(
 ) -> Tuple[Dict[str, Dict[str, float]], Set[str], str]:
     """
     组装纯真实历史净值字典 `code -> {YYYY-MM-DD: nav}`（严禁虚构净值）：
-      1. 本地湖仓 `market_elite_nav_matrix.parquet` 官方复权净值；
+      1. 统一本地湖仓（`market_elite_nav_matrix.parquet` + `user_holdings_nav_matrix.parquet`）官方复权净值；
       2. 历史私有快照中的 `holdings_nav_snapshot` 与 `order_nav_snapshot`；
       3. 调用方传入的 `current_nav_map`（绑定至最新评估日期）。
     """
     nav_series: Dict[str, Dict[str, float]] = {}
     lakehouse_codes, lakehouse_latest = _load_lakehouse_metadata(data_dir=data_dir)
-    nav_p, _ = _resolve_lakehouse_paths(data_dir)
 
-    if nav_p is not None and codes:
+    if codes:
         try:
-            df = pd.read_parquet(nav_p)
+            df = uhl.load_unified_nav_matrix(data_dir=data_dir, codes=list(codes))
             if not df.empty:
                 col_map = {str(c).strip().zfill(6): c for c in df.columns}
                 date_strs = [str(d)[:10] for d in pd.to_datetime(df.index, errors="coerce")]
@@ -1151,7 +1155,7 @@ def evaluate_private_four_dimensions(
             code = raw_c.zfill(6) if raw_c.isdigit() else raw_c
             if not code:
                 continue
-            in_lh = bool(od.get("in_lakehouse")) if ("in_lakehouse" in od) else bool(code in lakehouse_codes)
+            in_lh = bool(od.get("in_lakehouse")) or bool(code in lakehouse_codes)
             if in_lh:
                 continue
             # 检查是否存在已到期但缺失的窗口（如断更 4+ 天导致 T+1/T+5 缺口）
@@ -1230,7 +1234,7 @@ def evaluate_private_four_dimensions(
                 amt * 0.0015 if action == "BUY" else amt * 0.005
             )
             fee_pct = (est_fee / amt * 100.0) if amt > 0.0 else 0.0
-            in_lh = bool(od.get("in_lakehouse")) if ("in_lakehouse" in od) else bool(code in lakehouse_codes)
+            in_lh = bool(od.get("in_lakehouse")) or bool(code in lakehouse_codes)
             sub_acc = lh_acc if in_lh else non_lh_acc
             sub_acc["total"] += 1
 
@@ -1341,22 +1345,44 @@ def evaluate_private_four_dimensions(
         "summary": summary_a,
     }
 
-    # ── Dim B: 预测边界透明度 ──
+    # ── Dim B: 预测边界透明度（区分统一真实历史净值覆盖率 vs 纯269精英湖仓覆盖率 + 扩展库补齐数）──
+    eval_holding_codes = [
+        str(c).strip().zfill(6) if str(c).strip().isdigit() else str(c).strip()
+        for c in live_holdings.keys()
+        if str(c).strip()
+    ]
+    if not eval_holding_codes and latest_rec is not None:
+        eval_holding_codes = [
+            str(c).strip().zfill(6) if str(c).strip().isdigit() else str(c).strip()
+            for c in (latest_rec.get("holdings_snapshot") or {}).keys()
+            if str(c).strip()
+        ]
+    live_cov = uhl.get_unified_nav_coverage(eval_holding_codes, data_dir=data_dir) if eval_holding_codes else None
+
     if latest_rec is not None:
         latest_lag = int(latest_rec.get("lag_trade_days", 0) or 0)
-        latest_cov = float(latest_rec.get("lakehouse_coverage_pct", 0.0) or 0.0)
         latest_ten_dim = int(latest_rec.get("ten_dim_valid_count", 0) or 0)
         latest_gate = str(latest_rec.get("quality_gate") or "DEGRADED")
         latest_degraded_reasons = list(latest_rec.get("degraded_reasons") or [])
+        if live_cov is not None and (live_cov.get("unified_hit_count", 0) > 0 or lakehouse_codes):
+            latest_cov = float(live_cov["unified_coverage_pct"])
+            elite_cov = float(live_cov["elite_coverage_pct"])
+            ext_hit_cnt = int(live_cov["extension_hit_count"])
+        else:
+            latest_cov = float(latest_rec.get("lakehouse_coverage_pct", 0.0) or 0.0)
+            elite_cov = float(latest_rec.get("elite_lakehouse_coverage_pct", latest_cov) or 0.0)
+            ext_hit_cnt = int(latest_rec.get("user_holdings_nav_coverage_count", 0) or 0)
     else:
         today_s = datetime.now().strftime("%Y-%m-%d")
         latest_lag = _count_lag_trade_days(lakehouse_latest, today_s) if lakehouse_latest else 999
-        live_codes = [str(c).strip().zfill(6) if str(c).strip().isdigit() else str(c).strip() for c in live_holdings.keys()]
-        latest_cov = (
-            round(sum(1 for c in live_codes if c in lakehouse_codes) / len(live_codes) * 100.0, 1)
-            if (live_codes and lakehouse_codes)
-            else 0.0
-        )
+        if live_cov is not None:
+            latest_cov = float(live_cov["unified_coverage_pct"])
+            elite_cov = float(live_cov["elite_coverage_pct"])
+            ext_hit_cnt = int(live_cov["extension_hit_count"])
+        else:
+            latest_cov = 0.0
+            elite_cov = 0.0
+            ext_hit_cnt = 0
         latest_ten_dim = 0
         latest_gate = "EMPTY"
         latest_degraded_reasons = []
@@ -1364,19 +1390,24 @@ def evaluate_private_four_dimensions(
     degraded_ratio_pct = round(degraded_snapshots / total_snapshots * 100.0, 1) if total_snapshots > 0 else 0.0
     boundary_bits = [
         f"最新数据滞后 {latest_lag} 个交易日",
-        f"持仓精英湖仓覆盖率 {latest_cov:.1f}%",
+        (
+            f"持仓真实历史净值覆盖率 {latest_cov:.1f}%"
+            f"（其中269精英湖仓覆盖 {elite_cov:.1f}%，本地持仓扩展净值库补齐 {ext_hit_cnt} 只）"
+        ),
         f"十维有效投票 {latest_ten_dim}/10 维",
     ]
     if latest_gate == "DEGRADED":
         boundary_bits.append("当前处于诚实降级状态（已禁止混入胜率统计）")
     elif latest_cov < 100.0:
-        boundary_bits.append("湖仓外基金采用真实净值外推对照并独立分层统计")
+        boundary_bits.append("尚未入库基金采用真实净值外推对照并独立分层统计")
     else:
-        boundary_bits.append("全部持仓均在精英湖仓高质量覆盖范围内")
+        boundary_bits.append("全部持仓均已由真实历史净值湖仓完整覆盖")
 
     dim_b_prediction_boundary = {
         "latest_lag_trade_days": latest_lag,
         "lakehouse_coverage_pct": round(latest_cov, 1),
+        "elite_lakehouse_coverage_pct": round(elite_cov, 1),
+        "user_holdings_nav_coverage_count": int(ext_hit_cnt),
         "ten_dim_valid_count": latest_ten_dim,
         "degraded_ratio_pct": degraded_ratio_pct,
         "latest_quality_gate": latest_gate,

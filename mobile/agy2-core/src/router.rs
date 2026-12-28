@@ -2,11 +2,11 @@ use crate::briefing;
 use crate::compact_bundle::CompactLakehouse;
 use crate::ledger_store::{
     build_consolidated_ledgers_summary, build_cutoff_brief, build_rebalance_plan,
-    compute_dynamic_stress_test, compute_three_way_attribution_local,
-    effective_holding_days_and_batches, evaluate_holdings_and_radar,
-    evaluate_structured_events_local, humanize_backup_reason, infer_share_class,
-    parse_smart_text_holdings, seed_opening_cashflow, summarize_cashflows, CashflowEntry,
-    HoldingBatch, HoldingEntry, LedgerRecord, LocalLedgerStore, WatchlistItem,
+    compute_dynamic_stress_test, compute_ledger_holding_age_stats,
+    compute_three_way_attribution_local, effective_holding_days_and_batches,
+    evaluate_holdings_and_radar, evaluate_structured_events_local, humanize_backup_reason,
+    infer_share_class, parse_smart_text_holdings, seed_opening_cashflow, summarize_cashflows,
+    CashflowEntry, HoldingBatch, HoldingEntry, LedgerRecord, LocalLedgerStore, WatchlistItem,
 };
 use crate::live_net::{self, LiveFundQuote, RemoteSyncOutcome};
 use crate::quant_engine::{
@@ -203,7 +203,7 @@ impl Agy2Engine {
         match (m.as_str(), path) {
             ("GET", "/api/v1/health") => Ok(json!({
                 "status": "ok",
-                "version": "2.9.4",
+                "version": "2.9.5",
                 "engine": "rust_full_quant_core",
                 "fund_count": lh.meta.n_funds,
                 "latest_date": lh.meta.end_date,
@@ -551,6 +551,15 @@ impl Agy2Engine {
                 } else {
                     None
                 };
+                let mut missing_nav_codes: Vec<String> = ledger
+                    .holdings
+                    .keys()
+                    .filter(|c| !lh.code_to_idx.contains_key(c.as_str()))
+                    .cloned()
+                    .collect();
+                missing_nav_codes.sort();
+                let (_, under_7d_count, all_under_7d_placeholder) =
+                    compute_ledger_holding_age_stats(ledger, today_d);
                 let mut degraded_reasons: Vec<String> = Vec::new();
                 if lag_trade_days > 3 {
                     degraded_reasons.push(format!(
@@ -598,6 +607,14 @@ impl Agy2Engine {
                         "ten_dim_valid_count": valid_c
                     },
                     "indices": idx_map,
+                    "data_health": {
+                        "lakehouse_coverage_pct": lh_cov_pct,
+                        "elite_coverage_pct": lh_cov_pct,
+                        "user_holdings_nav_count": 0,
+                        "missing_nav_codes": missing_nav_codes,
+                        "under_7d_count": under_7d_count,
+                        "all_under_7d_placeholder": all_under_7d_placeholder
+                    },
                     "top_risk_alert": top_alert
                 }))
             }
@@ -938,6 +955,129 @@ impl Agy2Engine {
                 }))
             }
 
+            ("POST", "/api/v1/holdings/bulk_holding_days") => {
+                let ledger_id_opt = body["ledger_id"].as_str();
+                let apply_all_live = body["apply_all_live"].as_bool().unwrap_or(false);
+                let fund_codes_vec: Option<Vec<String>> = body["fund_codes"].as_array().map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                });
+                let only_under_days = if body["only_under_days"].is_null() {
+                    None
+                } else if let Some(v) = body["only_under_days"].as_i64() {
+                    Some(v)
+                } else {
+                    return Err("only_under_days 必须为整数".to_string());
+                };
+                let holding_days = if body["holding_days"].is_null() {
+                    None
+                } else if body["holding_days"].is_boolean() {
+                    return Err("holding_days 必须为整数，不能为布尔值".to_string());
+                } else if let Some(v) = body["holding_days"].as_i64() {
+                    Some(v)
+                } else if let Some(f) = body["holding_days"].as_f64() {
+                    if f.fract().abs() < 1e-9 && f.is_finite() {
+                        Some(f as i64)
+                    } else {
+                        return Err(format!("holding_days 必须为整数: {f}"));
+                    }
+                } else {
+                    return Err("holding_days 必须为整数".to_string());
+                };
+                let confirm_date = body["confirm_date"].as_str();
+                self.store.bulk_update_holding_days(
+                    ledger_id_opt,
+                    apply_all_live,
+                    fund_codes_vec.as_deref(),
+                    only_under_days,
+                    holding_days,
+                    confirm_date,
+                )
+            }
+
+            ("POST", "/api/v1/lakehouse/sync_holdings_nav") => {
+                let book = self.store.load_book();
+                let all_live = body["all_live_ledgers"].as_bool().unwrap_or(false);
+                let mut ledger_ids: Vec<String> = Vec::new();
+                let mut codes_seen: HashSet<String> = HashSet::new();
+                let mut codes_ordered: Vec<String> = Vec::new();
+                let mut add_code = |raw: &str| {
+                    let s = raw.trim();
+                    if s.is_empty() {
+                        return;
+                    }
+                    let norm = if s.chars().all(|c| c.is_ascii_digit()) && s.len() < 6 {
+                        format!("{:0>6}", s)
+                    } else {
+                        s.to_string()
+                    };
+                    if codes_seen.insert(norm.clone()) {
+                        codes_ordered.push(norm);
+                    }
+                };
+                if let Some(arr) = body["fund_codes"].as_array().filter(|a| !a.is_empty()) {
+                    for v in arr {
+                        if let Some(s) = v.as_str() {
+                            add_code(s);
+                        }
+                    }
+                    if let Some(lid) = body["ledger_id"].as_str().filter(|s| !s.trim().is_empty()) {
+                        ledger_ids.push(lid.trim().to_string());
+                    }
+                } else if all_live {
+                    for l in &book.ledgers {
+                        if l.is_demo || l.holdings.is_empty() {
+                            continue;
+                        }
+                        ledger_ids.push(l.id.clone());
+                        for c in l.holdings.keys() {
+                            add_code(c);
+                        }
+                    }
+                } else {
+                    let ledger = self.store.resolve_ledger(&book, body["ledger_id"].as_str());
+                    ledger_ids.push(ledger.id.clone());
+                    for c in ledger.holdings.keys() {
+                        add_code(c);
+                    }
+                }
+                let requested_count = codes_ordered.len();
+                let mut elite_hits = 0usize;
+                let mut missing: Vec<String> = Vec::new();
+                for c in &codes_ordered {
+                    if lh.code_to_idx.contains_key(c.as_str()) {
+                        elite_hits += 1;
+                    } else {
+                        missing.push(c.clone());
+                    }
+                }
+                let cov_pct = if requested_count > 0 {
+                    round1(elite_hits as f64 / requested_count as f64 * 100.0)
+                } else {
+                    100.0
+                };
+                let status = if missing.is_empty() {
+                    "up_to_date"
+                } else {
+                    "unsupported_on_mobile_core"
+                };
+                Ok(json!({
+                    "status": status,
+                    "requested_count": requested_count,
+                    "already_in_elite_count": elite_hits,
+                    "synced_count": 0,
+                    "failed_codes": missing,
+                    "coverage_before_pct": cov_pct,
+                    "coverage_after_pct": cov_pct,
+                    "elite_coverage_pct": cov_pct,
+                    "latest_date": lh.meta.end_date,
+                    "elapsed_sec": 0.0,
+                    "ledger_ids": ledger_ids,
+                    "message": "移动端轻量 Rust 内核仅内置 269 只精选基金紧凑数据包；完整持仓全市场 Parquet 历史净值回补请由桌面端或 NAS Python 后端执行。"
+                }))
+            }
+
             ("POST", "/api/v1/holdings/reconcile") => {
                 let mut book = self.store.load_book();
                 let ledger = self.store.resolve_ledger_mut(&mut book, body["ledger_id"].as_str());
@@ -1033,6 +1173,10 @@ impl Agy2Engine {
                     }
                     if parsed_days.is_none() {
                         if let Some(d) = u["holding_days"].as_i64().or_else(|| u["holding_days"].as_f64().map(|f| f.round() as i64)) {
+                            let clamped = d.max(0);
+                            parsed_days = Some(clamped);
+                            parsed_bdate = Some((today_date - ChronoDuration::days(clamped)).format("%Y-%m-%d").to_string());
+                        } else if let Some(d) = body["default_holding_days"].as_i64() {
                             let clamped = d.max(0);
                             parsed_days = Some(clamped);
                             parsed_bdate = Some((today_date - ChronoDuration::days(clamped)).format("%Y-%m-%d").to_string());
@@ -1226,6 +1370,10 @@ impl Agy2Engine {
                 if let Some(cash) = body["available_cash"].as_f64() {
                     ledger.available_cash = round2(cash.max(0.0));
                 }
+                let fallback_hd: Option<i64> = body["default_holding_days"]
+                    .as_i64()
+                    .map(|v| v.max(0))
+                    .or_else(|| if body["assume_over_7d"].as_bool().unwrap_or(false) { Some(30) } else { None });
                 let mut count = 0usize;
                 for it in items {
                     let code = it["fund_code"].as_str().unwrap_or("").trim().to_string();
@@ -1254,7 +1402,13 @@ impl Agy2Engine {
                         .filter(|s| !s.trim().is_empty())
                         .map(|s| s.to_string())
                         .unwrap_or_else(|| format!("基金 {code}"));
-                    let h_days = it["holding_days"].as_i64().unwrap_or(30).max(0);
+                    let is_est = it["holding_days_estimated"].as_bool().unwrap_or(false);
+                    let row_hd = it["holding_days"].as_i64().map(|v| v.max(0));
+                    let h_days = if is_est && fallback_hd.is_some() {
+                        fallback_hd.unwrap()
+                    } else {
+                        row_hd.or(fallback_hd).unwrap_or(30)
+                    };
                     let bdate = it["first_buy_date"]
                         .as_str()
                         .filter(|s| !s.trim().is_empty())

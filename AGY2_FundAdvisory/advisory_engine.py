@@ -2268,6 +2268,24 @@ class ActiveRiskSentry:
         short_lock_entries: List[Dict[str, Any]] = []
         holdings_for_lock_summary: Dict[str, Any] = {}
 
+        # 预加载统一历史净值矩阵（269 精英池 + 本地用户持仓扩展库），供非赛道代理单基真实 60 日高水位回撤核算
+        _unified_held_nav: Optional[pd.DataFrame] = None
+        try:
+            import user_holdings_lakehouse as _uhl
+            _held_codes_req = []
+            for _h in holding_list:
+                _rc = str(
+                    (_h.get("code") or _h.get("fund_code") or "")
+                    if isinstance(_h, dict)
+                    else (getattr(_h, "fund_code", None) or getattr(_h, "code", "") or "")
+                ).strip()
+                if _rc.isdigit() and len(_rc) <= 6:
+                    _held_codes_req.append(_rc.zfill(6))
+            if _held_codes_req:
+                _unified_held_nav = _uhl.load_unified_nav_matrix(codes=_held_codes_req)
+        except Exception:
+            _unified_held_nav = None
+
         # 遍历提取持仓各项指标
         for h in holding_list:
             if isinstance(h, dict):
@@ -2556,18 +2574,30 @@ class ActiveRiskSentry:
                 if raw_p60 is not None and float(raw_p60) > 1e-6 and cur_nav > 0:
                     hwm_dd = round((float(raw_p60) - cur_nav) / float(raw_p60) * 100.0, 2)
                 else:
-                    sec_series = getattr(radar_engine, "sector_price_series", {}).get(sec_id) if radar_engine and sec_id else None
-                    if sec_series is not None and len(sec_series) >= 20:
-                        s_60 = sec_series[-60:]
+                    hist_navs = h.get("history_navs") if isinstance(h, dict) else getattr(h, "history_navs", None)
+                    _norm_c_hwm = code.zfill(6) if code.isdigit() and len(code) <= 6 else code
+                    _real_nav_s = (
+                        _unified_held_nav[_norm_c_hwm].dropna()
+                        if (_unified_held_nav is not None and not _unified_held_nav.empty and _norm_c_hwm in _unified_held_nav.columns)
+                        else None
+                    )
+                    if hist_navs is not None and len(hist_navs) >= 5:
+                        s_60 = list(hist_navs)[-60:]
+                        peak_nav_60 = float(max(s_60))
+                        cur_p = float(s_60[-1])
+                        if peak_nav_60 > 1e-6:
+                            hwm_dd = round((peak_nav_60 - cur_p) / peak_nav_60 * 100.0, 2)
+                    elif _real_nav_s is not None and len(_real_nav_s) >= 20:
+                        s_60 = _real_nav_s.iloc[-60:].to_numpy(dtype=float)
                         peak_nav_60 = float(np.max(s_60))
                         cur_p = float(s_60[-1])
                         if peak_nav_60 > 1e-6:
                             hwm_dd = round((peak_nav_60 - cur_p) / peak_nav_60 * 100.0, 2)
                     else:
-                        hist_navs = h.get("history_navs") if isinstance(h, dict) else getattr(h, "history_navs", None)
-                        if hist_navs is not None and len(hist_navs) >= 5:
-                            s_60 = list(hist_navs)[-60:]
-                            peak_nav_60 = float(max(s_60))
+                        sec_series = getattr(radar_engine, "sector_price_series", {}).get(sec_id) if radar_engine and sec_id else None
+                        if sec_series is not None and len(sec_series) >= 20:
+                            s_60 = sec_series[-60:]
+                            peak_nav_60 = float(np.max(s_60))
                             cur_p = float(s_60[-1])
                             if peak_nav_60 > 1e-6:
                                 hwm_dd = round((peak_nav_60 - cur_p) / peak_nav_60 * 100.0, 2)

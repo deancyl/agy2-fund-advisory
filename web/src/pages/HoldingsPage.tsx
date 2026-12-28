@@ -18,6 +18,9 @@ import {
   Upload,
   CheckSquare,
   Square,
+  Clock,
+  Database,
+  RefreshCw,
 } from 'lucide-react';
 import {
   api,
@@ -35,6 +38,7 @@ import { ExposureCharts } from '../components/charts/ExposureCharts';
 import { MetricTooltip } from '../components/MetricTooltip';
 import { CashflowModal } from '../components/CashflowModal';
 import { QuickAddHoldingModal } from '../components/QuickAddHoldingModal';
+import { BulkHoldingDaysModal } from '../components/BulkHoldingDaysModal';
 import { NumericInput } from '../components/NumericInput';
 import { HumanisticQuote } from '../components/HumanisticQuote';
 import { PrivateFourDimAuditCard } from '../components/PrivateFourDimAuditCard';
@@ -87,8 +91,11 @@ export function HoldingsPage() {
   const [sortField, setSortField] = useState<SortField>('market_value');
   const [sortAsc, setSortAsc] = useState(false);
 
-  // 快捷新增 & 批量管理状态
+  // 快捷新增 & 批量管理 & 持有天数校准 / 历史净值补齐状态
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [bulkDaysOpen, setBulkDaysOpen] = useState(false);
+  const [quickCalibrating, setQuickCalibrating] = useState(false);
+  const [syncingNav, setSyncingNav] = useState(false);
   const [batchMode, setBatchMode] = useState(false);
   const [selectedCodes, setSelectedCodes] = useState<string[]>([]);
   const [batchDeleting, setBatchDeleting] = useState(false);
@@ -189,6 +196,74 @@ export function HoldingsPage() {
   }, [subTab, refreshTick]);
 
   const tailCount = useMemo(() => holdings.filter((h) => Number(h.market_value ?? 0) < 200).length, [holdings]);
+
+  const dataHealth = overview?.data_health;
+  const under7dCount = useMemo(() => {
+    if (typeof dataHealth?.under_7d_count === 'number') return dataHealth.under_7d_count;
+    return holdings.filter((h) => Number(h.holding_days ?? 0) < 7).length;
+  }, [dataHealth?.under_7d_count, holdings]);
+
+  const allUnder7dPlaceholder = useMemo(() => {
+    if (typeof dataHealth?.all_under_7d_placeholder === 'boolean') return dataHealth.all_under_7d_placeholder;
+    return holdings.length > 0 && under7dCount / holdings.length >= 0.8;
+  }, [dataHealth?.all_under_7d_placeholder, holdings.length, under7dCount]);
+
+  const lakehouseCoveragePct =
+    typeof dataHealth?.lakehouse_coverage_pct === 'number'
+      ? dataHealth.lakehouse_coverage_pct
+      : typeof overview?.data_freshness?.lakehouse_coverage_pct === 'number'
+      ? overview.data_freshness.lakehouse_coverage_pct
+      : null;
+  const missingNavCodes = dataHealth?.missing_nav_codes || [];
+  const needsNavBackfill =
+    holdings.length > 0 &&
+    (missingNavCodes.length > 0 || (lakehouseCoveragePct !== null && lakehouseCoveragePct < 99.9));
+
+  const handleQuickCalibrateOneYear = async () => {
+    if (!activeLedgerId || quickCalibrating) return;
+    setQuickCalibrating(true);
+    try {
+      const res = await api.bulkUpdateHoldingDays({
+        ledger_id: activeLedgerId,
+        apply_all_live: false,
+        only_under_days: 7,
+        holding_days: 365,
+      });
+      if (res.updated_count > 0) {
+        await notifyDataMutated(
+          `已一键将 ${res.updated_count} 只未满7天持仓校准为 365 天（已自动冷备）`
+        );
+      } else {
+        pushToast('当前账本暂无未满7天待校准持仓', 'default');
+      }
+    } catch (e) {
+      pushToast(e instanceof Error ? e.message : '一键校准持有天数失败', 'error');
+    } finally {
+      setQuickCalibrating(false);
+    }
+  };
+
+  const handleSyncHoldingsNav = async () => {
+    if (!activeLedgerId || syncingNav) return;
+    setSyncingNav(true);
+    try {
+      const res = await api.syncHoldingsNav({
+        ledger_id: activeLedgerId,
+        all_live_ledgers: false,
+      });
+      const beforeStr = `${Number(res.coverage_before_pct ?? 0).toFixed(1)}%`;
+      const afterStr = `${Number(res.coverage_after_pct ?? 0).toFixed(1)}%`;
+      const msg =
+        res.status === 'up_to_date' || res.status === 'no_missing'
+          ? `当前账本持仓历史净值已最新（覆盖率 ${afterStr}）`
+          : `已补齐 ${res.synced_count} 只持仓历史净值（覆盖率 ${beforeStr} → ${afterStr}${res.failed_codes?.length ? `，${res.failed_codes.length} 只暂未获取到` : ''}）`;
+      await notifyDataMutated(msg);
+    } catch (e) {
+      pushToast(e instanceof Error ? e.message : '补齐持仓历史净值失败', 'error');
+    } finally {
+      setSyncingNav(false);
+    }
+  };
 
   const getDayChg = (h: HoldingRow) =>
     Number(
@@ -644,6 +719,49 @@ export function HoldingsPage() {
             <HumanisticQuote context="drawdown_empathy" allowRefresh />
           )}
 
+          {/* 未满7天持有天数快捷校准引导条（解决截图导入无买入日导致的批量锁仓痛点） */}
+          {(allUnder7dPlaceholder || under7dCount > 0) && (
+            <section
+              data-testid="holdings-age-calibration-banner"
+              className="inst-panel rounded-lg p-3.5 border-l-4 border-l-blue-600 bg-blue-50/40 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs"
+            >
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5 font-bold text-slate-900">
+                  <Clock className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+                  <span>
+                    {allUnder7dPlaceholder
+                      ? `检测到 ${under7dCount} / ${holdings.length} 只持仓均未满 7 天（疑似截图导入默认占位）`
+                      : `当前账本有 ${under7dCount} 只基金显示持有未满 7 天`}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  未满 7 天将触发 1.5% 短期惩罚赎回拦截并锁住调仓卖单。若为存量老持仓，可安全校准持有天数（绝不改动份额、市值与成本）。
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={quickCalibrating}
+                  onClick={() => void handleQuickCalibrateOneYear()}
+                  data-testid="btn-holdings-quick-365d"
+                  className="min-h-[38px] md:min-h-0 md:h-8 px-3 rounded-md text-xs font-semibold bg-[#0A1628] text-white hover:bg-slate-800 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{quickCalibrating ? '校准中…' : '一键设为已持满1年(365天)'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBulkDaysOpen(true)}
+                  data-testid="btn-holdings-banner-custom-days"
+                  className="min-h-[38px] md:min-h-0 md:h-8 px-3 rounded-md text-xs font-semibold bg-white border border-blue-300 text-blue-800 hover:bg-blue-50 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>自定义批量校准</span>
+                </button>
+              </div>
+            </section>
+          )}
+
           {/* 精炼风险关注条 */}
           {(tailCount > 0 || alerts.length > 0) && (
             <section className="inst-panel rounded-lg p-3.5 border-l-4 border-l-amber-500 space-y-2 text-xs">
@@ -725,6 +843,42 @@ export function HoldingsPage() {
                   <Upload className="w-3.5 h-3.5" />
                   <span>导入</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setBulkDaysOpen(true)}
+                  data-testid="btn-holdings-bulk-days"
+                  className={`min-h-[40px] sm:min-h-0 sm:h-8 px-2.5 rounded-md text-xs font-semibold border inline-flex items-center gap-1 cursor-pointer ${
+                    under7dCount > 0
+                      ? 'bg-blue-50 border-blue-300 text-blue-800 hover:bg-blue-100'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>批量校准持有天数</span>
+                </button>
+                {needsNavBackfill && (
+                  <button
+                    type="button"
+                    disabled={syncingNav}
+                    onClick={() => void handleSyncHoldingsNav()}
+                    data-testid="btn-holdings-sync-nav"
+                    title="拉取本账本缺失的历史复权净值到本地私有扩展湖仓"
+                    className="min-h-[40px] sm:min-h-0 sm:h-8 px-2.5 rounded-md text-xs font-semibold bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {syncingNav ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Database className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {syncingNav
+                        ? '补齐净值中…'
+                        : missingNavCodes.length > 0
+                        ? `补齐持仓历史净值 (${missingNavCodes.length})`
+                        : '补齐持仓历史净值'}
+                    </span>
+                  </button>
+                )}
                 {tableView === 'holdings' && (
                   <button
                     type="button"
@@ -1923,6 +2077,8 @@ export function HoldingsPage() {
           ledgerId={activeLedgerId}
           ledgerName={ledgerName}
           tier="C3"
+          refreshTick={refreshTick}
+          onSynced={(msg) => notifyDataMutated(msg)}
           onNotify={pushToast}
         />
       )}
@@ -2095,6 +2251,15 @@ export function HoldingsPage() {
         open={quickAddOpen}
         onClose={() => setQuickAddOpen(false)}
         existingHoldings={holdings}
+      />
+
+      <BulkHoldingDaysModal
+        open={bulkDaysOpen}
+        onClose={() => setBulkDaysOpen(false)}
+        ledgerId={activeLedgerId}
+        ledgerName={ledgerName}
+        under7dCount={under7dCount}
+        totalHoldings={holdings.length}
       />
     </div>
   );

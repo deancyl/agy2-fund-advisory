@@ -71,6 +71,9 @@ pub fn humanize_backup_reason(reason: &str) -> String {
     if let Some(code) = low.strip_prefix("delete_") {
         return format!("删除持仓 {} 前自动冷备", code.to_uppercase());
     }
+    if low.contains("bulk_holding_days") {
+        return "批量校准持有天数前自动冷备".to_string();
+    }
     if low.contains("reconcile") {
         return "编辑/新增持仓前自动冷备".to_string();
     }
@@ -620,6 +623,200 @@ impl LocalLedgerStore {
         let raw = fs::read_to_string(self.audit_log_path()).unwrap_or_default();
         serde_json::from_str(&raw).unwrap_or_default()
     }
+
+    pub fn bulk_update_holding_days(
+        &self,
+        ledger_id: Option<&str>,
+        apply_all_live: bool,
+        fund_codes: Option<&[String]>,
+        only_under_days: Option<i64>,
+        holding_days: Option<i64>,
+        confirm_date: Option<&str>,
+    ) -> Result<Value, String> {
+        let today = Local::now().date_naive();
+        let (applied_days, applied_confirm_date) =
+            resolve_holding_age_input(holding_days, confirm_date, today)?;
+
+        if let Some(u) = only_under_days {
+            if u < 0 || u > 36501 {
+                return Err(format!("only_under_days 超出有效范围: {u}"));
+            }
+        }
+
+        let code_filter: Option<std::collections::HashSet<String>> = fund_codes.and_then(|arr| {
+            let set: std::collections::HashSet<String> = arr
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| {
+                    if s.chars().all(|c| c.is_ascii_digit()) && s.len() < 6 {
+                        format!("{:0>6}", s)
+                    } else {
+                        s.to_string()
+                    }
+                })
+                .collect();
+            if set.is_empty() { None } else { Some(set) }
+        });
+
+        let mut book = self.load_book();
+        let target_indices: Vec<usize> = if apply_all_live {
+            book.ledgers
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| !l.is_demo && !l.holdings.is_empty())
+                .map(|(idx, _)| idx)
+                .collect()
+        } else {
+            let req_lid = ledger_id
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty());
+            if let Some(target_id) = req_lid {
+                match book.ledgers.iter().position(|l| l.id == target_id) {
+                    Some(idx) => vec![idx],
+                    None => return Err(format!("账本不存在: {target_id}")),
+                }
+            } else {
+                let idx = book
+                    .ledgers
+                    .iter()
+                    .position(|l| l.id == book.active_ledger_id)
+                    .unwrap_or(0);
+                vec![idx]
+            }
+        };
+
+        let mut updated_ledgers: Vec<String> = Vec::new();
+        let mut updated_count: usize = 0;
+        let mut skipped_count: usize = 0;
+        let is_locked = applied_days < 7;
+
+        for idx in target_indices {
+            let ledger = &mut book.ledgers[idx];
+            if ledger.holdings.is_empty() {
+                continue;
+            }
+            let mut matched_keys: Vec<String> = Vec::new();
+            let mut skipped_here: usize = 0;
+
+            for (code, h) in &ledger.holdings {
+                let norm_c = if code.chars().all(|c| c.is_ascii_digit()) && code.len() < 6 {
+                    format!("{:0>6}", code)
+                } else {
+                    code.clone()
+                };
+                if let Some(ref filter) = code_filter {
+                    if !filter.contains(&norm_c) && !filter.contains(code) {
+                        skipped_here += 1;
+                        continue;
+                    }
+                }
+                if let Some(under_d) = only_under_days {
+                    let (_, min_d, _, _, _, _, _) = effective_holding_days_and_batches(h, today);
+                    if min_d >= under_d {
+                        skipped_here += 1;
+                        continue;
+                    }
+                }
+                matched_keys.push(code.clone());
+            }
+
+            skipped_count += skipped_here;
+            if matched_keys.is_empty() {
+                continue;
+            }
+
+            for key in &matched_keys {
+                if let Some(h) = ledger.holdings.get_mut(key) {
+                    // Strictly preserve shares, cost_price, current_nav!
+                    h.holding_days = applied_days;
+                    h.first_buy_date = Some(applied_confirm_date.clone());
+                    if h.batches.is_empty() {
+                        h.batches.push(HoldingBatch {
+                            batch_id: format!("B_CAL_{}_001", h.fund_code),
+                            buy_date: applied_confirm_date.clone(),
+                            shares: h.shares,
+                            cost_nav: h.cost_price,
+                            holding_days: applied_days,
+                            safety_lock: is_locked,
+                        });
+                    } else {
+                        for b in &mut h.batches {
+                            b.buy_date = applied_confirm_date.clone();
+                            b.holding_days = applied_days;
+                            b.safety_lock = is_locked;
+                        }
+                    }
+                }
+            }
+
+            updated_ledgers.push(ledger.id.clone());
+            updated_count += matched_keys.len();
+        }
+
+        let mut backup_created = false;
+        let mut snap_id = String::new();
+        if updated_count > 0 {
+            snap_id = self.save_book_with_snapshot(&book, "bulk_holding_days")?;
+            backup_created = !snap_id.is_empty();
+        }
+
+        Ok(json!({
+            "status": "ok",
+            "updated_ledgers": updated_ledgers,
+            "updated_count": updated_count,
+            "skipped_count": skipped_count,
+            "applied_holding_days": applied_days,
+            "applied_confirm_date": applied_confirm_date,
+            "backup_created": backup_created,
+            "undo_snapshot_id": if snap_id.is_empty() { Value::Null } else { json!(snap_id) }
+        }))
+    }
+}
+
+pub fn resolve_holding_age_input(
+    holding_days: Option<i64>,
+    confirm_date: Option<&str>,
+    today: NaiveDate,
+) -> Result<(i64, String), String> {
+    if let Some(raw_cd) = confirm_date.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if raw_cd.len() < 10 {
+            return Err(format!("confirm_date 格式无效，必须为 YYYY-MM-DD: {raw_cd}"));
+        }
+        let prefix = &raw_cd[..10];
+        let parsed = NaiveDate::parse_from_str(prefix, "%Y-%m-%d")
+            .map_err(|_| format!("confirm_date 格式无效，必须为 YYYY-MM-DD: {raw_cd}"))?;
+        let derived = (today - parsed).num_days().max(0);
+        if derived > 36500 {
+            return Err(format!("由 confirm_date 推导的持有天数超出范围 (0~36500): {derived}"));
+        }
+        return Ok((derived, parsed.format("%Y-%m-%d").to_string()));
+    }
+
+    let Some(days) = holding_days else {
+        return Err("必须提供 holding_days 或 confirm_date".to_string());
+    };
+    if !(0..=36500).contains(&days) {
+        return Err(format!("holding_days 必须在 0 ~ 36500 之间，收到: {days}"));
+    }
+    let applied_date = (today - chrono::Duration::days(days))
+        .format("%Y-%m-%d")
+        .to_string();
+    Ok((days, applied_date))
+}
+
+pub fn compute_ledger_holding_age_stats(
+    ledger: &LedgerRecord,
+    today: NaiveDate,
+) -> (usize, usize, bool) {
+    let total = ledger.holdings.len();
+    let under_7d = ledger
+        .holdings
+        .values()
+        .filter(|h| effective_holding_days_and_batches(h, today).1 < 7)
+        .count();
+    let all_placeholder = total > 0 && (under_7d as f64 / total as f64) >= 0.8;
+    (total, under_7d, all_placeholder)
 }
 
 /// 4-tier asset-class adaptive take-profit thresholds (100% parity with Python v2.9.0 canonical 13 buckets + legacy aliases)
@@ -1743,6 +1940,7 @@ pub fn build_rebalance_plan(
 
     let mut after_weights_map: HashMap<String, f64> = HashMap::new();
     let mut c_replace_codes: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut blocked_sell_codes: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     // Known A/C sibling pairs for clear fee-saving guidance
     let ac_pair_hint = |code: &str, name: &str| -> String {
@@ -1764,6 +1962,9 @@ pub fn build_rebalance_plan(
         // Mode B: 对齐实验室全市场方案（显式换仓重构，不自相矛盾）
         // ============================================================
         for h in &held_list {
+            if h.mv < 200.0 && h.days < 7 {
+                blocked_sell_codes.insert(h.code.clone());
+            }
             if h.mv < 200.0 && h.days >= 7 {
                 recovered_cash += h.mv;
                 tail_items.push(json!({
@@ -1783,6 +1984,9 @@ pub fn build_rebalance_plan(
                 after_weights_map.insert(h.code.clone(), *tgt_w);
                 let diff_amt = round2(total_equity * (tgt_w - h.cur_w) / 100.0);
                 if diff_amt.abs() < 200.0 || (h.days < 7 && diff_amt < 0.0) {
+                    if h.days < 7 && diff_amt <= -200.0 {
+                        blocked_sell_codes.insert(h.code.clone());
+                    }
                     hold_items.push(json!({
                         "fund_code": h.code,
                         "fund_name": h.name,
@@ -1817,6 +2021,7 @@ pub fn build_rebalance_plan(
                     }));
                 }
             } else if h.days < 7 {
+                blocked_sell_codes.insert(h.code.clone());
                 after_weights_map.insert(h.code.clone(), h.cur_w);
                 hold_items.push(json!({
                     "fund_code": h.code,
@@ -1889,6 +2094,9 @@ pub fn build_rebalance_plan(
         let mut trim_reasons: HashMap<String, String> = HashMap::new();
 
         for h in &held_list {
+            if h.mv < 200.0 && h.days < 7 {
+                blocked_sell_codes.insert(h.code.clone());
+            }
             if h.mv < 200.0 && h.days >= 7 {
                 recovered_cash += h.mv;
                 tail_items.push(json!({
@@ -1931,7 +2139,13 @@ pub fn build_rebalance_plan(
             0.0
         };
         for h in &held_list {
-            if h.asset_class == "bond" || h.days < 7 {
+            if h.asset_class == "bond" {
+                continue;
+            }
+            if h.days < 7 {
+                if working_w.get(&h.code).copied().unwrap_or(0.0) > single_cap_pct + 3.0 {
+                    blocked_sell_codes.insert(h.code.clone());
+                }
                 continue;
             }
             if let Some(w) = working_w.get_mut(&h.code) {
@@ -1963,6 +2177,11 @@ pub fn build_rebalance_plan(
             .sum();
 
         if cur_eq_pct > equity_cap_pct + 5.0 && total_equity >= 1000.0 {
+            for h in &held_list {
+                if h.asset_class != "bond" && h.asset_class != "gold" && h.days < 7 && h.mv >= 200.0 {
+                    blocked_sell_codes.insert(h.code.clone());
+                }
+            }
             let excess_eq = cur_eq_pct - equity_cap_pct;
             let trimmable_eq: f64 = held_list
                 .iter()
@@ -2153,6 +2372,36 @@ pub fn build_rebalance_plan(
         format!("稳健低换手模式（{tier_str}）：优先保护现有核心持仓，仅对单基超配或股债失衡做最小化微调")
     };
 
+    let total_holdings_cnt = held_list.len();
+    let under_7d_cnt = held_list.iter().filter(|h| h.days < 7).count();
+    let all_under_7d_placeholder =
+        total_holdings_cnt > 0 && (under_7d_cnt as f64 / total_holdings_cnt as f64) >= 0.8;
+    let blocked_sell_cnt = blocked_sell_codes.len();
+    let holding_age_advisory = if under_7d_cnt > 0 {
+        let suggested = if all_under_7d_placeholder {
+            "检测到绝大多数持仓持有天数不足7天（常见于截图导入未含买入日期），7天免罚护栏已暂停卖出调仓；若实际已持有满7天/1个月/1年，请先一键批量校准持有天数以解锁完整调仓建议。".to_string()
+        } else if blocked_sell_cnt > 0 {
+            format!(
+                "当前有 {} 只持仓未满7天（已拦截 {} 笔卖出/换仓建议以防 1.5% 惩罚赎回费）；如为历史存量老仓，可一键校准持有天数解锁。",
+                under_7d_cnt, blocked_sell_cnt
+            )
+        } else {
+            format!(
+                "当前有 {} 只持仓未满7天，已启用 1.5% 惩罚赎回费保护；如为截图导入的老仓，可批量校准真实持有天数。",
+                under_7d_cnt
+            )
+        };
+        json!({
+            "under_7d_count": under_7d_cnt,
+            "total_holdings": total_holdings_cnt,
+            "all_under_7d_placeholder": all_under_7d_placeholder,
+            "blocked_sell_count": blocked_sell_cnt,
+            "suggested_action": suggested
+        })
+    } else {
+        Value::Null
+    };
+
     json!({
         "ledger_id": ledger.id,
         "tier": blueprint["risk_level"],
@@ -2161,6 +2410,7 @@ pub fn build_rebalance_plan(
         "plan_mode": if is_full_market { "对齐实验室全市场方案" } else { "稳健低换手保护存量" },
         "is_empty": ledger.holdings.is_empty() && ledger.available_cash <= 0.0,
         "goal_comparison": goal_comparison,
+        "holding_age_advisory": holding_age_advisory,
         "funding_summary": {
             "available_cash": round2(avail_cash_clean),
             "sell_proceeds_est": round2(sell_proceeds_est),

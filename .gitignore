@@ -129,6 +129,10 @@ data/frozen_shadow_baselines/
 data/shadow_benchmarks.json
 data/private_audit/
 AGY2_FundAdvisory/data/private_audit/
+data/processed/user_holdings_nav_matrix.parquet
+data/processed/user_holdings_nav_meta.json
+AGY2_FundAdvisory/data/processed/user_holdings_nav_matrix.parquet
+AGY2_FundAdvisory/data/processed/user_holdings_nav_meta.json
 data/screenshots/
 docs/AGY2_G45_External_Audit_Bundle.zip
 docs/g45_audit_bundle/

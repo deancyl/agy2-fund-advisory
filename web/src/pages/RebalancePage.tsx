@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Copy, Check, RefreshCw, ChevronDown, ChevronRight, CalendarClock, Coins, Calculator, Clock, ShieldCheck, Share2 } from 'lucide-react';
+import { Copy, Check, RefreshCw, ChevronDown, ChevronRight, CalendarClock, Coins, Calculator, Clock, ShieldCheck, Share2, Lock } from 'lucide-react';
 import { api, type CutoffQuickBriefResponse, type DividendAdviceResponse, type RebalanceItem, type RebalanceResponse } from '../api/client';
 import { useWorkbench } from '../context/WorkbenchContext';
 import { HumanisticQuote } from '../components/HumanisticQuote';
 import { NumericInput } from '../components/NumericInput';
+import { BulkHoldingDaysModal } from '../components/BulkHoldingDaysModal';
 import { shareTextNativeOrCopy, triggerNativeHaptic } from '../utils/androidNative';
 
 export function RebalancePage() {
@@ -18,6 +19,7 @@ export function RebalancePage() {
     solvedContext,
     openDataCenter,
     openInspector,
+    notifyDataMutated,
     pushToast,
   } = useWorkbench();
 
@@ -31,6 +33,8 @@ export function RebalancePage() {
   const [copied, setCopied] = useState(false);
   const [showHold, setShowHold] = useState(false);
   const [showTails, setShowTails] = useState(false);
+  const [bulkDaysOpen, setBulkDaysOpen] = useState(false);
+  const [quickCalibrating, setQuickCalibrating] = useState(false);
 
   // 增量定投（DCA）
   const [dcaAmount, setDcaAmount] = useState(3000);
@@ -184,6 +188,30 @@ export function RebalancePage() {
     }
   };
 
+  const handleQuickCalibrateOneYear = async () => {
+    if (!activeLedgerId || quickCalibrating) return;
+    setQuickCalibrating(true);
+    try {
+      const res = await api.bulkUpdateHoldingDays({
+        ledger_id: activeLedgerId,
+        apply_all_live: false,
+        only_under_days: 7,
+        holding_days: 365,
+      });
+      if (res.updated_count > 0) {
+        await notifyDataMutated(
+          `已将 ${res.updated_count} 只未满7天标的校准为 365 天，正在重新测算调仓建议`
+        );
+      } else {
+        pushToast('当前账本暂无未满7天待校准持仓', 'default');
+      }
+    } catch (e) {
+      pushToast(e instanceof Error ? e.message : '校准持有天数失败', 'error');
+    } finally {
+      setQuickCalibrating(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="inst-panel rounded-lg p-10 text-center text-xs text-slate-400 space-y-2.5">
@@ -230,6 +258,14 @@ export function RebalancePage() {
   const coreCount = data?.core_trades?.count || 0;
   const holdCount = data?.buffer_hold?.count || 0;
   const doneCount = actionableList.filter((x) => checkedSet.has(x.code)).length;
+  const ageAdvisory = data?.holding_age_advisory || null;
+  const showAgeAdvisory = Boolean(ageAdvisory && ageAdvisory.under_7d_count > 0);
+  const isStrongAgeLock = Boolean(
+    ageAdvisory &&
+      (ageAdvisory.all_under_7d_placeholder ||
+        ageAdvisory.blocked_sell_count > 0 ||
+        actionableList.length === 0)
+  );
 
   const breakEvenDays = acSalesFee > 0 ? Math.round((acSubFee / acSalesFee) * 365) : 365;
   const costA = (acAmount * acSubFee) / 100;
@@ -556,6 +592,58 @@ export function RebalancePage() {
         </div>
       )}
 
+      {/* 2.9 7天持有期拦截诊断引导卡（紧贴执行清单上方，一键校准解锁真实调仓建议） */}
+      {showAgeAdvisory && ageAdvisory && (
+        <section
+          data-testid="rebalance-holding-age-advisory"
+          className={`inst-panel rounded-xl p-4 border-l-4 space-y-2.5 text-xs ${
+            isStrongAgeLock
+              ? 'border-l-amber-500 bg-amber-50/55'
+              : 'border-l-blue-600 bg-blue-50/40'
+          }`}
+        >
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 font-bold text-slate-900">
+                <Lock className={`w-4 h-4 shrink-0 ${isStrongAgeLock ? 'text-amber-700' : 'text-blue-700'}`} />
+                <span>
+                  {ageAdvisory.all_under_7d_placeholder
+                    ? `卖出建议因 7 天惩罚保护被整体锁住（${ageAdvisory.under_7d_count} / ${ageAdvisory.total_holdings} 只均显示未满 7 天）`
+                    : ageAdvisory.blocked_sell_count > 0
+                    ? `有 ${ageAdvisory.blocked_sell_count} 笔建议卖出因持有未满 7 天被暂缓（共 ${ageAdvisory.under_7d_count} 只未满 7 天）`
+                    : `当前账本存在 ${ageAdvisory.under_7d_count} / ${ageAdvisory.total_holdings} 只持有未满 7 天的基金`}
+                </span>
+              </div>
+              <p className="text-[11.5px] text-slate-700 leading-relaxed">
+                {ageAdvisory.suggested_action ||
+                  '截图导入不含买入日期，默认按未满 7 天处理以防触发 1.5% 短期惩罚赎回费，从而导致卖单被拦截、回笼资金为 0。若实际为存量老仓，请校准持有天数以立即解锁真实调仓清单。'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setBulkDaysOpen(true)}
+                data-testid="btn-rebalance-calibrate-days"
+                className="min-h-[38px] md:min-h-0 md:h-8 px-3.5 rounded-md text-xs font-semibold bg-[#0A1628] text-white hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>校准持有天数解锁建议</span>
+              </button>
+              <button
+                type="button"
+                disabled={quickCalibrating}
+                onClick={() => void handleQuickCalibrateOneYear()}
+                data-testid="btn-rebalance-quick-365d"
+                className="min-h-[38px] md:min-h-0 md:h-8 px-3 rounded-md text-xs font-semibold bg-white border border-amber-400 text-amber-950 hover:bg-amber-100/70 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>{quickCalibrating ? '校准中…' : '按已持满1年校准'}</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* 3. 执行清单主表（带本地勾选持久化） */}
       <section className="inst-panel rounded-lg overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
@@ -583,7 +671,11 @@ export function RebalancePage() {
 
         {actionableList.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-500 space-y-2.5">
-            <div>当前组合处于目标安全缓冲区内，今日无需买卖操作。</div>
+            <div>
+              {showAgeAdvisory && ageAdvisory && (ageAdvisory.all_under_7d_placeholder || ageAdvisory.blocked_sell_count > 0)
+                ? '当前可执行买卖清单为空，原因是未满 7 天惩罚拦截锁住了卖出回笼资金。请点击上方「校准持有天数解锁建议」还原老仓真实持有天数。'
+                : '当前组合处于目标安全缓冲区内，今日无需买卖操作。'}
+            </div>
             <HumanisticQuote context="idle_hold" allowRefresh />
           </div>
         ) : (
@@ -962,6 +1054,15 @@ export function RebalancePage() {
           </div>
         </div>
       </section>
+
+      <BulkHoldingDaysModal
+        open={bulkDaysOpen}
+        onClose={() => setBulkDaysOpen(false)}
+        ledgerId={activeLedgerId}
+        ledgerName={currentLedger?.name || activeLedgerId}
+        under7dCount={ageAdvisory?.under_7d_count}
+        totalHoldings={ageAdvisory?.total_holdings ?? currentLedger?.holding_count}
+      />
     </div>
   );
 }

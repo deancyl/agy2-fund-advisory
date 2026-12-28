@@ -3763,14 +3763,29 @@ class StrategyBridge:
 
     @classmethod
     def _get_lakehouse_fund_codes(cls) -> set:
-        """轻量获取 269 精英真净值湖仓覆盖的基金代码集合（仅读 Parquet 列头，带 mtime 缓存）。"""
+        """轻量获取统一真实历史净值湖仓（269 精英池 + 本地用户持仓扩展库）覆盖的基金代码集合（带 mtime 缓存）。"""
         nav_p = runtime_paths.resolve_data_file("processed/market_elite_nav_matrix.parquet")
-        if nav_p.exists():
+        user_p = runtime_paths.get_data_dir() / "processed" / "user_holdings_nav_matrix.parquet"
+        mt_el = float(nav_p.stat().st_mtime) if nav_p.exists() else -1.0
+        mt_uh = float(user_p.stat().st_mtime) if user_p.exists() else -1.0
+        sig = (str(nav_p), mt_el, str(user_p), mt_uh)
+        if cls._LAKEHOUSE_CODES_CACHE.get("sig") == sig and cls._LAKEHOUSE_CODES_CACHE.get("codes"):
+            return set(cls._LAKEHOUSE_CODES_CACHE["codes"])
+
+        codes: set = set()
+        try:
+            import user_holdings_lakehouse as uhl
+            df_u = uhl.load_unified_nav_matrix()
+            if df_u is not None and not df_u.empty:
+                for name in df_u.columns:
+                    s = str(name or "").replace(".OF", "").strip()
+                    if s.isdigit() and len(s) <= 6 and df_u[name].notna().any():
+                        codes.add(s.zfill(6))
+        except Exception:
+            pass
+
+        if not codes and nav_p.exists():
             try:
-                mt = float(nav_p.stat().st_mtime)
-                if cls._LAKEHOUSE_CODES_CACHE.get("mtime") == mt and cls._LAKEHOUSE_CODES_CACHE.get("codes"):
-                    return set(cls._LAKEHOUSE_CODES_CACHE["codes"])
-                codes: set = set()
                 try:
                     import pyarrow.parquet as pq
                     schema = pq.read_schema(nav_p)
@@ -3784,37 +3799,55 @@ class StrategyBridge:
                         s = str(name or "").replace(".OF", "").strip()
                         if s.isdigit() and len(s) <= 6:
                             codes.add(s.zfill(6))
-                cls._LAKEHOUSE_CODES_CACHE = {"mtime": mt, "codes": set(codes)}
-                return codes
             except Exception:
                 pass
-        meta_p = runtime_paths.resolve_data_file("processed/market_elite_meta.parquet")
-        if meta_p.exists():
-            try:
-                df_m = pd.read_parquet(meta_p, columns=["fund_code"])
-                return {str(c).replace(".OF", "").strip().zfill(6) for c in df_m["fund_code"].dropna().tolist()}
-            except Exception:
-                pass
-        return set()
+        if not codes:
+            meta_p = runtime_paths.resolve_data_file("processed/market_elite_meta.parquet")
+            if meta_p.exists():
+                try:
+                    df_m = pd.read_parquet(meta_p, columns=["fund_code"])
+                    codes = {str(c).replace(".OF", "").strip().zfill(6) for c in df_m["fund_code"].dropna().tolist()}
+                except Exception:
+                    pass
+        cls._LAKEHOUSE_CODES_CACHE = {"sig": sig, "mtime": mt_el, "codes": set(codes)}
+        return codes
 
     @classmethod
     def compute_lakehouse_coverage_stats(cls, fund_weights: Optional[Dict[str, float]]) -> Dict[str, Any]:
-        """核算组合权重中命中 269 真净值湖仓 vs 非湖仓代理外推的比例与诚实提示。"""
+        """核算组合权重中命中统一真净值湖仓（269 精英 + 本地用户持仓扩展库）vs 非湖仓代理外推的比例与诚实提示。"""
         if not fund_weights:
             return {
                 "lakehouse_weight_pct": 0.0,
+                "elite_weight_pct": 0.0,
+                "extension_weight_pct": 0.0,
                 "proxy_fallback_ratio_pct": 100.0,
                 "proxy_extrapolated_warning": "⚠️ 组合权重为空，达标率与蒙特卡洛基于默认基准外推，仅供参考。",
                 "lakehouse_fund_count": 0,
+                "elite_fund_count": 0,
+                "extension_fund_count": 0,
                 "proxy_fund_count": 0,
             }
         tot_w = sum(float(v) for v in fund_weights.values() if float(v) > 0)
         if tot_w <= 0:
             tot_w = 1.0
         lh_codes = cls._get_lakehouse_fund_codes()
+        elite_codes: set = set()
+        try:
+            import user_holdings_lakehouse as uhl
+            cov_info = uhl.get_unified_nav_coverage(list(fund_weights.keys()))
+            elite_path = uhl._resolve_elite_nav_path()
+            elite_codes = uhl._read_parquet_valid_codes(elite_path)
+        except Exception:
+            cov_info = None
+            elite_codes = set(lh_codes)
+
         lh_w = 0.0
+        elite_w = 0.0
+        ext_w = 0.0
         proxy_w = 0.0
         lh_cnt = 0
+        elite_cnt = 0
+        ext_cnt = 0
         proxy_cnt = 0
         for raw_c, raw_w in fund_weights.items():
             fw = float(raw_w)
@@ -3825,22 +3858,34 @@ class StrategyBridge:
             if code in lh_codes:
                 lh_w += nw
                 lh_cnt += 1
+                if code in elite_codes:
+                    elite_w += nw
+                    elite_cnt += 1
+                else:
+                    ext_w += nw
+                    ext_cnt += 1
             else:
                 proxy_w += nw
                 proxy_cnt += 1
         lh_pct = round(lh_w * 100.0, 2)
+        elite_pct = round(elite_w * 100.0, 2)
+        ext_pct = round(ext_w * 100.0, 2)
         proxy_pct = round(proxy_w * 100.0, 2)
         warning = ""
         if proxy_pct > 50.0:
             warning = (
-                f"⚠️ 超半数持仓（{proxy_pct:.1f}%）不在269真净值湖仓，"
+                f"⚠️ 超半数持仓（{proxy_pct:.1f}%）不在269真净值湖仓及本地持仓历史净值库，"
                 "达标率与蒙特卡洛基于大类代理指数外推，仅供参考。"
             )
         return {
             "lakehouse_weight_pct": lh_pct,
+            "elite_weight_pct": elite_pct,
+            "extension_weight_pct": ext_pct,
             "proxy_fallback_ratio_pct": proxy_pct,
             "proxy_extrapolated_warning": warning,
             "lakehouse_fund_count": lh_cnt,
+            "elite_fund_count": elite_cnt,
+            "extension_fund_count": ext_cnt,
             "proxy_fund_count": proxy_cnt,
         }
 
@@ -6245,6 +6290,15 @@ class StrategyBridge:
         df_mat_cols = set(df_mat.columns)
         fund_names_map: Dict[str, str] = dict(kwargs.get("fund_names") or {})
         proxy_mapping_audit: Dict[str, Dict[str, Any]] = {}
+        mat_dates = pd.DatetimeIndex(pd.to_datetime(df_mat["date"], errors="coerce")).normalize()
+        unified_nav_df: Optional[pd.DataFrame] = None
+        try:
+            import user_holdings_lakehouse as uhl
+            all_req_codes = list(fund_weights.keys()) + (list(secondary_weights.keys()) if secondary_weights else [])
+            if all_req_codes:
+                unified_nav_df = uhl.load_unified_nav_matrix(codes=all_req_codes)
+        except Exception:
+            unified_nav_df = None
 
         def _synth_nav_from_weights(w_dict: Dict[str, float], record_audit: bool = False) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
             if not w_dict:
@@ -6273,29 +6327,52 @@ class StrategyBridge:
                         fund_name=str(fund_names_map.get(fcode, "") or ""),
                         df_mat_cols=df_mat_cols,
                     )
-                if record_audit:
-                    proxy_mapping_audit[fcode] = {
-                        "asset_class": a_cls_lbl,
-                        "proxy_components": comps,
-                        "weight_pct": round(fw * 100.0, 2),
-                    }
+                proxy_ret = np.zeros(n_days)
                 for col_name, comp_w in comps:
-                    eff_w = fw * float(comp_w)
-                    if eff_w <= 0:
+                    cw = float(comp_w)
+                    if cw <= 0:
                         continue
                     if col_name not in ret_cache:
                         s_arr = df_mat[col_name].astype(float).values
                         r_arr = np.zeros(n_days)
                         r_arr[1:] = s_arr[1:] / np.maximum(s_arr[:-1], 1e-8) - 1.0
                         ret_cache[col_name] = r_arr
-                    port_ret += eff_w * ret_cache[col_name]
+                    proxy_ret += cw * ret_cache[col_name]
 
+                    eff_w = fw * cw
                     if col_name in ("930609", "H11009"):
                         w_bd += eff_w
                     elif col_name == "AU9999":
                         w_gd += eff_w
                     else:
                         w_eq += eff_w
+
+                used_real_nav = False
+                fund_ret = proxy_ret
+                if (
+                    fcode not in code_to_col_alpha
+                    and unified_nav_df is not None
+                    and not unified_nav_df.empty
+                    and fcode in unified_nav_df.columns
+                ):
+                    s_real = unified_nav_df[fcode].reindex(mat_dates)
+                    if int(s_real.notna().sum()) >= 20:
+                        real_pct = s_real.pct_change(fill_method=None).clip(-0.25, 0.30)
+                        real_arr = real_pct.to_numpy(dtype=np.float64)
+                        valid_mask = np.isfinite(real_arr)
+                        if valid_mask.any():
+                            fund_ret = np.where(valid_mask, real_arr, proxy_ret)
+                            used_real_nav = True
+
+                port_ret += fw * fund_ret
+
+                if record_audit:
+                    proxy_mapping_audit[fcode] = {
+                        "asset_class": a_cls_lbl,
+                        "proxy_components": comps,
+                        "weight_pct": round(fw * 100.0, 2),
+                        "source": "unified_nav_matrix" if used_real_nav else "proxy_index",
+                    }
 
             p_nav = np.cumprod(1.0 + port_ret)
             p_cummax = np.maximum.accumulate(p_nav)

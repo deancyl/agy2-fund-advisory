@@ -820,7 +820,15 @@ class PortfolioManager(LookthroughAnalyzerMixin, ScenarioRebalanceMixin):
 
     @classmethod
     def _load_beta_elite_nav_matrix(cls) -> Optional[pd.DataFrame]:
-        el_p = WORKSPACE_ROOT / "data" / "processed" / "market_elite_nav_matrix.parquet"
+        """加载统一历史净值矩阵（269 精英池 + 本地用户持仓扩展库，带轻量 mtime 缓存）。"""
+        try:
+            import user_holdings_lakehouse as uhl
+            df_u = uhl.load_unified_nav_matrix()
+            if df_u is not None and not df_u.empty:
+                return df_u
+        except Exception:
+            pass
+        el_p = runtime_paths.resolve_data_file("processed/market_elite_nav_matrix.parquet")
         if not el_p.exists():
             return None
         try:

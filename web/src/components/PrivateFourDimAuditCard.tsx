@@ -12,6 +12,7 @@ import {
   Target,
   Compass,
   Clock,
+  Database,
 } from 'lucide-react';
 import {
   api,
@@ -23,6 +24,8 @@ interface PrivateFourDimAuditCardProps {
   ledgerId: string;
   ledgerName?: string;
   tier?: string;
+  refreshTick?: number;
+  onSynced?: (msg: string) => void | Promise<void>;
   onNotify?: (msg: string, tone?: 'default' | 'success' | 'warning' | 'error') => void;
 }
 
@@ -86,12 +89,15 @@ export function PrivateFourDimAuditCard({
   ledgerId,
   ledgerName,
   tier = 'C3',
+  refreshTick,
+  onSynced,
   onNotify,
 }: PrivateFourDimAuditCardProps) {
   const [data, setData] = useState<PrivateFourDimAuditResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [recordingOne, setRecordingOne] = useState(false);
   const [recordingAll, setRecordingAll] = useState(false);
+  const [syncingNav, setSyncingNav] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadAudit = useCallback(async () => {
@@ -110,7 +116,34 @@ export function PrivateFourDimAuditCard({
 
   useEffect(() => {
     void loadAudit();
-  }, [loadAudit]);
+  }, [loadAudit, refreshTick]);
+
+  const handleSyncHoldingsNav = async () => {
+    if (!ledgerId || syncingNav) return;
+    setSyncingNav(true);
+    try {
+      const res = await api.syncHoldingsNav({
+        ledger_id: ledgerId,
+        all_live_ledgers: false,
+      });
+      const beforeStr = `${Number(res.coverage_before_pct ?? 0).toFixed(1)}%`;
+      const afterStr = `${Number(res.coverage_after_pct ?? 0).toFixed(1)}%`;
+      const msg =
+        res.status === 'up_to_date' || res.status === 'no_missing'
+          ? `持仓历史净值已最新（统一湖仓覆盖率 ${afterStr}）`
+          : `已补齐 ${res.synced_count} 只持仓历史净值（覆盖率 ${beforeStr} → ${afterStr}${res.failed_codes?.length ? `，${res.failed_codes.length} 只暂未获取到` : ''}）`;
+      if (onSynced) {
+        await onSynced(msg);
+      } else {
+        onNotify?.(msg, res.failed_codes?.length ? 'warning' : 'success');
+      }
+      await loadAudit();
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : '补齐持仓历史净值失败', 'error');
+    } finally {
+      setSyncingNav(false);
+    }
+  };
 
   const handleRecordOne = async () => {
     if (!ledgerId || recordingOne || recordingAll) return;
@@ -340,9 +373,9 @@ export function PrivateFourDimAuditCard({
 
           {/* (b) 预测边界透明度 */}
           <section className="inst-panel rounded-lg p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
-                <Compass className="w-4 h-4 text-indigo-600" />
+                <Compass className="w-4 h-4 text-indigo-600 shrink-0" />
                 <h3 className="text-xs font-bold text-slate-900">B · 预测边界透明度</h3>
               </div>
               <span className="text-[11px] font-mono text-slate-500 tabular-nums">
@@ -363,11 +396,23 @@ export function PrivateFourDimAuditCard({
                 <div className="text-[10px] text-slate-500 mt-0.5">交易日差</div>
               </div>
               <div className="rounded-md border border-slate-200 bg-slate-50/70 p-2.5 text-center">
-                <div className="text-[10px] font-semibold text-slate-500">精英覆盖率</div>
-                <div className="text-base font-bold font-mono text-slate-900 mt-0.5">
-                  {fmtPct(dimB?.lakehouse_coverage_pct ?? 0, 1)}
+                <div className="text-[10px] font-semibold text-slate-500">历史净值覆盖率</div>
+                <div
+                  className={`text-base font-bold font-mono mt-0.5 ${
+                    dimB?.lakehouse_coverage_pct !== null &&
+                    dimB?.lakehouse_coverage_pct !== undefined &&
+                    Number(dimB.lakehouse_coverage_pct) >= 80
+                      ? 'text-emerald-700'
+                      : Number(dimB?.lakehouse_coverage_pct ?? 0) < 50
+                      ? 'text-amber-700'
+                      : 'text-slate-900'
+                  }`}
+                >
+                  {dimB?.lakehouse_coverage_pct !== null && dimB?.lakehouse_coverage_pct !== undefined
+                    ? fmtPct(dimB.lakehouse_coverage_pct, 1)
+                    : '—'}
                 </div>
-                <div className="text-[10px] text-slate-500 mt-0.5">湖仓命中</div>
+                <div className="text-[10px] text-slate-500 mt-0.5">统一湖仓</div>
               </div>
               <div className="rounded-md border border-slate-200 bg-slate-50/70 p-2.5 text-center">
                 <div className="text-[10px] font-semibold text-slate-500">有效投票维数</div>
@@ -378,9 +423,43 @@ export function PrivateFourDimAuditCard({
               </div>
             </div>
 
-            <p className="text-[11px] text-slate-600 leading-relaxed">
-              {dimB?.honest_boundary_note || '仅在覆盖率与新鲜度达标时展示强断言，其余如实披露不确定性边界。'}
-            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] tabular-nums">
+              <div className="rounded border border-slate-100 bg-white px-2.5 py-1.5 flex items-center justify-between gap-2">
+                <span className="text-slate-500">精英池重合率</span>
+                <span className="font-mono font-semibold text-slate-700">
+                  {dimB?.elite_lakehouse_coverage_pct !== null &&
+                  dimB?.elite_lakehouse_coverage_pct !== undefined
+                    ? fmtPct(dimB.elite_lakehouse_coverage_pct, 1)
+                    : '—'}
+                </span>
+              </div>
+              <div className="rounded border border-slate-100 bg-white px-2.5 py-1.5 flex items-center justify-between gap-2">
+                <span className="text-slate-500">本地持仓历史净值补齐数</span>
+                <span className="font-mono font-semibold text-blue-700">
+                  {Number(dimB?.user_holdings_nav_coverage_count ?? 0)} 只
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              <p className="text-[11px] text-slate-600 leading-relaxed flex-1 min-w-[180px]">
+                {dimB?.honest_boundary_note || '仅在覆盖率与新鲜度达标时展示强断言，其余如实披露不确定性边界。'}
+              </p>
+              <button
+                type="button"
+                disabled={syncingNav}
+                onClick={() => void handleSyncHoldingsNav()}
+                data-testid="btn-audit-sync-holdings-nav"
+                className="min-h-[34px] px-3 py-1.5 rounded-md text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                {syncingNav ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Database className="w-3.5 h-3.5" />
+                )}
+                <span>{syncingNav ? '补齐历史净值中…' : '一键补齐持仓历史净值'}</span>
+              </button>
+            </div>
           </section>
 
           {/* (c) 抗风险表现 */}

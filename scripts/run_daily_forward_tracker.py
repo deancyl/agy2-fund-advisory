@@ -773,13 +773,13 @@ def _extract_fund_nav_snapshot_from_lakehouse(
     codes: List[str],
     trade_date: str,
 ) -> Dict[str, float]:
-    """从本地湖仓 `market_elite_nav_matrix.parquet` 提取截至 `trade_date` 的真实基金复权净值快照。"""
-    nav_p = data_dir / "processed" / "market_elite_nav_matrix.parquet"
-    if not nav_p.is_file() or not codes:
+    """从统一本地湖仓（269 精英 + 用户持仓扩展库）提取截至 `trade_date` 的真实基金复权净值快照。"""
+    if not codes:
         return {}
     out: Dict[str, float] = {}
     try:
-        df = pd.read_parquet(nav_p)
+        import user_holdings_lakehouse as uhl
+        df = uhl.load_unified_nav_matrix(data_dir=data_dir, codes=codes)
         if df.empty:
             return {}
         idx_str = pd.to_datetime(df.index, errors="coerce").strftime("%Y-%m-%d")
@@ -956,7 +956,26 @@ def _record_all_live_private_ledgers(
     MultiLedgerManager.reset_instance()
     recorded_items: List[Dict[str, Any]] = []
     skipped_items: List[Dict[str, Any]] = []
+    uh_sync_summary: Dict[str, Any] = {"status": "skipped", "requested_count": 0}
     try:
+        # 前置同步全部实盘账本持仓的本地私有历史净值扩展库，确保后续留痕与 T+1/T+5/T+20 归因具备完整真净值
+        try:
+            import user_holdings_lakehouse as uhl
+            live_ledger_codes = uhl.collect_all_live_ledger_codes(data_dir=data_dir)
+            if live_ledger_codes:
+                uh_sync_summary = uhl.sync_user_holdings_nav_matrix(live_ledger_codes, data_dir=data_dir)
+                print(
+                    f"[user_holdings_lakehouse] status={uh_sync_summary.get('status')} "
+                    f"requested={uh_sync_summary.get('requested_count')} "
+                    f"elite={uh_sync_summary.get('already_in_elite_count')} "
+                    f"synced={uh_sync_summary.get('synced_count')} "
+                    f"failed={len(uh_sync_summary.get('failed_codes') or [])} "
+                    f"coverage={uh_sync_summary.get('coverage_before_pct')}%->{uh_sync_summary.get('coverage_after_pct')}% "
+                    f"elapsed={uh_sync_summary.get('elapsed_sec')}s"
+                )
+        except Exception as exc:
+            uh_sync_summary = {"status": "error", "error": str(exc)}
+
         mlm = MultiLedgerManager.get_instance()
         try:
             snap = StrategyBridge.get_latest_market_snapshot(force_reload=False, include_live_tail=False) or {}
@@ -1072,6 +1091,7 @@ def _record_all_live_private_ledgers(
         "skipped_count": len(skipped_items),
         "ledgers": recorded_items,
         "skipped": skipped_items,
+        "user_holdings_nav_sync": uh_sync_summary,
     }
 
 

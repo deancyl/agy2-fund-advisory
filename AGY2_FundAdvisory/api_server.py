@@ -50,6 +50,7 @@ import forward_audit_logger
 import valuation_calibration
 from ledger_backup_vault import LedgerBackupVault
 from rebalance_grouping import group_rebalance_orders_by_intent, load_daily_checkin, save_daily_checkin
+import holding_age_service
 
 logger = logging.getLogger("agy2.api")
 _LEDGER_WRITE_LOCK = threading.RLock()
@@ -427,7 +428,7 @@ except Exception:
     pass
 
 
-app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.9.4", lifespan=_lifespan)
+app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.9.5", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_ALLOWED_CORS_ORIGINS,
@@ -907,7 +908,7 @@ class RebalanceExecuteRequest(BaseModel):
 @app.get("/api/health", deprecated=True)
 def api_health() -> Dict[str, Any]:
     health = data_resilience_guard.DataSourceHealthRegistry.get_health_summary()
-    return {"status": "ok", "version": "2.9.4", "data_sources": health}
+    return {"status": "ok", "version": "2.9.5", "data_sources": health}
 
 
 @app.get("/api/v1/health")
@@ -915,7 +916,7 @@ async def api_v1_health() -> Dict[str, Any]:
     """轻量级本地探针（供 Tauri 2 桌面客户端 Sidecar 启动检测，< 2ms 响应）。"""
     return {
         "status": "ok",
-        "version": "2.9.4",
+        "version": "2.9.5",
         "pid": os.getpid(),
         "data_dir": str(runtime_paths.get_data_dir()),
         "web_dist_ready": bool((_WEB_DIST_DIR / "index.html").exists()),
@@ -1177,19 +1178,53 @@ def api_v1_overview(ledger_id: Optional[str] = None, force: bool = False) -> Dic
         pass
 
     lakehouse_coverage_pct = None
+    elite_coverage_pct = None
+    user_holdings_nav_count = 0
+    missing_nav_codes: List[str] = []
     if codes:
-        try:
-            el_p = runtime_paths.resolve_data_file("processed/market_elite_meta.parquet")
-            if el_p.exists():
-                import pandas as _pd
-                _el_df = _pd.read_parquet(el_p)
-                _col = "fund_code" if "fund_code" in _el_df.columns else ("symbol" if "symbol" in _el_df.columns else None)
-                if _col:
-                    _el_set = {str(x).strip().zfill(6) for x in _el_df[_col].dropna().tolist()}
-                    hit_cnt = sum(1 for c in codes if str(c).strip().zfill(6) in _el_set)
-                    lakehouse_coverage_pct = round(hit_cnt / max(len(codes), 1) * 100.0, 1)
-        except Exception:
-            lakehouse_coverage_pct = None
+        uhl_mod = _load_user_holdings_lakehouse()
+        if uhl_mod is not None and hasattr(uhl_mod, "get_unified_nav_coverage"):
+            try:
+                cov = uhl_mod.get_unified_nav_coverage(codes) or {}
+                if cov.get("unified_coverage_pct") is not None:
+                    lakehouse_coverage_pct = round(float(cov["unified_coverage_pct"]), 1)
+                if cov.get("elite_coverage_pct") is not None:
+                    elite_coverage_pct = round(float(cov["elite_coverage_pct"]), 1)
+                user_holdings_nav_count = int(cov.get("extension_hit_count") or 0)
+                missing_nav_codes = [str(x).strip().zfill(6) for x in (cov.get("missing_codes") or []) if str(x).strip()]
+            except Exception:
+                lakehouse_coverage_pct = None
+                elite_coverage_pct = None
+                user_holdings_nav_count = 0
+                missing_nav_codes = []
+        if lakehouse_coverage_pct is None:
+            try:
+                el_p = runtime_paths.resolve_data_file("processed/market_elite_meta.parquet")
+                if el_p.exists():
+                    import pandas as _pd
+                    _el_df = _pd.read_parquet(el_p)
+                    _col = "fund_code" if "fund_code" in _el_df.columns else ("symbol" if "symbol" in _el_df.columns else None)
+                    if _col:
+                        _el_set = {str(x).strip().zfill(6) for x in _el_df[_col].dropna().tolist()}
+                        norm_codes = [str(c).strip().zfill(6) for c in codes]
+                        hit_cnt = sum(1 for c in norm_codes if c in _el_set)
+                        elite_coverage_pct = round(hit_cnt / max(len(norm_codes), 1) * 100.0, 1)
+                        lakehouse_coverage_pct = elite_coverage_pct
+                        missing_nav_codes = [c for c in norm_codes if c not in _el_set]
+            except Exception:
+                lakehouse_coverage_pct = None
+                elite_coverage_pct = None
+
+    age_stats = holding_age_service.compute_ledger_holding_age_stats(holdings)
+    data_health_payload = dict(data_resilience_guard.DataSourceHealthRegistry.get_health_summary() or {})
+    data_health_payload.update({
+        "lakehouse_coverage_pct": lakehouse_coverage_pct,
+        "elite_coverage_pct": elite_coverage_pct,
+        "user_holdings_nav_count": user_holdings_nav_count,
+        "missing_nav_codes": missing_nav_codes,
+        "under_7d_count": age_stats["under_7d_count"],
+        "all_under_7d_placeholder": age_stats["all_under_7d_placeholder"],
+    })
 
     degraded_reasons: List[str] = []
     if snap_error:
@@ -1254,7 +1289,7 @@ def api_v1_overview(ledger_id: Optional[str] = None, force: bool = False) -> Dic
             "ten_dim_valid_count": ten_dim_valid_count,
         },
         "indices": indices,
-        "data_health": data_resilience_guard.DataSourceHealthRegistry.get_health_summary(),
+        "data_health": data_health_payload,
         "valuation_mae": mae_stats,
         "top_risk_alert": top_alert,
     }
@@ -1580,6 +1615,42 @@ def api_v1_rebalance(
     except Exception:
         goal_comparison = None
 
+    age_stats_reb = holding_age_service.compute_ledger_holding_age_stats(getattr(pm, "holdings", {}) or {})
+    holding_age_advisory: Optional[Dict[str, Any]] = None
+    if age_stats_reb["under_7d_count"] > 0:
+        blocked_sell_count = sum(
+            1
+            for it in items
+            if (
+                "7天安全锁拦截" in str(it.get("action") or "")
+                or "7天安全红线拦截" in str(it.get("safety_warning") or "")
+                or "未满7天" in str(it.get("safety_warning") or "")
+                or "未满7天" in str(it.get("reason") or "")
+            )
+        )
+        if age_stats_reb["all_under_7d_placeholder"]:
+            sugg_action = (
+                "检测到绝大多数持仓持有天数不足7天（常见于截图导入未含买入日期），7天免罚护栏已暂停卖出调仓；"
+                "若实际已持有满7天/1个月/1年，请先一键批量校准持有天数以解锁完整调仓建议。"
+            )
+        elif blocked_sell_count > 0:
+            sugg_action = (
+                f"当前有 {age_stats_reb['under_7d_count']} 只持仓未满7天（已拦截 {blocked_sell_count} 笔卖出/换仓建议以防 1.5% 惩罚赎回费）；"
+                "如为历史存量老仓，可一键校准持有天数解锁。"
+            )
+        else:
+            sugg_action = (
+                f"当前有 {age_stats_reb['under_7d_count']} 只持仓未满7天，已启用 1.5% 惩罚赎回费保护；"
+                "如为截图导入的老仓，可批量校准真实持有天数。"
+            )
+        holding_age_advisory = {
+            "under_7d_count": age_stats_reb["under_7d_count"],
+            "total_holdings": age_stats_reb["total_holdings"],
+            "all_under_7d_placeholder": age_stats_reb["all_under_7d_placeholder"],
+            "blocked_sell_count": blocked_sell_count,
+            "suggested_action": sugg_action,
+        }
+
     payload = {
         "ledger_id": lid,
         "tier": clean_tier,
@@ -1588,6 +1659,7 @@ def api_v1_rebalance(
         "plan_mode": "对齐首页全市场方案" if clean_source == "full_market_solved" else ("存量瘦身重构" if lid == "combat_29_funds" else "动态股债平衡"),
         "is_empty": grouped["is_empty"],
         "goal_comparison": goal_comparison,
+        "holding_age_advisory": holding_age_advisory,
         "groups": {
             "tail_sweep": {"title": grouped["tail_sweep"]["title"], "count": len(grouped["tail_items"]), "recovered_cash": grouped["tail_total_cash"], "items": grouped["tail_items"]},
             "c_replace": {"title": grouped["c_replace"]["title"], "count": len(grouped["c_items"]), "c_sell_count": grouped["c_replace"].get("c_sell_count", 0), "items": grouped["c_items"]},
@@ -2195,11 +2267,51 @@ def api_v1_import_ocr_batch(request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=422, detail=f"批量 OCR 解析异常: {exc}")
 
 
+def _load_user_holdings_lakehouse():
+    """延迟加载 user_holdings_lakehouse 模块（兼容 AGY2_FundAdvisory 包路径与 sys.modules 单测替身）。"""
+    for mod_name in ("user_holdings_lakehouse", "AGY2_FundAdvisory.user_holdings_lakehouse"):
+        mod = sys.modules.get(mod_name)
+        if mod is not None:
+            return mod
+    try:
+        import user_holdings_lakehouse as _uhl
+        return _uhl
+    except Exception:
+        try:
+            from AGY2_FundAdvisory import user_holdings_lakehouse as _uhl
+            return _uhl
+        except Exception:
+            return None
+
+
+def _trigger_background_holdings_nav_sync(fund_codes: List[str]) -> bool:
+    """导入提交成功后在后台守护线程非阻塞补齐持仓历史净值（单测/离线模式下安全跳过）。"""
+    norm_codes = sorted({str(c).strip().zfill(6) for c in (fund_codes or []) if re.match(r"^\d{6}$", str(c).strip().zfill(6))})
+    if not norm_codes:
+        return False
+    if os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules or os.environ.get("AGY2_OFFLINE_MODE") == "1":
+        return False
+
+    def _worker() -> None:
+        try:
+            uhl = _load_user_holdings_lakehouse()
+            if uhl is not None and hasattr(uhl, "sync_user_holdings_nav_matrix"):
+                uhl.sync_user_holdings_nav_matrix(norm_codes, force=False)
+                _invalidate_overview_cache(None)
+        except Exception as exc:
+            logger.debug("后台自动补齐持仓历史净值失败（可稍后手动触发）: %s", exc)
+
+    t = threading.Thread(target=_worker, name="agy2-bg-holdings-nav-sync", daemon=True)
+    t.start()
+    return True
+
+
 def _clean_import_items(
     raw_items: List[Dict[str, Any]],
     fallback_hd: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     clean_items: List[Dict[str, Any]] = []
+    today_dt = datetime.now().date()
     for raw in (raw_items or []):
         if not isinstance(raw, dict):
             continue
@@ -2219,12 +2331,69 @@ def _clean_import_items(
             row["market_value"] = round(mv, 2)
         if sh > 0:
             row["shares"] = round(sh, 4)
-        if raw.get("holding_days") is not None:
-            row["holding_days"] = max(0, int(raw.get("holding_days")))
-        elif fallback_hd is not None:
-            row["holding_days"] = fallback_hd
+
+        # 优先尊重明确传入的 confirm_date / first_buy_date，其次尊重非占位行级 holding_days，
+        # 若行级 holding_days 仅为 OCR 占位估计（holding_days_estimated=True）且调用方指定了 default_holding_days，
+        # 则以 default_holding_days 覆盖占位值，杜绝被静默打回 1 天或 3 天！
+        raw_cdate = str(raw.get("confirm_date") or raw.get("first_buy_date") or "").strip()
+        resolved_hd: Optional[int] = None
+        resolved_cdate: Optional[str] = None
+        if raw_cdate:
+            try:
+                c_dt = datetime.strptime(raw_cdate[:10], "%Y-%m-%d").date()
+                resolved_hd = max(0, (today_dt - c_dt).days)
+                resolved_cdate = c_dt.strftime("%Y-%m-%d")
+            except Exception:
+                pass
+        is_estimated_row = bool(raw.get("holding_days_estimated", False))
+        if resolved_hd is None:
+            if raw.get("holding_days") is not None and not (is_estimated_row and fallback_hd is not None):
+                resolved_hd = max(0, int(raw.get("holding_days")))
+            elif fallback_hd is not None:
+                resolved_hd = max(0, int(fallback_hd))
+            elif raw.get("holding_days") is not None:
+                resolved_hd = max(0, int(raw.get("holding_days")))
+        if resolved_hd is not None:
+            row["holding_days"] = resolved_hd
+            row["first_buy_date"] = resolved_cdate or (today_dt - timedelta(days=resolved_hd)).strftime("%Y-%m-%d")
         clean_items.append(row)
     return clean_items
+
+
+def _enforce_imported_holding_days(pm: Any, clean_items: List[Dict[str, Any]]) -> None:
+    """导入后精确落位每只标的的 holding_days / buy_date / first_buy_date / safety_lock，杜绝被合并逻辑静默回退。"""
+    today_dt = datetime.now().date()
+    holdings = getattr(pm, "holdings", None) or {}
+    for row in clean_items:
+        code = row.get("fund_code")
+        if not code or code not in holdings:
+            continue
+        if row.get("holding_days") is None:
+            continue
+        hd = max(0, int(row["holding_days"]))
+        bdate = str(row.get("first_buy_date") or "").strip() or (today_dt - timedelta(days=hd)).strftime("%Y-%m-%d")
+        h = holdings[code]
+        h.first_buy_date = bdate
+        batches = list(getattr(h, "batches", None) or [])
+        if batches:
+            for b in batches:
+                b.buy_date = bdate
+                b.holding_days = hd
+                b.safety_lock = (hd < 7)
+        else:
+            from AGY2_FundAdvisory.domain_models import HoldingBatch
+            h.batches = [
+                HoldingBatch(
+                    batch_id=f"B_IMP_{code}_001",
+                    buy_date=bdate,
+                    shares=float(getattr(h, "shares", 0.0)),
+                    cost_nav=float(getattr(h, "cost_price", 1.0)),
+                    fee=0.0,
+                    holding_days=hd,
+                    safety_lock=(hd < 7),
+                    notes=f"导入校准持有期 ({hd}天)",
+                )
+            ]
 
 
 class ImportCommitRequest(BaseModel):
@@ -2233,6 +2402,7 @@ class ImportCommitRequest(BaseModel):
     available_cash: Optional[float] = None
     default_holding_days: Optional[int] = None
     assume_over_7d: bool = False
+    auto_sync_nav: bool = True
     items: List[Dict[str, Any]] = []
 
 
@@ -2251,6 +2421,7 @@ class ImportCommitBatchAccountsRequest(BaseModel):
     mode: str = "merge"
     default_holding_days: Optional[int] = None
     assume_over_7d: bool = False
+    auto_sync_nav: bool = True
     accounts: List[BatchAccountCommitItem] = []
 
 
@@ -2277,19 +2448,24 @@ def api_v1_import_commit(req: ImportCommitRequest) -> Dict[str, Any]:
             available_cash=float(req.available_cash if (is_overwrite and req.available_cash is not None) else (pm.available_cash if is_overwrite else 0.0)),
             replace_existing=is_overwrite,
         )
+        _enforce_imported_holding_days(pm, clean_items)
         if not is_overwrite and req.available_cash is not None:
             pm.available_cash = round(max(0.0, float(req.available_cash)), 2)
         pm.save_state()
         _invalidate_overview_cache(lid)
         mode_cn = "全量覆盖" if is_overwrite else "合并写入"
-        return _sanitize_v1_payload({
-            "ledger_id": lid,
-            "mode": write_mode,
-            "applied": True,
-            "committed_count": len(clean_items),
-            "undo_snapshot_id": snap_dir.name,
-            "undo_summary": f"已{mode_cn} {len(clean_items)} 只持仓",
-        })
+
+    if req.auto_sync_nav:
+        _trigger_background_holdings_nav_sync([it["fund_code"] for it in clean_items])
+
+    return _sanitize_v1_payload({
+        "ledger_id": lid,
+        "mode": write_mode,
+        "applied": True,
+        "committed_count": len(clean_items),
+        "undo_snapshot_id": snap_dir.name,
+        "undo_summary": f"已{mode_cn} {len(clean_items)} 只持仓",
+    })
 
 
 @app.post("/api/v1/import/commit_batch_accounts")
@@ -2300,6 +2476,7 @@ def api_v1_import_commit_batch_accounts(req: ImportCommitBatchAccountsRequest) -
 
     results: List[Dict[str, Any]] = []
     total_committed = 0
+    all_committed_codes: List[str] = []
 
     with _LEDGER_WRITE_LOCK:
         mlm = MultiLedgerManager.get_instance()
@@ -2356,11 +2533,13 @@ def api_v1_import_commit_batch_accounts(req: ImportCommitBatchAccountsRequest) -
                 available_cash=cash_arg,
                 replace_existing=is_overwrite,
             )
+            _enforce_imported_holding_days(pm, clean_items)
             if not is_overwrite and acc.available_cash is not None:
                 pm.available_cash = round(max(0.0, float(acc.available_cash)), 2)
             pm.save_state()
             _invalidate_overview_cache(target_lid)
             total_committed += len(clean_items)
+            all_committed_codes.extend(it["fund_code"] for it in clean_items)
             results.append({
                 "account_name": acc_name,
                 "ledger_id": target_lid,
@@ -2374,6 +2553,9 @@ def api_v1_import_commit_batch_accounts(req: ImportCommitBatchAccountsRequest) -
     if not results:
         raise HTTPException(status_code=400, detail="没有有效的待写入分账基金记录")
 
+    if req.auto_sync_nav:
+        _trigger_background_holdings_nav_sync(all_committed_codes)
+
     return _sanitize_v1_payload({
         "applied": True,
         "committed_accounts": len(results),
@@ -2384,10 +2566,48 @@ def api_v1_import_commit_batch_accounts(req: ImportCommitBatchAccountsRequest) -
     })
 
 
+@app.post("/api/v1/import/ocr_batch_commit")
+def api_v1_import_ocr_batch_commit(req: ImportCommitBatchAccountsRequest) -> Dict[str, Any]:
+    """批量 OCR 分账提交契约别名（等价于 /api/v1/import/commit_batch_accounts）。"""
+    return api_v1_import_commit_batch_accounts(req)
+
+
+class BulkHoldingDaysRequest(BaseModel):
+    ledger_id: Optional[str] = None
+    apply_all_live: bool = False
+    fund_codes: Optional[List[str]] = None
+    only_under_days: Optional[int] = None
+    holding_days: Optional[int] = None
+    confirm_date: Optional[str] = None
+
+
+@app.post("/api/v1/holdings/bulk_holding_days")
+def api_v1_holdings_bulk_holding_days(req: BulkHoldingDaysRequest) -> Dict[str, Any]:
+    """批量校准持仓持有天数/份额确认日（写前自动冷备，严格零修改份额/市值/成本，实时失效概览缓存）。"""
+    with _LEDGER_WRITE_LOCK:
+        try:
+            res = holding_age_service.bulk_update_holding_days(
+                mlm=MultiLedgerManager.get_instance(),
+                ledger_id=req.ledger_id,
+                apply_all_live=bool(req.apply_all_live),
+                fund_codes=req.fund_codes,
+                only_under_days=req.only_under_days,
+                holding_days=req.holding_days,
+                confirm_date=req.confirm_date,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        _invalidate_overview_cache(None)
+        return _sanitize_v1_payload(res)
+
+
 class HoldingsReconcileRequest(BaseModel):
     ledger_id: Optional[str] = None
     updates: Any = []
     dry_run: bool = True
+    default_holding_days: Optional[int] = None
 
 
 class BatchDeleteHoldingsRequest(BaseModel):
@@ -2479,6 +2699,9 @@ def api_v1_holdings_reconcile(req: HoldingsReconcileRequest) -> Dict[str, Any]:
                         pass
                 if h_days is None and h_days_explicit is not None and str(h_days_explicit).strip() != "":
                     h_days = max(0, int(float(h_days_explicit)))
+                    buy_date_str = (today_dt - timedelta(days=h_days)).strftime("%Y-%m-%d")
+                if h_days is None and req.default_holding_days is not None:
+                    h_days = max(0, int(req.default_holding_days))
                     buy_date_str = (today_dt - timedelta(days=h_days)).strftime("%Y-%m-%d")
 
                 fname = str(upd.get("fund_name") or "").strip() or (str(getattr(curr, "fund_name", code)) if curr else code)
@@ -4458,6 +4681,69 @@ def api_v1_lakehouse_sync_daily(req: Optional[LakehouseSyncRequest] = None) -> D
             _EXTREME_CYCLE_CACHE.clear()
     _record_daily_forward_audit_snapshot()
     return _sanitize_v1_payload(res)
+
+
+class SyncHoldingsNavRequest(BaseModel):
+    ledger_id: Optional[str] = None
+    all_live_ledgers: bool = False
+    fund_codes: Optional[List[str]] = None
+    force: bool = False
+
+
+@app.post("/api/v1/lakehouse/sync_holdings_nav")
+def api_v1_lakehouse_sync_holdings_nav(req: Optional[SyncHoldingsNavRequest] = None) -> Dict[str, Any]:
+    """按需补齐当前账本/全部实盘账本/指定基金代码的本地真历史净值矩阵（不污染269公开精英种子）。"""
+    body = req if req is not None else SyncHoldingsNavRequest()
+    uhl = _load_user_holdings_lakehouse()
+    if uhl is None or not hasattr(uhl, "sync_user_holdings_nav_matrix"):
+        raise HTTPException(status_code=503, detail="user_holdings_lakehouse 模块暂不可用")
+
+    mlm = MultiLedgerManager.get_instance()
+    ledger_ids: List[str] = []
+    codes_ordered: List[str] = []
+    seen_codes: set = set()
+
+    def _add_code(raw_c: Any) -> None:
+        c = str(raw_c or "").strip()
+        if c.isdigit():
+            c = c.zfill(6)
+        if re.match(r"^\d{6}$", c) and c not in seen_codes:
+            seen_codes.add(c)
+            codes_ordered.append(c)
+
+    if body.fund_codes:
+        for c in body.fund_codes:
+            _add_code(c)
+        if body.ledger_id:
+            ledger_ids = [str(body.ledger_id).strip()]
+    elif body.all_live_ledgers:
+        ledger_ids = holding_age_service.select_target_ledgers(mlm, apply_all_live=True)
+        for lid in ledger_ids:
+            try:
+                pm = mlm.get_pm(lid)
+                for c in (getattr(pm, "holdings", None) or {}).keys():
+                    _add_code(c)
+            except Exception:
+                continue
+        if hasattr(uhl, "collect_all_live_ledger_codes"):
+            try:
+                for c in (uhl.collect_all_live_ledger_codes() or []):
+                    _add_code(c)
+            except Exception:
+                pass
+    else:
+        lid = str(body.ledger_id or "").strip() or str(mlm.get_active_ledger_id() or "").strip() or "main_live"
+        if lid != "main_live" and not mlm.get_ledger_meta(lid):
+            raise HTTPException(status_code=404, detail=f"账本不存在: {lid}")
+        ledger_ids = [lid]
+        pm = mlm.get_pm(lid)
+        for c in (getattr(pm, "holdings", None) or {}).keys():
+            _add_code(c)
+
+    sync_res = dict(uhl.sync_user_holdings_nav_matrix(codes_ordered, force=bool(body.force)) or {})
+    sync_res["ledger_ids"] = ledger_ids
+    _invalidate_overview_cache(None)
+    return _sanitize_v1_payload(sync_res)
 
 
 @app.post("/api/v1/quant/solve")
