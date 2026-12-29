@@ -203,7 +203,7 @@ impl Agy2Engine {
         match (m.as_str(), path) {
             ("GET", "/api/v1/health") => Ok(json!({
                 "status": "ok",
-                "version": "2.9.6",
+                "version": "2.9.7",
                 "engine": "rust_full_quant_core",
                 "fund_count": lh.meta.n_funds,
                 "latest_date": lh.meta.end_date,
@@ -574,6 +574,42 @@ impl Agy2Engine {
                 }
                 let is_degraded = !degraded_reasons.is_empty();
 
+                let hh_ctx = crate::advisory_diagnosis::build_household_context(
+                    &self.store,
+                    &lh,
+                    &book,
+                    &ledger.id,
+                    total_eq,
+                    &live_q,
+                );
+                let diag_holdings = crate::advisory_diagnosis::extract_diag_holdings(&h_items);
+                let account_diagnosis = crate::advisory_diagnosis::build_account_diagnosis(
+                    &lh,
+                    &crate::advisory_diagnosis::DiagnosisInput {
+                        scope: "sub_account".to_string(),
+                        ledger_id: ledger.id.clone(),
+                        ledger_name: ledger.name.clone(),
+                        as_of_date: today_d.format("%Y-%m-%d").to_string(),
+                        total_equity: total_eq,
+                        available_cash: ledger.available_cash,
+                        floating_pnl_pct: cum_pnl_pct,
+                        holdings: diag_holdings,
+                        household_context: Some(hh_ctx),
+                        under_7d_count,
+                        lock_partial_count: lock_c as usize,
+                        duplicate_count: 0,
+                        ac_dual_count: 0,
+                        ac_fee_waste_yuan: 0.0,
+                        funding_gap: 0.0,
+                        tail_count: 0,
+                        bull_votes: bull_c,
+                        neut_votes: neut_c,
+                        bear_votes: bear_c,
+                        valid_votes: valid_c,
+                        lag_trade_days,
+                    },
+                );
+
                 Ok(json!({
                     "ledger_id": ledger.id,
                     "total_equity": total_eq,
@@ -617,7 +653,8 @@ impl Agy2Engine {
                         "under_7d_count": under_7d_count,
                         "all_under_7d_placeholder": all_under_7d_placeholder
                     },
-                    "top_risk_alert": top_alert
+                    "top_risk_alert": top_alert,
+                    "account_diagnosis": account_diagnosis
                 }))
             }
 

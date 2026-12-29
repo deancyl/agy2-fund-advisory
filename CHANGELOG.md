@@ -1,5 +1,29 @@
 # Changelog
 
+## [v2.9.7] - 2026-12-29
+
+### 大白话一句话总结：彻底脱离 LLM，用 6 大经典量化理论 + 8 大行为金融学状态机，给每个分账户和家庭总账户配齐「极致精准的诊断 + 洞察人心的双语域劝诫」，并实现 Python 与安卓 Rust 离线端双端同构
+- **1. 拔除风险贡献算子（PCR）隐蔽退化坑，不再把纯债误判成高波动股基**：
+  - **大白话**：以前算组合风险占比时，只要持仓里有任意 1 只基金缺历史收益数据，整套真实协方差矩阵就会被丢弃，改用“代码以 0/1/5 开头就当 18% 高波动股基”的粗暴兜底——把国内大部分纯债基金也算成了高风险股基。现在改成**分资产类混合协方差**：有实测数据的用真数据，缺数据的按纯债/短债/黄金/红利/科技等真实大类先验补齐，并如实标注数据覆盖率与分散化比率，绝不胡算。
+  - **技术细节**：重构 `AGY2_FundAdvisory/portfolio_optimizer.py` 的 `calculate_portfolio_risk_contributions`（兼容原签名并新增可选 `asset_classes`），样本有效点 `>=5` 且方差 `>1e-12` 走样本协方差，缺失标的按资产类先验波动率 + 经验相关系数矩阵拼装并做对称化与 PSD 正定投影；所有分支补齐 `cov_coverage_pct`、`is_fallback`、`diversification_ratio`、`effective_n`、`vol_drag_annual_pct`，同时保持 `test_pcr_mathematical_sum_and_risk_guard` 完整通过。
+- **2. 统一无 LLM 深度诊断引擎：分账户看得见家庭总盘子，总账户一键透视跨户假分散**：
+  - **大白话**：以前首页、诊断、调仓、多账本总览各自说各的，而且多账本合并页只列数字不给诊断。现在全端接入统一的纯量化诊断引擎：
+    - **分账户**不再只靠名字猜定位，而是按实际股债金/海外持仓与波动率客观归类，如果“叫稳健但买成激进”会直接点破「名实背离」；同时引入「家庭总盘子上下文」，在激进子户回撤时能告诉你它在总资产里仅占多少、安全垫还剩多少。
+    - **总账户**合并算全盘风险预算、跨户重复基金与同基 A+C 双持每年白交的销售服务费，帮家庭资产从全局做减法。
+  - **技术细节**：新建 `AGY2_FundAdvisory/consolidated_service.py`（抽离多账本合并逻辑、新增跨户 A+C 年化费率估算与只读轻量 `build_household_context`，严禁触碰 `_OVERVIEW_CACHE_LOCK` 或慢速 IO）；新建 `AGY2_FundAdvisory/account_diagnosis_engine.py`（汇聚宏观估值、MPT 风险平价、技术拥挤、穿透排雷与微观摩擦、极端尾部与修复周期、数据透明度与实证背书 6 维证据，通过 4 级冲突仲裁只展开 Top 2 核心矛盾）；清除 `rebalance_narrative.py` 中的静默利率兜底（`1.54`/`4.50`）与 7 只硬编码债基白名单，并同步接入 `/api/v1/overview`、`/api/v1/rebalance`、`/api/v1/ledgers/consolidated` 与双份 `openapi_v1.json`。
+- **3. 洞察人心但不灌鸡汤：8 大行为金融学状态机 + 个人数据锚点 + 双语域自适应**：
+  - **大白话**：系统不再随机弹千人一面的静态鸡汤，而是根据你的真实盈亏、持有天数、集中度和市场位置，识别你此刻最容易踩的心理陷阱（如深亏地板恐慌、回本执念、追高 FOMO、未满 7 天频繁动念、QDII 跨时区焦虑等），把你自己的真实数字嵌进四段式劝诫（共情接住 → 数据破执 → 最小纪律 → 生活温度）。并且**同时做好两种语气**：深亏/锁仓焦虑时自动切「深度情绪缓冲」，常态/超买/调仓时自动切「80% 冷静剖析 + 20% 温和点睛」，你也可以随时在卡片上一键手动切换或关闭。
+  - **技术细节**：新增共享规则模板 `AGY2_FundAdvisory/advisory_rules_v1.json`（含 8 大行为状态机阈值、4 级冲突优先级及每状态双语域 `rational`/`empathic` 四段式槽位模板，按 `hash(trade_date, ledger_id, state)` 当日确定性稳定、跨日防重复）；前端新增 `CareToneMode = 'auto' | 'rational' | 'empathic'` 持久化与 `web/src/components/AccountDiagnosisCard.tsx`，接入 `HoldingsPage.tsx`（分户与合并总览）及 `RebalancePage.tsx`。
+- **4. Android Rust 离线核心双端同构（零紧凑包格式破坏）**：
+  - **大白话**：手机端断网离线时，也能享受同一套精准量化诊断与双语域劝诫，而且不需要重新折腾数据包格式；对于离线包里没有的前十大重仓股与基金经理任期，系统会坦诚标注离线略过，绝不编数。
+  - **技术细节**：新增 `mobile/agy2-core/src/advisory_diagnosis.rs` 通过 `include_str!` 编译期嵌入同一份 `advisory_rules_v1.json`，复用 `CompactLakehouse` 现有 `nav_f32`/`FundMeta`/`MacroSnapshot` 实现混合协方差 PCR/DR、客观聚类、8 大行为状态机与双语域 NLG，在 `router.rs`（`/api/v1/overview`）与 `ledger_store.rs`（`rebalance` / `consolidated`）挂载并显式标注 `offline_degraded_items`。
+
+#### 工程改动索引
+- 后端与共享规则：`AGY2_FundAdvisory/{advisory_rules_v1.json,account_diagnosis_engine.py,consolidated_service.py,portfolio_optimizer.py,rebalance_narrative.py,api_server.py}`、`docs/openapi_v1.json`、`AGY2_FundAdvisory/docs/openapi_v1.json`
+- 安卓 Rust 核心：`mobile/agy2-core/src/{advisory_diagnosis,lib,router,ledger_store}.rs`
+- 前端：`web/src/components/AccountDiagnosisCard.tsx`、`web/src/api/client.ts`、`web/src/utils/humanisticCare.ts`、`web/src/pages/{HoldingsPage,RebalancePage}.tsx`
+- 门禁与测试：`tests/test_account_diagnosis_engine.py`、`.github/workflows/ci-quality-gate.yml`
+
 ## [v2.9.6] - 2026-12-29
 
 ### 大白话一句话总结：修掉调仓清单「先买后卖」、资金池微小超买、单一押注二级债基、高风险/海外专户被强灌国内债基和 C→A 假 1 折费率 5 大隐患，并给每个账户配上「四维投顾文字研判 + 操作情境人文关怀语录」

@@ -1,4 +1,5 @@
 export type CareContext = 'loading' | 'idle_hold' | 'drawdown_empathy' | 'operation_rebalance';
+export type CareToneMode = 'auto' | 'rational' | 'empathic';
 
 export interface CareQuote {
   text: string;
@@ -7,6 +8,8 @@ export interface CareQuote {
 
 const CARE_STORAGE_KEY = 'agy2_humanistic_care_enabled';
 const CARE_EVENT_NAME = 'agy2:humanistic-care-changed';
+const CARE_TONE_STORAGE_KEY = 'agy2_care_tone_mode';
+const CARE_TONE_EVENT_NAME = 'agy2:care-tone-mode-changed';
 
 export const CARE_QUOTES: Record<CareContext, CareQuote[]> = {
   loading: [
@@ -100,4 +103,36 @@ export function subscribeHumanisticCare(listener: (enabled: boolean) => void): (
   };
   window.addEventListener(CARE_EVENT_NAME, handler);
   return () => window.removeEventListener(CARE_EVENT_NAME, handler);
+}
+
+function isValidCareToneMode(value: unknown): value is CareToneMode {
+  return value === 'auto' || value === 'rational' || value === 'empathic';
+}
+
+export function getCareToneMode(): CareToneMode {
+  try {
+    const raw = window.localStorage.getItem(CARE_TONE_STORAGE_KEY);
+    return isValidCareToneMode(raw) ? raw : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+export function setCareToneMode(mode: CareToneMode): void {
+  const safeMode: CareToneMode = isValidCareToneMode(mode) ? mode : 'auto';
+  try {
+    window.localStorage.setItem(CARE_TONE_STORAGE_KEY, safeMode);
+    window.dispatchEvent(new CustomEvent(CARE_TONE_EVENT_NAME, { detail: safeMode }));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function subscribeCareToneMode(listener: (mode: CareToneMode) => void): () => void {
+  const handler = (ev: Event) => {
+    const custom = ev as CustomEvent<CareToneMode>;
+    listener(isValidCareToneMode(custom.detail) ? custom.detail : getCareToneMode());
+  };
+  window.addEventListener(CARE_TONE_EVENT_NAME, handler);
+  return () => window.removeEventListener(CARE_TONE_EVENT_NAME, handler);
 }

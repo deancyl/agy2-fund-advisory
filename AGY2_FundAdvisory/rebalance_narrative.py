@@ -304,18 +304,33 @@ def build_rebalance_advisory_narrative(
     c_to_a_opportunities: List[Dict[str, Any]],
     goal_comparison: Optional[Dict[str, Any]] = None,
     holding_age_advisory: Optional[Dict[str, Any]] = None,
+    household_context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
-    生成令人信服的多维调仓文字分析建议 + 操作级人文关怀语录。
+    生成令人信服的多维调仓文字分析建议 + 操作级人文关怀语录 + 统一账户诊断。
     """
     profile = infer_account_profile_readonly(ledger_id, ledger_name, tier, holdings, pm=pm)
     macro = _load_macro_snapshot()
     metrics = macro.get("metrics") if isinstance(macro.get("metrics"), dict) else {}
 
-    # ── 1. 宏观与利率面（含 PE-TTM / ERP 口径一致性防呆校验）────────
-    cn10y = float(metrics.get("cn_yield_10y") or snap.get("cgb_10y_yield") or 1.54)
-    us10y = float(metrics.get("us_yield_10y") or 4.50)
-    spread_bp = float(metrics.get("cn_us_spread_bp") or round((cn10y - us10y) * 100.0, 1))
+    def _opt_float(v: Any) -> Optional[float]:
+        if v is None:
+            return None
+        try:
+            f = float(v)
+            return f if math.isfinite(f) else None
+        except Exception:
+            return None
+
+    # ── 1. 宏观与利率面（绝不静默编造 1.54 / 4.50，缺失诚实标注 macro_data_fallback）────
+    cn10y = _opt_float(metrics.get("cn_yield_10y"))
+    if cn10y is None:
+        cn10y = _opt_float(snap.get("cgb_10y_yield"))
+    us10y = _opt_float(metrics.get("us_yield_10y"))
+    spread_bp = _opt_float(metrics.get("cn_us_spread_bp"))
+    if spread_bp is None and cn10y is not None and us10y is not None:
+        spread_bp = round((cn10y - us10y) * 100.0, 1)
+    macro_data_fallback = (cn10y is None and us10y is None)
     pmi = metrics.get("pmi")
     m1_m2 = metrics.get("m1_m2_scissors")
     fx_res = metrics.get("fx_reserves_usd_100m")
@@ -339,7 +354,13 @@ def build_rebalance_advisory_narrative(
             "研判以利率周期与组合自身风控约束为主。"
         )
 
-    macro_bits = [f"10Y国债收益率 {cn10y:.2f}%、中美利差 {spread_bp:+.0f}bp"]
+    macro_bits: List[str] = []
+    if cn10y is not None:
+        macro_bits.append(f"10Y国债收益率 {cn10y:.2f}%")
+    if spread_bp is not None:
+        macro_bits.append(f"中美利差 {spread_bp:+.0f}bp")
+    elif us10y is not None:
+        macro_bits.append(f"10Y美债收益率 {us10y:.2f}%")
     if pmi is not None:
         pmi_f = float(pmi)
         macro_bits.append(f"制造业PMI {pmi_f:.1f}（{'荣枯线上扩张' if pmi_f >= 50.0 else '荣枯线下温和磨底'}）")
@@ -347,16 +368,20 @@ def build_rebalance_advisory_narrative(
         macro_bits.append(f"M1-M2剪刀差 {float(m1_m2):+.1f}%")
     if fx_res is not None:
         macro_bits.append(f"外汇储备 ${float(fx_res)/10000.0:.2f}万亿")
-    macro_stance = (
-        "低利率环境下纯债票息与防守垫价值突出，但中美倒挂与景气磨底阶段权益波动仍高，组合需坚持攻守有度、不追高不裸奔。"
-        if cn10y < 2.2
-        else "无风险利率处于常态区间，股债资产宜按风险预算动态再平衡。"
-    )
-    if valuation_data_warning:
-        macro_text = f"{'，'.join(macro_bits)}。{macro_stance}（{valuation_data_warning}）"
+
+    if macro_data_fallback and not macro_bits:
+        macro_text = "本地宏观利率快照暂缺（已诚实降级，未编造默认利率），本次研判以组合自身风险预算、资产比例与再平衡纪律作为核心依据。"
     else:
-        erp_str = f"，沪深300 ERP 约 {float(macro_erp):.2f}%" if macro_erp is not None else ""
-        macro_text = f"{'，'.join(macro_bits)}{erp_str}。{macro_stance}"
+        macro_stance = (
+            "低利率环境下纯债票息与防守垫价值突出，但中美倒挂与景气磨底阶段权益波动仍高，组合需坚持攻守有度、不追高不裸奔。"
+            if (cn10y is not None and cn10y < 2.2)
+            else "股债资产宜结合无风险利率与组合自身风险预算动态再平衡。"
+        )
+        if valuation_data_warning:
+            macro_text = f"{'，'.join(macro_bits)}。{macro_stance}（{valuation_data_warning}）"
+        else:
+            erp_str = f"，沪深300 ERP 约 {float(macro_erp):.2f}%" if macro_erp is not None else ""
+            macro_text = f"{'，'.join(macro_bits)}{erp_str}。{macro_stance}"
 
     # ── 2. 量化理论与风险平价面 ────────────────────────────────────
     actionable_all = (
@@ -366,12 +391,27 @@ def build_rebalance_advisory_narrative(
     )
     sell_items = [it for it in actionable_all if float(it.get("diff_amount") or 0.0) < -1e-4]
     buy_items = [it for it in actionable_all if float(it.get("diff_amount") or 0.0) > 1e-4]
-    bond_buy_codes = [
-        str(it.get("fund_code") or "")
-        for it in buy_items
-        if any(k in str(it.get("fund_name") or "") for k in ("债", "纯债", "短债", "利率"))
-        or str(it.get("fund_code") or "") in ("006668", "016717", "007901", "003407", "006043", "007540", "002351")
-    ]
+
+    def _is_pure_bond_item(item: Dict[str, Any]) -> bool:
+        code = str(item.get("fund_code") or "").strip().zfill(6)
+        fname = str(item.get("fund_name") or "")
+        cls_name = ""
+        if pm is not None and hasattr(pm, "classify_fund_asset_class"):
+            try:
+                cls_name = str(pm.classify_fund_asset_class(code, fname) or "")
+            except Exception:
+                cls_name = ""
+        if not cls_name:
+            try:
+                from lookthrough_analyzer import LookthroughAnalyzerMixin
+                cls_name = str(LookthroughAnalyzerMixin.classify_fund_asset_class(code, fname) or "")
+            except Exception:
+                cls_name = ""
+        if cls_name in ("纯债固收", "短债", "货币现金"):
+            return True
+        return any(k in fname for k in ("纯债", "短债", "利率债", "国债", "信用债")) and "可转债" not in fname
+
+    bond_buy_codes = [str(it.get("fund_code") or "") for it in buy_items if _is_pure_bond_item(it)]
     quant_parts = [
         f"组合当前权益约 {profile['equity_pct']:.1f}%、固收约 {profile['bond_pct']:.1f}%、黄金约 {profile['gold_pct']:.1f}%",
         f"单基最大占比 {profile['top1_weight_pct']:.1f}%（有效持仓数 {profile['effective_n']:.1f} 只，HHI={profile['hhi']:.3f}）",
@@ -491,10 +531,32 @@ def build_rebalance_advisory_narrative(
         has_c_to_a_switch=bool(grouped.get("c_items")),
     )
 
+    # 挂载统一确定性账户诊断（保留原有 4 pillars 与 mandate 100% 向后兼容）
+    avail_cash = float(getattr(pm, "available_cash", 0.0) or 0.0) if pm is not None else 0.0
+    in_transit_cash = float(getattr(pm, "in_transit_cash", 0.0) or 0.0) if pm is not None else 0.0
+    account_diagnosis = None
+    try:
+        from account_diagnosis_engine import build_account_diagnosis
+        account_diagnosis = build_account_diagnosis(
+            scope="sub_account",
+            ledger_id=ledger_id,
+            ledger_name=ledger_name,
+            holdings=holdings,
+            available_cash=avail_cash,
+            in_transit_cash=in_transit_cash,
+            macro_snapshot=macro,
+            household_context=household_context,
+            holding_age_advisory=holding_age_advisory,
+            funding_summary=funding_summary,
+        )
+    except Exception:
+        account_diagnosis = None
+
     return {
         "executive_summary": exec_summary,
         "account_profile": profile,
         "valuation_data_warning": valuation_data_warning,
+        "macro_data_fallback": macro_data_fallback,
         "pillars": [
             {"key": "macro_rates", "title": "宏观与利率面", "content": macro_text},
             {"key": "quant_risk", "title": "量化与风险平价面", "content": quant_text},
@@ -503,4 +565,5 @@ def build_rebalance_advisory_narrative(
         ],
         "humanistic_care": care,
         "operation_care_quote": care,
+        "account_diagnosis": account_diagnosis,
     }

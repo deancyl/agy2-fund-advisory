@@ -41,6 +41,7 @@ import { QuickAddHoldingModal } from '../components/QuickAddHoldingModal';
 import { BulkHoldingDaysModal } from '../components/BulkHoldingDaysModal';
 import { NumericInput } from '../components/NumericInput';
 import { HumanisticQuote } from '../components/HumanisticQuote';
+import { AccountDiagnosisCard } from '../components/AccountDiagnosisCard';
 import { PrivateFourDimAuditCard } from '../components/PrivateFourDimAuditCard';
 import { exportFileNativeOrWeb } from '../utils/androidNative';
 
@@ -717,6 +718,15 @@ export function HoldingsPage() {
           {/* 低谷期人文温情守护（仅当日大跌 <= -2% 或累计深亏 <= -8% 时条件浮现，平稳/红盘日零干扰） */}
           {((overview?.today_est_pnl_pct ?? 0) <= -2.0 || (overview?.cumulative_pnl_pct ?? 0) <= -8.0) && (
             <HumanisticQuote context="drawdown_empathy" allowRefresh />
+          )}
+
+          {/* 分账户深度诊断（复用已有 overview 状态，不额外发起请求） */}
+          {overview?.account_diagnosis && (
+            <AccountDiagnosisCard
+              diagnosis={overview.account_diagnosis}
+              scopeLabel="当前分账户深度诊断"
+              compact
+            />
           )}
 
           {/* 未满7天持有天数快捷校准引导条（解决截图导入无买入日导致的批量锁仓痛点） */}
@@ -2137,6 +2147,13 @@ export function HoldingsPage() {
                   <div className="text-[11px] text-slate-400 mt-0.5">跨户重复基金 / 同基 A+C 双持</div>
                 </div>
               </section>
+
+              {consolidated.account_diagnosis && (
+                <AccountDiagnosisCard
+                  diagnosis={consolidated.account_diagnosis}
+                  scopeLabel="家庭总账户全局诊断"
+                />
+              )}
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 <section className="inst-panel rounded-lg overflow-hidden">

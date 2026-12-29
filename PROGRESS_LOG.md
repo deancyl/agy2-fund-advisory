@@ -1,12 +1,14 @@
 # Wind 量化投顾系统持续进化日志 (PROGRESS_LOG.md)
 
 ## 世代版本概览
-- 当前版本：**v2.9.6 (调仓四项根治修复 × 多维投顾文字分析建议 × 操作级人文关怀语录)**
+- 当前版本：**v2.9.7 (无 LLM 分账户/总账户精准量化诊断 × 8 大行为金融学双语域劝诫 × Python/Rust 双端同构)**
 - 最新进展（2026-12-29）：
-  - **调仓核心逻辑与安全四项根治**：① 消除 `strategy_bridge.py` 资金池 `(¥1, ¥10]` 裁剪死区并实现全局严格「先卖后买」排序与 `cheat_sheet_text` 段落换行保留；② 清理 `api_server.py` 全部硬编码单一二级债基锚点及漏传 `pm/tier` 调用，修正二级债基品类误标，落地湖仓开放申购/无限额/无锁定期「中短债 + 利率纯债」双核补债分散（Python + Android Rust 双端对齐，且 Rust `existing_bond` 增补锁定期与暂停申购校验）；③ 优化 `_target_weights_for_ledger` 专户与高档位（C4/C5）单基超配资金流向，纯海外/QDII 及高弹性主题专户不再无条件向国内债基倾倒；④ C→A 换仓接入 `fund_trading_rules.parquet` 真实申购费率与销售服务费精算（实测回本 >12 个月自动拦截，并提示银行非 1 折原价与在途踏空风险），修复 `RebalancePage.tsx` 拦截理由字段映射 Bug。
-  - **多维文字分析建议与操作级人文关怀**：新增 `AGY2_FundAdvisory/rebalance_narrative.py`，为 `/api/v1/rebalance` 注入 4 维结构化投顾研判 `advisory_narrative`（宏观利率面含沪深 300 异常 PE/ERP 口径防呆降权、量化风险平价面、基本面费率侦测面、消息面与 15:00 尾盘/QDII 纪律）及 5 类操作情境语录 `operation_care_quote`（同步展示于前端有操作态卡片与 `cheat_sheet_text` 末尾）。
-  - **门禁验证**：新增 `tests/test_rebalance_audit_fixes.py` 并合入 CI；4/4 只读哈希、38 项 Python 测试、Web 构建（0 error）与 Android Rust 实包 15/15 测试全绿。
+  - **P0 精准量化底座修复与领域抽离**：重构 `portfolio_optimizer.py` 的 `calculate_portfolio_risk_contributions` 为资产类混合协方差 + PSD 正定投影（根治单基缺数导致全组合协方差退化及纯债误判为 18% 高波权益的 Bug），补齐 `cov_coverage_pct` / `is_fallback` / `diversification_ratio` / `effective_n` / `vol_drag_annual_pct`；新建 `consolidated_service.py` 抽离多账本合并领域服务（含跨户 A+C 年化白交费估算）及只读轻量 `build_household_context`；清除 `rebalance_narrative.py` 中的 `1.54`/`4.50` 静默利率兜底与 7 只硬编码债基白名单。
+  - **P1 统一无 LLM 账户诊断引擎与双语域前端**：落地双端共享规则集 `advisory_rules_v1.json` 与 `account_diagnosis_engine.py`，汇聚 6 维量化证据图谱、客观持仓聚类与名实背离检测、家庭总盘子跨层视角、4 级冲突仲裁（Top 2 核心矛盾）及 8 大行为金融学状态机；原生输出带个人数据锚点的四段式双语域劝诫（`rational` 80% 冷静剖析+20%温和点睛 / `empathic` 深度情绪缓冲 / `auto` 情境自适应）。全量接入 `/api/v1/overview`、`/api/v1/rebalance`、`/api/v1/ledgers/consolidated`、双份 `openapi_v1.json` 及前端 `AccountDiagnosisCard.tsx`（分户、总户、调仓三处联动）。
+  - **P2 Android Rust 离线核心同构与回归固化**：新增 `mobile/agy2-core/src/advisory_diagnosis.rs` 编译期嵌入同一份 `advisory_rules_v1.json`，在现有 `CompactLakehouse` 上零格式破坏实现离线 PCR/DR、客观聚类、行为状态机与双语域劝诫（显式标注 `offline_degraded_items`）；新增 `tests/test_account_diagnosis_engine.py` 并合入 CI。
+  - **门禁验证**：4/4 只读红线 SHA-256、20 项 Python 核心回归、`web/` 生产构建（0 error）与 Android Rust 真紧凑包 19/19 测试全绿。
 - 历史版本基线：
+  - **v2.9.6**（2026-12-29）：调仓四项根治修复（消除 `(¥1, ¥10]` 裁剪死区与全局先卖后买、双核纯债锚点分散、高风险/纯海外专户免硬塞国内债、C→A 真实交易规则费率回本精算）× 4 维投顾文字研判 `rebalance_narrative.py` × 操作级人文关怀语录。
   - **v2.9.5**（2026-12-28）：实盘持仓扩展净值湖仓 100% 覆盖根治（`user_holdings_lakehouse.py`）× 批量持有天数校准全链路三端升级（`holding_age_service.py` + `BulkHoldingDaysModal` + Rust 对齐）。
   - **v2.9.4**（2026-12-25）：真实持仓四维回检闭环 × OCR 批量去重提速 × 买方交易安全硬闸门 × 双轨风控与 Android Rust 同步。
   - **v2.9.3**（2026-12-24）：全量静态审计复核修复（Docker 探针/RFC1918/构建瘦身/DuckDB 与 SQLite 句柄/原子写盘/前端按需分包）。

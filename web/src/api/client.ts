@@ -159,6 +159,89 @@ export interface ConsolidatedLedgersResponse {
       floating_pnl: number;
     }>;
   }>;
+  account_diagnosis?: AccountDiagnosis | null;
+}
+
+export interface DiagnosisProfile {
+  objective_role?: string;
+  declared_hint?: string;
+  name_reality_mismatch?: boolean;
+  mismatch_explanation?: string;
+  equity_pct?: number;
+  bond_pct?: number;
+  gold_pct?: number;
+  overseas_pct?: number;
+  cash_pct?: number;
+}
+
+export interface HouseholdContext {
+  available?: boolean;
+  account_share_of_total_pct?: number;
+  household_defense_pad_pct?: number;
+  household_equity_pct?: number;
+  cross_layer_note?: string;
+}
+
+export interface DiagnosisRiskMetrics {
+  portfolio_vol_annual?: number;
+  max_risk_asset?: string;
+  max_risk_pcr?: number;
+  diversification_ratio?: number;
+  effective_n?: number;
+  vol_drag_annual_pct?: number;
+  cov_coverage_pct?: number;
+  is_fallback?: boolean;
+}
+
+export interface DiagnosisPillar {
+  key: string;
+  title: string;
+  signal?: 'neutral' | 'bullish' | 'cautious' | 'degraded' | string;
+  summary?: string;
+  metrics?: Record<string, unknown>;
+}
+
+export interface DiagnosisConflict {
+  priority?: number;
+  code?: string;
+  headline?: string;
+  action_verdict?: string;
+}
+
+export interface CareVariant {
+  tag?: string;
+  empathy?: string;
+  data_anchor?: string;
+  micro_discipline?: string;
+  life_grounding?: string;
+  full_text?: string;
+}
+
+export interface BehavioralDiagnosis {
+  primary_state?: string;
+  primary_label?: string;
+  triggered_states?: string[];
+  recommended_tone?: 'rational' | 'empathic' | string;
+  tone_reason?: string;
+  care_variants?: {
+    rational?: CareVariant;
+    empathic?: CareVariant;
+    [key: string]: CareVariant | undefined;
+  };
+}
+
+export interface AccountDiagnosis {
+  schema_version?: string;
+  scope?: 'sub_account' | 'consolidated' | string;
+  as_of_date?: string;
+  profile?: DiagnosisProfile;
+  household_context?: HouseholdContext | null;
+  risk_metrics?: DiagnosisRiskMetrics;
+  six_pillars?: DiagnosisPillar[];
+  top_conflicts?: DiagnosisConflict[];
+  behavioral_diagnosis?: BehavioralDiagnosis;
+  executive_summary?: string;
+  offline_degraded_items?: string[];
 }
 
 export interface IndexQuote {
@@ -217,6 +300,7 @@ export interface OverviewResponse {
     title: string;
     action: string;
   } | null;
+  account_diagnosis?: AccountDiagnosis | null;
 }
 
 export interface QuantModelMeta {
@@ -1261,6 +1345,7 @@ export interface RebalanceAdvisoryNarrative {
   valuation_data_warning?: string;
   pillars: RebalanceNarrativePillar[];
   humanistic_care?: RebalanceHumanisticCare;
+  account_diagnosis?: AccountDiagnosis | null;
 }
 
 export interface RebalanceResponse {
@@ -1272,6 +1357,7 @@ export interface RebalanceResponse {
   is_empty: boolean;
   holding_age_advisory?: HoldingAgeAdvisory | null;
   advisory_narrative?: RebalanceAdvisoryNarrative | null;
+  account_diagnosis?: AccountDiagnosis | null;
   humanistic_care?: RebalanceHumanisticCare | null;
   operation_care_quote?: RebalanceHumanisticCare | null;
   goal_comparison?: {

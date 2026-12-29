@@ -2473,6 +2473,46 @@ pub fn build_rebalance_plan(
         Value::Null
     };
 
+    let diag_holdings = crate::advisory_diagnosis::extract_diag_holdings(holding_items);
+    let total_mv_diag: f64 = diag_holdings.iter().map(|h| h.market_value).sum();
+    let total_cost_diag: f64 = holding_items
+        .iter()
+        .map(|h| h["shares"].as_f64().unwrap_or(0.0) * h["cost_price"].as_f64().unwrap_or(0.0))
+        .sum();
+    let reb_pnl_pct = if total_cost_diag > 1e-6 {
+        round2((total_mv_diag - total_cost_diag) / total_cost_diag * 100.0)
+    } else {
+        0.0
+    };
+    let lock_partial_cnt = diag_holdings.iter().filter(|h| h.is_lock_partial).count();
+    let today_str = Local::now().format("%Y-%m-%d").to_string();
+    let account_diagnosis = crate::advisory_diagnosis::build_account_diagnosis(
+        lh,
+        &crate::advisory_diagnosis::DiagnosisInput {
+            scope: "sub_account".to_string(),
+            ledger_id: ledger.id.clone(),
+            ledger_name: ledger.name.clone(),
+            as_of_date: today_str,
+            total_equity,
+            available_cash: avail_cash_clean,
+            floating_pnl_pct: reb_pnl_pct,
+            holdings: diag_holdings,
+            household_context: None,
+            under_7d_count: under_7d_cnt,
+            lock_partial_count: lock_partial_cnt,
+            duplicate_count: 0,
+            ac_dual_count: c_replace_items.len(),
+            ac_fee_waste_yuan: 0.0,
+            funding_gap,
+            tail_count: tail_items.len(),
+            bull_votes: 0,
+            neut_votes: 0,
+            bear_votes: 0,
+            valid_votes: 0,
+            lag_trade_days: 0,
+        },
+    );
+
     json!({
         "ledger_id": ledger.id,
         "tier": blueprint["risk_level"],
@@ -2515,7 +2555,8 @@ pub fn build_rebalance_plan(
         },
         "quota_split_plans": quota_splits,
         "cheat_sheet_lines": lines,
-        "cheat_sheet_text": lines.join("\n")
+        "cheat_sheet_text": lines.join("\n"),
+        "account_diagnosis": account_diagnosis
     })
 }
 
@@ -3510,6 +3551,43 @@ pub fn build_consolidated_ledgers_summary(
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
+    let ac_fee_waste_yuan: f64 = ac_dual_pairs
+        .iter()
+        .map(|p| p["c_market_value"].as_f64().unwrap_or(0.0) * 0.004)
+        .sum();
+    let today_d = Local::now().date_naive();
+    let under_7d_total: usize = selected
+        .iter()
+        .map(|l| compute_ledger_holding_age_stats(l, today_d).1)
+        .sum();
+    let cons_diag_holdings = crate::advisory_diagnosis::extract_diag_holdings(&holdings_out);
+    let account_diagnosis = crate::advisory_diagnosis::build_account_diagnosis(
+        lh,
+        &crate::advisory_diagnosis::DiagnosisInput {
+            scope: "consolidated".to_string(),
+            ledger_id: "consolidated".to_string(),
+            ledger_name: "家庭总账户".to_string(),
+            as_of_date: today_d.format("%Y-%m-%d").to_string(),
+            total_equity,
+            available_cash: total_available_cash,
+            floating_pnl_pct: total_pnl_pct,
+            holdings: cons_diag_holdings,
+            household_context: None,
+            under_7d_count: under_7d_total,
+            lock_partial_count: 0,
+            duplicate_count: duplicate_funds.len(),
+            ac_dual_count: ac_dual_pairs.len(),
+            ac_fee_waste_yuan: round2(ac_fee_waste_yuan),
+            funding_gap: 0.0,
+            tail_count: 0,
+            bull_votes: 0,
+            neut_votes: 0,
+            bear_votes: 0,
+            valid_votes: 0,
+            lag_trade_days: 0,
+        },
+    );
+
     json!({
         "readonly": true,
         "ledger_count": selected.len(),
@@ -3525,6 +3603,7 @@ pub fn build_consolidated_ledgers_summary(
         "duplicate_funds": duplicate_funds,
         "ac_dual_pairs": ac_dual_pairs,
         "ledger_breakdown": ledger_breakdown,
-        "holdings": holdings_out
+        "holdings": holdings_out,
+        "account_diagnosis": account_diagnosis
     })
 }

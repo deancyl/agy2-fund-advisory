@@ -3,6 +3,7 @@ import { Copy, Check, RefreshCw, ChevronDown, ChevronRight, CalendarClock, Coins
 import { api, type CutoffQuickBriefResponse, type DividendAdviceResponse, type RebalanceItem, type RebalanceResponse } from '../api/client';
 import { useWorkbench } from '../context/WorkbenchContext';
 import { HumanisticQuote } from '../components/HumanisticQuote';
+import { AccountDiagnosisCard } from '../components/AccountDiagnosisCard';
 import { isHumanisticCareEnabled, subscribeHumanisticCare } from '../utils/humanisticCare';
 import { NumericInput } from '../components/NumericInput';
 import { BulkHoldingDaysModal } from '../components/BulkHoldingDaysModal';
@@ -639,8 +640,31 @@ export function RebalancePage() {
         </div>
       )}
 
-      {/* 2.8 多维调仓文字分析建议 + 针对操作的人文关怀语录 */}
-      {data?.advisory_narrative && (
+      {/* 2.8 统一多维调仓诊断（含双语域切换与 6 维精准证据，兼容保留旧版 advisory_narrative / operation_care_quote 回退） */}
+      {(data?.account_diagnosis || data?.advisory_narrative?.account_diagnosis) ? (
+        <div className="space-y-2.5" data-testid="rebalance-account-diagnosis-wrapper">
+          <AccountDiagnosisCard
+            diagnosis={data?.account_diagnosis || data?.advisory_narrative?.account_diagnosis}
+            scopeLabel="首席投顾多维调仓诊断"
+          />
+          {data?.advisory_narrative?.valuation_data_warning && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-900 leading-relaxed">
+              {data.advisory_narrative.valuation_data_warning}
+            </div>
+          )}
+          {data?.advisory_narrative?.account_profile?.tier_mismatch && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50/55 px-3 py-2 text-[11px] text-amber-900 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                风险等级参考：当前 {data.advisory_narrative.account_profile.current_tier} · 建议对比参考{' '}
+                <strong>{data.advisory_narrative.account_profile.recommended_reference_tier}</strong>（只读未改动）
+              </span>
+              {data.advisory_narrative.account_profile.tier_tip && (
+                <span className="text-amber-800/90">{data.advisory_narrative.account_profile.tier_tip}</span>
+              )}
+            </div>
+          )}
+        </div>
+      ) : data?.advisory_narrative ? (
         <section
           data-testid="rebalance-advisory-narrative"
           className="inst-panel rounded-xl overflow-hidden text-xs"
@@ -705,12 +729,15 @@ export function RebalancePage() {
               )}
           </div>
         </section>
-      )}
-      {!data?.advisory_narrative && actionableList.length > 0 && careEnabled && (
-        <div className="px-1">
-          <HumanisticQuote context="operation_rebalance" allowRefresh />
-        </div>
-      )}
+      ) : null}
+      {!(data?.account_diagnosis || data?.advisory_narrative?.account_diagnosis) &&
+        !data?.advisory_narrative &&
+        actionableList.length > 0 &&
+        careEnabled && (
+          <div className="px-1">
+            <HumanisticQuote context="operation_rebalance" allowRefresh />
+          </div>
+        )}
 
       {/* 2.9 7天持有期拦截诊断引导卡（紧贴执行清单上方，一键校准解锁真实调仓建议） */}
       {showAgeAdvisory && ageAdvisory && (

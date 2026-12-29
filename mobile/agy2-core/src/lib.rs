@@ -1,3 +1,4 @@
+pub mod advisory_diagnosis;
 pub mod briefing;
 pub mod compact_bundle;
 pub mod ledger_store;

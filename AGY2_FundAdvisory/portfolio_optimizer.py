@@ -12,6 +12,7 @@
 
 import datetime
 import hashlib
+import json
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -2221,47 +2222,240 @@ def execute_market_optimization_flow(
 
 
 
+_ADVISORY_RULES_CACHE: Optional[Dict[str, Any]] = None
+
+
+def _load_advisory_rules_for_optimizer() -> Dict[str, Any]:
+    global _ADVISORY_RULES_CACHE
+    if _ADVISORY_RULES_CACHE is not None:
+        return _ADVISORY_RULES_CACHE
+    rules_path = Path(__file__).resolve().parent / "advisory_rules_v1.json"
+    try:
+        if rules_path.exists():
+            _ADVISORY_RULES_CACHE = json.loads(rules_path.read_text(encoding="utf-8"))
+            return _ADVISORY_RULES_CACHE
+    except Exception:
+        pass
+    _ADVISORY_RULES_CACHE = {}
+    return _ADVISORY_RULES_CACHE
+
+
+def _resolve_prior_bucket_and_vol(
+    code: str,
+    explicit_asset_class: Optional[str],
+    rules: Dict[str, Any],
+) -> tuple:
+    """返回 (bucket, broad_group, annual_vol_decimal)。"""
+    vol_priors = rules.get("asset_vol_priors") or {
+        "money": 0.005,
+        "short_bond": 0.012,
+        "pure_bond": 0.028,
+        "fixed_income_plus": 0.065,
+        "gold": 0.145,
+        "equity_dividend": 0.140,
+        "equity_broad": 0.200,
+        "equity_tech_theme": 0.260,
+        "overseas_equity": 0.220,
+        "commodity": 0.220,
+    }
+    cls_to_bucket = rules.get("asset_class_to_bucket") or {}
+    bucket_to_group = rules.get("bucket_to_broad_group") or {}
+
+    use_fine_equity = explicit_asset_class is not None and str(explicit_asset_class).strip() != ""
+    raw_cls = str(explicit_asset_class or "").strip()
+
+    if not raw_cls:
+        try:
+            from lookthrough_analyzer import LookthroughAnalyzerMixin
+            raw_cls = str(LookthroughAnalyzerMixin.classify_fund_asset_class(code) or "").strip()
+        except Exception:
+            raw_cls = ""
+
+    bucket = ""
+    if raw_cls in vol_priors:
+        bucket = raw_cls
+    elif raw_cls in cls_to_bucket:
+        bucket = str(cls_to_bucket[raw_cls])
+    else:
+        low = raw_cls.lower()
+        if any(k in raw_cls for k in ("货币", "现金")):
+            bucket = "money"
+        elif any(k in raw_cls for k in ("短债", "中短债")):
+            bucket = "short_bond"
+        elif any(k in raw_cls for k in ("纯债", "利率债", "国债", "信用债")) or ("债" in raw_cls and "转债" not in raw_cls and "固收+" not in raw_cls):
+            bucket = "pure_bond"
+        elif any(k in raw_cls for k in ("固收+", "稳健FOF", "二级债", "偏债")):
+            bucket = "fixed_income_plus"
+        elif any(k in raw_cls for k in ("黄金", "贵金属")):
+            bucket = "gold"
+        elif any(k in raw_cls for k in ("红利", "高股息", "低波")):
+            bucket = "equity_dividend"
+        elif any(k in raw_cls for k in ("海外", "美股", "QDII", "港股", "纳斯达克", "标普")) or "qdii" in low:
+            bucket = "overseas_equity"
+        elif any(k in raw_cls for k in ("科技", "主题", "芯片", "半导体", "AI", "算力", "中小盘", "创业板", "科创")):
+            bucket = "equity_tech_theme"
+        elif any(k in raw_cls for k in ("商品", "资源", "有色", "能源")):
+            bucket = "commodity"
+        else:
+            bucket = "equity_broad"
+
+    # 当调用方未显式传入细类映射时，非防御权益统一落入 equity_broad 先验（20%），
+    # 既彻底杜绝纯债/短债/货币被误判为高波权益，又保证无标注纯权益组合 PCR 分布与以损定仓护栏一致。
+    if not use_fine_equity and bucket in ("equity_dividend", "equity_tech_theme", "overseas_equity", "commodity"):
+        vol_ann = float(vol_priors.get("equity_broad", 0.200))
+        broad_group = "equity"
+    else:
+        vol_ann = float(vol_priors.get(bucket, 0.200))
+        broad_group = str(bucket_to_group.get(bucket, "equity"))
+
+    return bucket, broad_group, max(vol_ann, 0.002)
+
+
+def _pair_prior_corr(g_i: str, g_j: str, rules: Dict[str, Any]) -> float:
+    corr_cfg = rules.get("asset_corr_matrix") or {}
+    if g_i == g_j:
+        return float(corr_cfg.get("same_broad_group", 0.65))
+    pair = {g_i, g_j}
+    if pair == {"equity", "bond"}:
+        return float(corr_cfg.get("equity_bond", -0.10))
+    if pair == {"equity", "gold"}:
+        return float(corr_cfg.get("equity_gold", 0.05))
+    if pair == {"bond", "gold"}:
+        return float(corr_cfg.get("bond_gold", 0.15))
+    if pair == {"equity", "overseas"}:
+        return float(corr_cfg.get("equity_overseas", 0.35))
+    if pair == {"overseas", "bond"}:
+        return float(corr_cfg.get("overseas_bond", -0.05))
+    if pair == {"overseas", "gold"}:
+        return float(corr_cfg.get("overseas_gold", 0.10))
+    return float(corr_cfg.get("default_cross", 0.25))
+
+
 def calculate_portfolio_risk_contributions(
     weights: Dict[str, float],
     cov_matrix: Optional[Union[np.ndarray, pd.DataFrame]] = None,
-    returns_df: Optional[pd.DataFrame] = None
+    returns_df: Optional[pd.DataFrame] = None,
+    asset_classes: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """
     计算投资组合各项资产的风险贡献度占比 (PCR %, Percent Risk Contribution)
     严格遵循数学公式：PCR_i = (w_i * (Sigma * w)_i) / (w^T * Sigma * w) * 100%
     严格保证 sum(PCR_i) == 100.0%
+
+    支持混合协方差估计（Hybrid Covariance）：
+    - 实测日收益有效样本 >= 5 且方差 > 1e-12 的标的采用真实样本协方差；
+    - 缺失标的按资产类先验波动率 + 经验相关系数矩阵填充，拼装后做对称化与 PSD 正定投影；
+    - 输出 cov_coverage_pct / is_fallback / diversification_ratio / effective_n / vol_drag_annual_pct。
     """
-    valid_items = {str(k).strip(): float(v) for k, v in weights.items() if float(v) > 1e-6}
+    valid_items = {str(k).strip(): float(v) for k, v in (weights or {}).items() if float(v) > 1e-6}
     if not valid_items:
-        return {"pcr": {}, "total_pcr": 100.0, "is_risk_concentrated": False, "risk_budget_warning": "", "portfolio_vol_annual": 0.0}
+        return {
+            "pcr": {},
+            "total_pcr": 100.0,
+            "max_risk_asset": "",
+            "max_risk_pcr": 0.0,
+            "is_risk_concentrated": False,
+            "risk_budget_warning": "",
+            "portfolio_vol_annual": 0.0,
+            "cov_coverage_pct": 0.0,
+            "is_fallback": True,
+            "diversification_ratio": 1.0,
+            "effective_n": 0.0,
+            "vol_drag_annual_pct": 0.0,
+        }
 
     total_w = sum(valid_items.values())
     codes = list(valid_items.keys())
     w_vec = np.array([valid_items[c] / total_w for c in codes], dtype=float)
     n = len(codes)
+    hhi = float(np.sum(w_vec ** 2))
+    effective_n = round(1.0 / hhi, 2) if hhi > 1e-12 else 0.0
 
+    rules = _load_advisory_rules_for_optimizer()
     sigma = None
+    cov_coverage_pct = 0.0
+    is_fallback = True
+
     if cov_matrix is not None:
         if isinstance(cov_matrix, pd.DataFrame):
-            sub_cov = cov_matrix.reindex(index=codes, columns=codes).fillna(0.0).values
-            if sub_cov.shape == (n, n) and np.any(sub_cov):
+            sub_cov = cov_matrix.reindex(index=codes, columns=codes).fillna(0.0).values.astype(float)
+            if sub_cov.shape == (n, n) and np.all(np.isfinite(sub_cov)) and np.any(np.diag(sub_cov) > 1e-12):
                 sigma = sub_cov
+                diag_ok = np.diag(sub_cov) > 1e-12
+                cov_coverage_pct = round(float(np.sum(w_vec[diag_ok])) * 100.0, 2)
+                is_fallback = cov_coverage_pct < 99.99
         elif isinstance(cov_matrix, np.ndarray) and cov_matrix.shape == (n, n):
-            sigma = cov_matrix
-
-    if sigma is None and returns_df is not None:
-        sub_ret = returns_df[[c for c in codes if c in returns_df.columns]]
-        if not sub_ret.empty and sub_ret.shape[1] == n:
-            sigma = sub_ret.cov().values
+            cand = np.asarray(cov_matrix, dtype=float)
+            if np.all(np.isfinite(cand)) and np.any(np.diag(cand) > 1e-12):
+                sigma = cand
+                cov_coverage_pct = 100.0
+                is_fallback = False
 
     if sigma is None:
-        vols = np.array([0.18 if c.startswith(('0', '1', '5')) else 0.05 for c in codes])
-        corr = np.full((n, n), 0.3)
-        np.fill_diagonal(corr, 1.0)
-        sigma = np.outer(vols, vols) * corr / 252.0
+        # 逐标的检查 returns_df 有效样本 (>=5 且 var > 1e-12)
+        measured_series: Dict[str, pd.Series] = {}
+        if returns_df is not None and isinstance(returns_df, pd.DataFrame) and not returns_df.empty:
+            for c in codes:
+                if c in returns_df.columns:
+                    s = pd.to_numeric(returns_df[c], errors="coerce").dropna()
+                    if len(s) >= 5:
+                        var_c = float(s.var(ddof=1))
+                        if np.isfinite(var_c) and var_c > 1e-12:
+                            measured_series[c] = s
+
+        measured_weight = sum(w_vec[i] for i, c in enumerate(codes) if c in measured_series)
+        cov_coverage_pct = round(float(measured_weight) * 100.0, 2)
+        is_fallback = len(measured_series) < n
+
+        # 资产类先验波动率与大类分组
+        broad_groups: List[str] = []
+        daily_vols = np.zeros(n, dtype=float)
+        sqrt_252 = float(np.sqrt(252.0))
+        ac_map = asset_classes if isinstance(asset_classes, dict) else {}
+
+        for i, c in enumerate(codes):
+            explicit_ac = ac_map.get(c)
+            if explicit_ac is None and c.zfill(6) in ac_map:
+                explicit_ac = ac_map.get(c.zfill(6))
+            _, grp, vol_ann = _resolve_prior_bucket_and_vol(c, explicit_ac, rules)
+            broad_groups.append(grp)
+            if c in measured_series:
+                std_d = float(measured_series[c].std(ddof=1))
+                daily_vols[i] = std_d if (np.isfinite(std_d) and std_d > 1e-6) else (vol_ann / sqrt_252)
+            else:
+                daily_vols[i] = vol_ann / sqrt_252
+
+        sigma = np.zeros((n, n), dtype=float)
+        for i in range(n):
+            sigma[i, i] = daily_vols[i] ** 2
+            for j in range(i + 1, n):
+                ci, cj = codes[i], codes[j]
+                cov_ij: Optional[float] = None
+                if ci in measured_series and cj in measured_series:
+                    pair_df = pd.concat([measured_series[ci], measured_series[cj]], axis=1).dropna()
+                    if len(pair_df) >= 5:
+                        c_val = float(pair_df.iloc[:, 0].cov(pair_df.iloc[:, 1]))
+                        if np.isfinite(c_val):
+                            cov_ij = c_val
+                if cov_ij is None:
+                    rho = _pair_prior_corr(broad_groups[i], broad_groups[j], rules)
+                    cov_ij = rho * daily_vols[i] * daily_vols[j]
+                sigma[i, j] = cov_ij
+                sigma[j, i] = cov_ij
+
+    # 对称化 + PSD 正定投影（防混合拼装出现微小负特征值导致 sqrt(NaN)）
+    sigma = 0.5 * (sigma + sigma.T)
+    try:
+        eigvals, eigvecs = np.linalg.eigh(sigma)
+        if float(np.min(eigvals)) < 1e-12:
+            eigvals = np.maximum(eigvals, 1e-12)
+            sigma = (eigvecs * eigvals) @ eigvecs.T
+            sigma = 0.5 * (sigma + sigma.T)
+    except Exception:
+        pass
 
     port_var = float(w_vec.T @ sigma @ w_vec)
-    if port_var <= 1e-12:
+    if not np.isfinite(port_var) or port_var <= 1e-12:
         equal_pcr = {c: round(100.0 / n, 2) for c in codes}
         diff = round(100.0 - sum(equal_pcr.values()), 2)
         equal_pcr[codes[-1]] = round(equal_pcr[codes[-1]] + diff, 2)
@@ -2272,7 +2466,12 @@ def calculate_portfolio_risk_contributions(
             "max_risk_pcr": round(100.0 / n, 2),
             "is_risk_concentrated": (100.0 / n > 35.0),
             "risk_budget_warning": "单标的风险贡献超 35% 警戒线" if (100.0 / n > 35.0) else "风险分散良好",
-            "portfolio_vol_annual": 0.0
+            "portfolio_vol_annual": 0.0,
+            "cov_coverage_pct": cov_coverage_pct,
+            "is_fallback": True,
+            "diversification_ratio": 1.0,
+            "effective_n": effective_n,
+            "vol_drag_annual_pct": 0.0,
         }
 
     sigma_w = sigma @ w_vec
@@ -2293,8 +2492,18 @@ def calculate_portfolio_risk_contributions(
     max_c = max(pcr_dict, key=pcr_dict.get)
     max_pcr = pcr_dict[max_c]
     is_concentrated = (max_pcr > 35.0)
-    warning_str = f"⚠️ 标的【{max_c}】风险贡献度达 {max_pcr:.1f}%，超过 35% 以损定仓护栏，建议压低权益敞口或追加固收底仓" if is_concentrated else "✅ 资产风险贡献度分布均衡（全标的 PCR ≤ 35%）"
-    ann_vol = round(float(np.sqrt(port_var * 252.0)) * 100.0, 2)
+    warning_str = (
+        f"⚠️ 标的【{max_c}】风险贡献度达 {max_pcr:.1f}%，超过 35% 以损定仓护栏，建议压低权益敞口或追加固收底仓"
+        if is_concentrated
+        else "✅ 资产风险贡献度分布均衡（全标的 PCR ≤ 35%）"
+    )
+    port_vol_daily = float(np.sqrt(port_var))
+    ann_vol_dec = port_vol_daily * float(np.sqrt(252.0))
+    ann_vol = round(ann_vol_dec * 100.0, 2)
+    indiv_vols_daily = np.sqrt(np.maximum(np.diag(sigma), 0.0))
+    weighted_vol_daily = float(np.dot(w_vec, indiv_vols_daily))
+    dr = round(weighted_vol_daily / port_vol_daily, 2) if port_vol_daily > 1e-12 else 1.0
+    vol_drag_annual_pct = round(0.5 * (ann_vol_dec ** 2) * 100.0, 2)
 
     return {
         "pcr": pcr_dict,
@@ -2303,7 +2512,12 @@ def calculate_portfolio_risk_contributions(
         "max_risk_pcr": max_pcr,
         "is_risk_concentrated": is_concentrated,
         "risk_budget_warning": warning_str,
-        "portfolio_vol_annual": ann_vol
+        "portfolio_vol_annual": ann_vol,
+        "cov_coverage_pct": cov_coverage_pct,
+        "is_fallback": is_fallback,
+        "diversification_ratio": dr,
+        "effective_n": effective_n,
+        "vol_drag_annual_pct": vol_drag_annual_pct,
     }
 
 

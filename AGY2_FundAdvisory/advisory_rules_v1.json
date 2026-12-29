@@ -1,0 +1,548 @@
+{
+  "schema_version": "1.0",
+  "description": "AGY2-FundAdvisory 确定性账户诊断与双语域劝诫共享规则集（Python 后端与 Rust 离线核心同源）",
+  "asset_vol_priors": {
+    "money": 0.005,
+    "short_bond": 0.012,
+    "pure_bond": 0.028,
+    "fixed_income_plus": 0.065,
+    "gold": 0.145,
+    "equity_dividend": 0.140,
+    "equity_broad": 0.200,
+    "equity_tech_theme": 0.260,
+    "overseas_equity": 0.220,
+    "commodity": 0.220
+  },
+  "asset_class_to_bucket": {
+    "货币现金": "money",
+    "短债": "short_bond",
+    "纯债固收": "pure_bond",
+    "固收+/稳健FOF": "fixed_income_plus",
+    "黄金对冲": "gold",
+    "A股红利低波": "equity_dividend",
+    "A股红利高股息": "equity_dividend",
+    "核心蓝筹": "equity_broad",
+    "中盘均衡": "equity_broad",
+    "多元均衡FOF": "equity_broad",
+    "主动权益/均衡混合": "equity_broad",
+    "科技成长进攻": "equity_tech_theme",
+    "中小盘成长": "equity_tech_theme",
+    "美股海外对冲": "overseas_equity",
+    "港股价值均衡": "overseas_equity",
+    "资源商品周期": "commodity"
+  },
+  "bucket_to_broad_group": {
+    "money": "bond",
+    "short_bond": "bond",
+    "pure_bond": "bond",
+    "fixed_income_plus": "bond",
+    "gold": "gold",
+    "equity_dividend": "equity",
+    "equity_broad": "equity",
+    "equity_tech_theme": "equity",
+    "overseas_equity": "overseas",
+    "commodity": "commodity"
+  },
+  "asset_corr_matrix": {
+    "same_broad_group": 0.65,
+    "equity_bond": -0.10,
+    "equity_gold": 0.05,
+    "bond_gold": 0.15,
+    "equity_overseas": 0.35,
+    "overseas_bond": -0.05,
+    "overseas_gold": 0.10,
+    "default_cross": 0.25
+  },
+  "profile_clustering": {
+    "roles": [
+      {
+        "key": "defensive_core",
+        "label": "防守底仓",
+        "min_defense_pct": 65.0,
+        "max_equity_pct": 25.0,
+        "description": "以纯债与现金为主锚，核心目标是控制最大回撤并稳定跑赢理财。"
+      },
+      {
+        "key": "overseas_hedge",
+        "label": "跨境对冲",
+        "min_overseas_pct": 50.0,
+        "description": "以 QDII/跨境资产为核心，承担分散单一市场风险与捕捉全球景气的职责。"
+      },
+      {
+        "key": "theme_aggressive",
+        "label": "主题博弈",
+        "min_equity_pct": 70.0,
+        "min_pcr_or_vol_trigger": {
+          "max_risk_pcr": 40.0,
+          "portfolio_vol_annual": 20.0,
+          "top1_weight_pct": 35.0
+        },
+        "description": "高波动高集中度的主题赛道仓位，需严守止盈与单基风险预算护栏。"
+      },
+      {
+        "key": "growth_satellite",
+        "label": "成长卫星",
+        "min_equity_pct": 65.0,
+        "description": "偏高弹权益配置，用于在家庭总盘子中博取长期复利增量。"
+      },
+      {
+        "key": "balanced_core",
+        "label": "均衡核心",
+        "description": "股债金多资产动态平衡配置，兼顾长期复利弹性与组合回撤底线。"
+      }
+    ],
+    "declared_hint_rules": [
+      {
+        "keywords": ["稳健", "保守", "防守", "固收", "低波", "养老"],
+        "declared_hint": "稳健防守定位",
+        "max_allowed_equity_pct": 35.0,
+        "max_allowed_vol_pct": 10.0,
+        "mismatch_template": "账户名称暗示「稳健防守」，但客观持仓权益占比达 {equity_pct}%、估算年化波动 {portfolio_vol}%，已显著超出稳健底仓风险边界。"
+      },
+      {
+        "keywords": ["海外", "跨境", "QDII", "美股", "全球"],
+        "declared_hint": "海外跨境定位",
+        "min_expected_overseas_pct": 35.0,
+        "mismatch_template": "账户名称暗示「海外跨境」，但当前跨境资产占比仅 {overseas_pct}%，实际暴露与名义定位存在偏差。"
+      },
+      {
+        "keywords": ["激进", "高弹", "成长", "进攻"],
+        "declared_hint": "成长进攻定位",
+        "min_expected_equity_pct": 45.0,
+        "mismatch_template": "账户名称暗示「成长进攻」，但当前权益仓位仅 {equity_pct}%，防守资产偏重导致弹性不足。"
+      },
+      {
+        "keywords": ["AI", "科技", "算力", "主题", "半导体"],
+        "declared_hint": "科技主题定位",
+        "min_expected_equity_pct": 45.0,
+        "mismatch_template": "账户名称暗示「科技主题」，但当前权益暴露仅 {equity_pct}%，已偏离主题卫星设定。"
+      }
+    ]
+  },
+  "conflict_priority": {
+    "max_conflicts": 2,
+    "levels": [
+      {
+        "priority": 1,
+        "code": "L1_SURVIVAL_COMPLIANCE",
+        "label": "生存底线与合规红线",
+        "description": "7天惩罚性赎回费、资金闭环缺口、极端高波裸奔等不可逾越红线"
+      },
+      {
+        "priority": 2,
+        "code": "L2_TAIL_RISK_CONTROL",
+        "label": "尾部风险与集中度控制",
+        "description": "单基 PCR > 35%、名实背离、深亏回撤、跨户集中度超标"
+      },
+      {
+        "priority": 3,
+        "code": "L3_CYCLE_DISCIPLINE",
+        "label": "周期纪律与行为纠偏",
+        "description": "超买追高、现金拖累踏空、跨时区焦虑与处置效应"
+      },
+      {
+        "priority": 4,
+        "code": "L4_FEE_HYGIENE",
+        "label": "费率洁癖与结构清理",
+        "description": "跨户 A+C 双持白交费、重复持仓假分散、碎片尾仓"
+      }
+    ]
+  },
+  "behavioral_states": [
+    {
+      "code": "loss_aversion_panic",
+      "label": "损失厌恶与回撤承压期",
+      "priority": 1,
+      "default_tone": "empathic",
+      "tone_reason": "当前账面承压或回撤较深，优先稳住心态防地板割肉，再对照量化纪律行动。",
+      "thresholds": {
+        "floating_pnl_pct_lte": -8.0,
+        "min_single_loss_pct_lte": -15.0
+      }
+    },
+    {
+      "code": "myopic_loss_aversion",
+      "label": "短视盯盘与锁仓焦虑期",
+      "priority": 2,
+      "default_tone": "empathic",
+      "tone_reason": "监测到未满7天筹码或近期高频变动，优先缓解操作焦虑，避免触发1.5%短期惩罚费。",
+      "thresholds": {
+        "under_7d_count_gte": 1
+      }
+    },
+    {
+      "code": "disposition_effect",
+      "label": "处置效应（卖盈留亏倾向）",
+      "priority": 3,
+      "default_tone": "rational",
+      "tone_reason": "组合内同时存在显著浮盈与深度浮亏标的，以冷静剖析打破「急于落袋好资产、死扛弱资产」的心理惯性。",
+      "thresholds": {
+        "max_single_gain_pct_gte": 15.0,
+        "min_single_loss_pct_lte": -10.0
+      }
+    },
+    {
+      "code": "fomo_overconfidence",
+      "label": "超买 FOMO 与追高过热期",
+      "priority": 4,
+      "default_tone": "rational",
+      "tone_reason": "组合高权益高弹性或浮盈丰厚，优先用冷静量化视角提示回撤均值回归与止盈纪律。",
+      "thresholds": {
+        "floating_pnl_pct_gte": 18.0,
+        "high_equity_pct_gte": 80.0,
+        "high_vol_annual_gte": 20.0
+      }
+    },
+    {
+      "code": "qdii_timezone_anxiety",
+      "label": "跨时区与海外净值滞后焦虑期",
+      "priority": 5,
+      "default_tone": "empathic",
+      "tone_reason": "跨境资产占比较高，隔夜波动与 T+2 净值滞后易引发睡前盯盘焦虑，优先提供情绪缓冲。",
+      "thresholds": {
+        "overseas_pct_gte": 40.0
+      }
+    },
+    {
+      "code": "mental_accounting_silo",
+      "label": "心理账户割裂与跨户摩擦期",
+      "priority": 6,
+      "default_tone": "rational",
+      "tone_reason": "存在跨户重复、A+C双持费率损耗或名实背离，用客观账本合并视角直接算清真实成本。",
+      "thresholds": {
+        "ac_dual_pairs_gte": 1,
+        "duplicate_funds_gte": 2
+      }
+    },
+    {
+      "code": "pseudo_diversification",
+      "label": "表面分散与风险同质化期",
+      "priority": 7,
+      "default_tone": "rational",
+      "tone_reason": "持仓数量看似不少但分散化比率偏低或单基 PCR 偏高，以冷静数据揭示真实风险集中度。",
+      "thresholds": {
+        "min_holding_count": 4,
+        "max_diversification_ratio": 1.18,
+        "max_risk_pcr_gte": 38.0
+      }
+    },
+    {
+      "code": "cash_drag_paralysis",
+      "label": "现金拖累与观望踏空瘫痪期",
+      "priority": 8,
+      "default_tone": "rational",
+      "tone_reason": "闲置现金比例过高导致长期复利效率受损，以冷静分批建仓方案替代犹豫观望。",
+      "thresholds": {
+        "cash_pct_gte": 45.0
+      }
+    }
+  ],
+  "care_templates": {
+    "loss_aversion_panic": {
+      "rational": [
+        {
+          "tag": "理性控险",
+          "empathy": "当前 {account_label} 账面浮亏约 {floating_pnl_pct}%，回撤期最容易把短期波动误判为永久损失。",
+          "data_anchor": "量化口径显示组合估算年化波动 {portfolio_vol}%，最大风险源 {max_risk_asset} 贡献 {max_risk_pcr}% PCR；家庭总盘子防守安全垫仍有 {household_defense_pct}%。",
+          "micro_discipline": "建议暂停情绪化加减仓，仅核对单基 PCR 是否突破 35% 护栏，按既定再平衡阈值分批处置。",
+          "life_grounding": "波动是权益复利的入场券，守住仓位纪律，剩下交给时间均值回归。"
+        },
+        {
+          "tag": "回撤校准",
+          "empathy": "{account_label} 录得 {floating_pnl_pct}% 浮亏，但决策锚点应是未来胜率与风险预算，而非历史成本线。",
+          "data_anchor": "当前权益占比 {equity_pct}%、纯债占比 {bond_pct}%，分散化比率 DR={diversification_ratio}，有效持仓 {effective_n} 只。",
+          "micro_discipline": "检查是否有单只标的拖累整体风险预算；若结构未破位，保持静默比频繁折腾更优。",
+          "life_grounding": "把注意力从红绿数字移回确定性的工作与生活，市场出清需要耐心。"
+        }
+      ],
+      "empathic": [
+        {
+          "tag": "稳心护盘",
+          "empathy": "看到 {account_label} 账面浮亏 {floating_pnl_pct}%，心里发紧、甚至想一键清仓都是非常正常的人性反应——行为金融学证实，亏损带来的痛感天然是同等盈利快感的 2 倍以上。",
+          "data_anchor": "请把镜头拉远一点：这笔资产仅占家庭实盘的 {household_share_pct}%，全局纯债与黄金防守垫仍有 {household_defense_pct}%，短期波动并不会动摇家庭基本盘。",
+          "micro_discipline": "今天先不急着做大动作，给自己设一个 48 小时冷静期；若单基 {max_risk_asset}（PCR {max_risk_pcr}%）确实让你睡不着觉，再按纪律温和降一点仓位。",
+          "life_grounding": "合上行情页，去散散步或陪家人吃顿热饭。好的投资是为了安稳生活，别让一时的净值起伏偷走今天的好心情。"
+        },
+        {
+          "tag": "共渡颠簸",
+          "empathy": "连续的浮亏（当前 {floating_pnl_pct}%）最消耗心力，你此刻的疲惫和怀疑完全可以理解，不必责怪自己。",
+          "data_anchor": "数据上看，{account_label} 估算年化波动 {portfolio_vol}%、权益占比 {equity_pct}%，当下更多是市场情绪摆动而非结构性崩塌；家庭全局防守垫 {household_defense_pct}% 仍在默默托底。",
+          "micro_discipline": "最忌在情绪最低点地板割肉，也忌盲目梭哈摊平。今天只做一件事：确认闲钱属性无虞，把操作交回给既定再平衡计划。",
+          "life_grounding": "风雨终会过去，先照顾好自己的睡眠和情绪，市场的事明天再看也不迟。"
+        }
+      ]
+    },
+    "myopic_loss_aversion": {
+      "rational": [
+        {
+          "tag": "严守7天红线",
+          "empathy": "{account_label} 当前有 {under_7d_count} 只持仓尚未满 7 个自然日，短视盯盘极易诱发高摩擦换手。",
+          "data_anchor": "未满 7 天赎回将直接触发 1.5% 惩罚性费率，相当于瞬间透支纯债近半年的票息收益；当前组合估算年化波动 {portfolio_vol}%。",
+          "micro_discipline": "严格锁定这 {under_7d_count} 只未满 7 天筹码，满期前仅观察不卖出，避免把确定性手续费送给市场。",
+          "life_grounding": "投资不是按日结算的计件工，降低看盘频率本身就是最便宜的阿尔法。"
+        },
+        {
+          "tag": "降频防摩擦",
+          "empathy": "高频切换是收益率最大的隐形杀手，当前 {account_label} 有 {under_7d_count} 笔筹码处于 7 天免罚锁定期内。",
+          "data_anchor": "组合当前权益 {equity_pct}%、纯债 {bond_pct}%，最大风险贡献来自 {max_risk_asset}（{max_risk_pcr}%）。",
+          "micro_discipline": "把日内净值估值当作噪声过滤掉，待持有满 7 天后再结合再平衡偏离度统一决策。",
+          "life_grounding": "少操作一次，既省下 1.5% 罚金，也多留出一份清净。"
+        }
+      ],
+      "empathic": [
+        {
+          "tag": "放缓节奏",
+          "empathy": "刚买入不久就忍不住反复刷新净值，是每个投资者都经历过的焦虑；当前 {account_label} 还有 {under_7d_count} 只基金未满 7 天，这时候最容易手痒乱动。",
+          "data_anchor": "如果现在仓促赎回，1.5% 的惩罚费是立刻确定的损失，而眼前的涨跌只是暂时的账面波动；况且家庭防守垫还有 {household_defense_pct}% 护航。",
+          "micro_discipline": "不妨和自己约定：在满 7 天前把 App 通知关掉，每天只在晚间看一次收盘汇总即可。",
+          "life_grounding": "给刚种下的种子一点生根的时间，也给自己一点喘息的空间，今晚早点休息吧。"
+        },
+        {
+          "tag": "管住手",
+          "empathy": "盯盘越密，越容易被分时曲线牵着情绪走。{account_label} 目前有 {under_7d_count} 只标的还在 7 天保护期内，此刻焦虑感被放大很正常。",
+          "data_anchor": "你的整体结构（权益 {equity_pct}%、固收 {bond_pct}%）并未失控，真正的风险不是这几天的起伏，而是冲动操作交出的 1.5% 惩罚费。",
+          "micro_discipline": "把这几只未满 7 天的仓位当成「暂时冻结的定期」，耐心等保护期走完再复盘。",
+          "life_grounding": "生活里值得专注的事远比净值曲线多得多，把手机放下，去享受眼前的时光。"
+        }
+      ]
+    },
+    "disposition_effect": {
+      "rational": [
+        {
+          "tag": "破除卖盈留亏",
+          "empathy": "{account_label} 持仓呈现显著分化，需警惕行为金融学中的「处置效应」——急于卖掉赚钱的强标的、却死扛深度套牢的弱标的。",
+          "data_anchor": "当前组合权益 {equity_pct}%，最大风险源 {max_risk_asset} 贡献 {max_risk_pcr}% PCR，分散化比率 DR={diversification_ratio}。",
+          "micro_discipline": "评估标的去留只看未来风险收益比与目标权重偏离，不对「回本线」产生路径依赖；超配止盈与弱仓降险同步推进。",
+          "life_grounding": "承认少数判断失误并及时优化结构，是专业投资者的常态，不必与单只基金较劲。"
+        },
+        {
+          "tag": "结构优胜劣汰",
+          "empathy": "组合内盈亏分化较大时，人脑本能倾向锁定小盈利、逃避兑现亏损，这往往让组合越调越弱。",
+          "data_anchor": "{account_label} 当前有效持仓 {effective_n} 只，估算年化波动 {portfolio_vol}%，整体浮盈亏 {floating_pnl_pct}%。",
+          "micro_discipline": "对已大幅超配的盈利仓位分批落袋，同时客观复核深亏标的的底层景气与集中度，不盲目补仓摊平。",
+          "life_grounding": "把资金留在最有把握的资产上，内心反而会更踏实。"
+        }
+      ],
+      "empathic": [
+        {
+          "tag": "放下回本执念",
+          "empathy": "赚了钱怕回吐、亏了钱不甘心割肉，是人性里最真实的纠结。你在 {account_label} 里感受到的犹豫完全正常。",
+          "data_anchor": "把视角从单只基金切回整体：当前组合整体权益 {equity_pct}%、家庭防守垫 {household_defense_pct}%，真正决定你财富的是总盘子而不是某一只基金能否回本。",
+          "micro_discipline": "试着问自己一句「如果今天手里全是现金，我还会买它吗？」用这个温柔而诚实的问题帮自己做决定。",
+          "life_grounding": "放下对过去成本价的执念，轻装前行，你会发现心态一下子松弛很多。"
+        },
+        {
+          "tag": "温和调仓",
+          "empathy": "面对一边红、一边绿的持仓列表，确实很容易陷入两难。不必苛求每笔交易都完美抄底逃顶。",
+          "data_anchor": "{account_label} 目前估算年化波动 {portfolio_vol}%，单基最大风险占比 {max_risk_pcr}%（{max_risk_asset}），整体仍在可控框架内。",
+          "micro_discipline": "可以采取「小步快走」的方式，先落袋一部分超配盈利，再温和削减让你最焦虑的弱仓，不必一步到位。",
+          "life_grounding": "允许组合里有不完美的局部，只要整体方向稳健，生活就能一直从容。"
+        }
+      ]
+    },
+    "fomo_overconfidence": {
+      "rational": [
+        {
+          "tag": "高位防过热",
+          "empathy": "{account_label} 当前处于高弹性或高浮盈区间（权益 {equity_pct}%，浮盈 {floating_pnl_pct}%），顺风期最易滋生过度自信与追高 FOMO。",
+          "data_anchor": "组合估算年化波动已达 {portfolio_vol}%，最大风险贡献 {max_risk_asset} 占 {max_risk_pcr}% PCR，单基最大权重 {top1_weight_pct}%。",
+          "micro_discipline": "建议严守纪律分批止盈超配部分，将部分浮盈回流至纯债或黄金防守垫，切忌在高位临时追加高波赛道。",
+          "life_grounding": "行情喧嚣时主动降一档油门，才是把纸面富贵变成真实安全感的关键。"
+        },
+        {
+          "tag": "系好安全带",
+          "empathy": "上涨行情往往让人误以为高波动没有代价，但高 Beta 资产的回撤同样来得迅猛。",
+          "data_anchor": "{account_label} 当前权益 {equity_pct}%、纯债仅 {bond_pct}%，有效持仓 {effective_n} 只，风险预算已向进攻端高度倾斜。",
+          "micro_discipline": "按再平衡清单逢高兑现部分超额收益，把单基 PCR 压回 35% 警戒线以内，守住胜利果实。",
+          "life_grounding": "赚到认知范围内的钱就足够好，留一点余地，心里才不慌。"
+        }
+      ],
+      "empathic": [
+        {
+          "tag": "盈利期稳心",
+          "empathy": "看到 {account_label} 表现亮眼（浮盈 {floating_pnl_pct}%），开心和兴奋之余，也容易生出「要不要再多加一点」的冲动，这非常正常。",
+          "data_anchor": "不过当前权益仓位已有 {equity_pct}%、年化波动 {portfolio_vol}%，如果此时继续追高，一旦遇到正常回调，心理落差会比平时大得多。",
+          "micro_discipline": "不妨把一部分盈利稳稳装进口袋、补一点纯债安全垫，就当是给这段时间的耐心发一笔确定性奖金。",
+          "life_grounding": "赢的时候学会微笑着慢下来，去犒劳一下自己和家人，投资的快乐本该落地到生活里。"
+        },
+        {
+          "tag": "落袋为安",
+          "empathy": "行情热起来的时候，身边的声音总在催人加速，其实能在这个时候保持清醒非常难得。",
+          "data_anchor": "{account_label} 当前单基最大风险占比 {max_risk_pcr}%（{max_risk_asset}），适当分批减压既不踏空主线，也能守住晚上的好睡眠。",
+          "micro_discipline": "今天不追涨、不加杠杆，按既定比例把超配的那一小块利润落袋即可。",
+          "life_grounding": "细水长流的安稳，永远胜过坐过山车式的刺激。"
+        }
+      ]
+    },
+    "qdii_timezone_anxiety": {
+      "rational": [
+        {
+          "tag": "跨洋纪律",
+          "empathy": "{account_label} 跨境资产占比达 {overseas_pct}%，需理性区分隔夜汇率/利率扰动与长期基本面趋势。",
+          "data_anchor": "组合估算年化波动 {portfolio_vol}%，最大风险源 {max_risk_asset}（PCR {max_risk_pcr}%）；QDII 申赎通常为 T+2~T+4 确认且受外汇额度限制。",
+          "micro_discipline": "避免依据单一夜晚外盘涨跌临时申赎，调仓前预留充足流动性缓冲，按月度或季度再平衡节奏执行。",
+          "life_grounding": "跨市场配置的核心价值在于对冲单一经济体周期，拉长维度自然会抚平隔夜噪声。"
+        },
+        {
+          "tag": "滞后净值校验",
+          "empathy": "QDII 基金存在净值披露滞后与盘中估值偏差，切勿用 A 股日内盯盘习惯去频繁博弈跨境仓位。",
+          "data_anchor": "当前跨境占比 {overseas_pct}%、整体权益 {equity_pct}%，家庭总盘子防守垫 {household_defense_pct}%。",
+          "micro_discipline": "关注限购状态与汇率中长期中枢，单基集中度超 35% 时再分批再平衡。",
+          "life_grounding": "把时差留给全球市场自行消化，把夜晚留给自己安稳入睡。"
+        }
+      ],
+      "empathic": [
+        {
+          "tag": "别熬夜盯外盘",
+          "empathy": "持有较多海外资产（占比 {overseas_pct}%）时，半夜醒来忍不住瞄一眼美股期货、白天又等不到净值更新，那种悬着心的感觉确实挺磨人。",
+          "data_anchor": "其实这笔跨境仓位在家庭总资产中占 {household_share_pct}%，全局仍有 {household_defense_pct}% 的稳健防守垫托底，一两晚的隔夜波动根本伤不到根本。",
+          "micro_discipline": "试着把睡前看外盘的习惯改成每周固定一天复盘；QDII 确认本就慢半拍，顺着它的慢节奏反而更省心。",
+          "life_grounding": "大洋彼岸的涨跌明天太阳照常升起，今晚安心放下手机，睡个踏实觉。"
+        },
+        {
+          "tag": "跨洋定力",
+          "empathy": "时差加上净值滞后，很容易让跨境投资看起来比实际更惊心动魄。你感到的不确定性是制度时差带来的，不必过度自责。",
+          "data_anchor": "{account_label} 当前估算年化波动 {portfolio_vol}%，有效持仓 {effective_n} 只，分散框架依然健康。",
+          "micro_discipline": "不要在情绪紧张时临时赎回 QDII（漫长的在途时间反而会放大焦虑），按计划从容持有即可。",
+          "life_grounding": "把深夜还给睡眠，把清晨留给家人，时间会替你把汇率和周期的波澜慢慢熨平。"
+        }
+      ]
+    },
+    "mental_accounting_silo": {
+      "rational": [
+        {
+          "tag": "打破账户孤岛",
+          "empathy": "监测到心理账户割裂信号（跨户重复 {duplicate_count} 只、跨户 A+C 双持年化约白交 ¥{ac_fee_waste_yuan}，或名义定位与实际持仓背离）。",
+          "data_anchor": "合并透视下权益占比 {equity_pct}%、纯债占比 {bond_pct}%，最大风险源 {max_risk_asset} 贡献 {max_risk_pcr}% PCR。",
+          "micro_discipline": "建议从家庭总盘子统一审视股债比例，停止一边加仓一边在另一户买同类重复基，优先在满 7 天后归并高费率 C 类重复持仓。",
+          "life_grounding": "钱不分口袋，合并算清大账后，管理起来反而更简单清晰。"
+        },
+        {
+          "tag": "清除跨户摩擦",
+          "empathy": "把不同平台或子账户分开看待，容易在不知不觉中叠加同类风险并多交销售服务费。",
+          "data_anchor": "当前测算跨户重复 {duplicate_count} 只、A+C 双持潜在年化费率损耗约 ¥{ac_fee_waste_yuan}，有效持仓数 {effective_n} 只。",
+          "micro_discipline": "先统一风险预算再分配子账户职责，能用单只低费率基解决的敞口，不再跨户重复铺摊子。",
+          "life_grounding": "给账户做减法，省下的不仅是真金白银的费率，更是你的宝贵精力。"
+        }
+      ],
+      "empathic": [
+        {
+          "tag": "理顺大账",
+          "empathy": "分几个账户记账本来是为了让心里更有条理，时间久了难免出现重复持仓或定位漂移，这太常见了，完全不用焦虑。",
+          "data_anchor": "把所有账本合在一起看其实很清楚：跨户重复 {duplicate_count} 只，A+C 双持每年大概多花 ¥{ac_fee_waste_yuan} 销售服务费，整体权益占比 {equity_pct}%。",
+          "micro_discipline": "不需要今天一口气全部归并，下次遇到常规再平衡或持有满 7 天时，顺手把重复的 C 类份额慢慢收拢就好。",
+          "life_grounding": "投资和整理房间一样，一点一点归位，看着清爽，心里也会跟着敞亮起来。"
+        },
+        {
+          "tag": "轻装归位",
+          "empathy": "每个账户当初建立都有它的用意，现在发现有点重叠或名实不符，正好是一次温柔校准的好机会。",
+          "data_anchor": "目前家庭全局防守垫仍有 {household_defense_pct}%，大盘子很稳，只是局部费率和重复度还有优化空间。",
+          "micro_discipline": "优先处理费率最高、且已满 7 天的重复份额，不急于求成，避免为了整合反而多交申赎费。",
+          "life_grounding": "账本越简单，生活越从容，慢慢理顺就好。"
+        }
+      ]
+    },
+    "pseudo_diversification": {
+      "rational": [
+        {
+          "tag": "警惕假分散",
+          "empathy": "{account_label} 虽然持有多只基金，但底层资产相关性偏高或风险集中于少数标的，存在「表面分散、实则同涨同跌」隐患。",
+          "data_anchor": "量化测算分散化比率 DR={diversification_ratio}、有效持仓数 {effective_n} 只，单一标的 {max_risk_asset} 贡献了 {max_risk_pcr}% 的组合风险。",
+          "micro_discipline": "与其继续买同类高相关权益基，不如削减同质化重叠仓位，并引入低相关纯债（当前 {bond_pct}%）或黄金（{gold_pct}%）真正拉升 DR。",
+          "life_grounding": "真正的安全感来自低相关资产的互补，而不是持仓列表的长度。"
+        },
+        {
+          "tag": "提升分散效率",
+          "empathy": "持有数量多并不等于风险分散，若多只基金共享同一 Beta 因子，极端行情下会同步回撤。",
+          "data_anchor": "当前权益占比 {equity_pct}%、估算年化波动 {portfolio_vol}%，DR={diversification_ratio}，最大 PCR 达 {max_risk_pcr}%。",
+          "micro_discipline": "聚焦压降最大风险源 {max_risk_asset} 的超配权重，把仓位精简到真正互补的核心资产上。",
+          "life_grounding": "少而精的真分散，远比多而杂的心理安慰更能扛过风浪。"
+        }
+      ],
+      "empathic": [
+        {
+          "tag": "精简减负",
+          "empathy": "很多人买很多只基金，初心都是想多一份稳妥，发现它们其实走势差不多时不必沮丧，这是进阶资产配置必经的一步。",
+          "data_anchor": "数据帮我们看清了真相：当前分散化比率 DR={diversification_ratio}，风险主要集中在 {max_risk_asset}（{max_risk_pcr}% PCR）。",
+          "micro_discipline": "下次调仓时试着做一点减法，把高度相似的标的合并成一只核心基，再留一点空间给纯债或黄金做真对冲。",
+          "life_grounding": "持仓列表清爽了，盯盘的负担轻了，心也会更定。"
+        },
+        {
+          "tag": "真分散更安心",
+          "empathy": "不想把鸡蛋放进一个篮子是很朴素的智慧，现在我们只是需要确认这些篮子没有挂在同一根树枝上。",
+          "data_anchor": "{account_label} 目前权益 {equity_pct}%、固收 {bond_pct}%、黄金 {gold_pct}%，有效持仓 {effective_n} 只，优化空间非常明确。",
+          "micro_discipline": "不用急着大换血，趁着后续再平衡逐步把同质化标的精简即可。",
+          "life_grounding": "稳健的结构是慢慢打磨出来的，一步一步来，别给自己太大压力。"
+        }
+      ]
+    },
+    "cash_drag_paralysis": {
+      "rational": [
+        {
+          "tag": "破除现金拖累",
+          "empathy": "{account_label} 闲置现金占比高达 {cash_pct}%，过度等待「绝对低点」容易造成长期复利损耗与踏空焦虑。",
+          "data_anchor": "当前权益暴露仅 {equity_pct}%、纯债 {bond_pct}%，组合估算年化波动 {portfolio_vol}%，大量资金停留在低收益活期状态。",
+          "micro_discipline": "建议先将闲置资金按闲钱周期拆解：短期备用金留足后，其余按 3~6 期定投或先配置低波纯债/短债过渡，用机械纪律替代择时犹豫。",
+          "life_grounding": "在场内按纪律慢慢走，远比在场外永远等待完美时机更能积累复利。"
+        },
+        {
+          "tag": "分批建仓",
+          "empathy": "重仓现金虽能躲避短期波动，但长期会面临通胀与机会成本的双重拖累。",
+          "data_anchor": "{account_label} 现金占比 {cash_pct}%，家庭总盘子防守安全垫 {household_defense_pct}%，具备分步部署的充足余地。",
+          "micro_discipline": "设定固定周/月建仓节奏，每次只投入一小份，先让低波底仓跑起来再择机补齐权益。",
+          "life_grounding": "不必猜中最低点，分批入场本身就是最好的心理护栏。"
+        }
+      ],
+      "empathic": [
+        {
+          "tag": "温柔迈出一步",
+          "empathy": "手里留着较多现金（占比 {cash_pct}%），迟迟不敢下手怕一买就跌，这种谨慎其实是在保护自己，完全没必要觉得错过什么而自责。",
+          "data_anchor": "看看你的安全垫：家庭全局防守占比达 {household_defense_pct}%，底气非常足，完全可以从极小的一步开始。",
+          "micro_discipline": "不必一次性把钱投完，选一个完全不影响睡眠的小金额，先从低波纯债或宽基定投起步，让自己慢慢找回节奏。",
+          "life_grounding": "投资不是百米冲刺，按自己舒服的步速慢慢走，踏实最重要。"
+        },
+        {
+          "tag": "从容起步",
+          "empathy": "面对波动的市场选择观望很正常，但一直干等着也容易让人陷入反复纠结的内耗。",
+          "data_anchor": "目前 {account_label} 权益仅 {equity_pct}%、现金 {cash_pct}%，哪怕先动用一小部分配置稳健资产，整体波动依然非常温和。",
+          "micro_discipline": "给自己定一个轻松的月度分批计划，定好之后就不再纠结今天是涨是跌。",
+          "life_grounding": "把决定交给简单的规则，把好心情留给每天的生活。"
+        }
+      ]
+    },
+    "disciplined_equilibrium": {
+      "rational": [
+        {
+          "tag": "纪律稳态",
+          "empathy": "{account_label} 当前各维度风险指标处于均衡区间，未触发显著行为偏差或红线告警。",
+          "data_anchor": "组合权益 {equity_pct}%、纯债 {bond_pct}%、黄金 {gold_pct}%，估算年化波动 {portfolio_vol}%，分散化比率 DR={diversification_ratio}，最大 PCR {max_risk_pcr}%。",
+          "micro_discipline": "保持当前配置节奏，无显著偏离时坚持按兵不动，避免为操作而操作贡献摩擦成本。",
+          "life_grounding": "平淡无奇的坚守，往往是长期复利最可靠的朋友。"
+        },
+        {
+          "tag": "从容持仓",
+          "empathy": "结构清晰、风控达标时，最好的动作就是克制折腾。",
+          "data_anchor": "{account_label} 有效持仓 {effective_n} 只，家庭防守垫 {household_defense_pct}%，整体攻守比例契合风险预算。",
+          "micro_discipline": "继续按既定周期复盘即可，遇到单基 PCR 越过 35% 或明显偏离再启动再平衡。",
+          "life_grounding": "把专业计算交给系统，把时间留给工作与家人。"
+        }
+      ],
+      "empathic": [
+        {
+          "tag": "安心持有",
+          "empathy": "{account_label} 现在状态非常稳当，既没有过热追高的躁动，也没有过度恐慌的压力，这是投资里最难得的舒服状态。",
+          "data_anchor": "权益 {equity_pct}%、固收 {bond_pct}%、黄金 {gold_pct}% 的搭配井井有条，家庭全局防守垫也有 {household_defense_pct}% 托底。",
+          "micro_discipline": "今天什么都不用改，按兵不动本身就是一份高分答卷。",
+          "life_grounding": "合上屏幕，去喝杯茶、陪陪家人，安心享受这份稳稳的踏实吧。"
+        },
+        {
+          "tag": "细水长流",
+          "empathy": "一切都在计划之内，不必天天寻找操作机会，能守住这份平静就已经跑赢了大多数人。",
+          "data_anchor": "组合估算年化波动 {portfolio_vol}%，分散化比率 DR={diversification_ratio}，节奏张弛有度。",
+          "micro_discipline": "只需偶尔做个定期体检，平时放心把账户交给时间复利去运转。",
+          "life_grounding": "愿你投资顺利，更愿你每天都能睡得安稳、过得舒心。"
+        }
+      ]
+    }
+  }
+}

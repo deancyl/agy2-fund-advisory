@@ -428,7 +428,7 @@ except Exception:
     pass
 
 
-app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.9.6", lifespan=_lifespan)
+app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.9.7", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_ALLOWED_CORS_ORIGINS,
@@ -987,7 +987,7 @@ class RebalanceExecuteRequest(BaseModel):
 @app.get("/api/health", deprecated=True)
 def api_health() -> Dict[str, Any]:
     health = data_resilience_guard.DataSourceHealthRegistry.get_health_summary()
-    return {"status": "ok", "version": "2.9.6", "data_sources": health}
+    return {"status": "ok", "version": "2.9.7", "data_sources": health}
 
 
 @app.get("/api/v1/health")
@@ -995,7 +995,7 @@ async def api_v1_health() -> Dict[str, Any]:
     """轻量级本地探针（供 Tauri 2 桌面客户端 Sidecar 启动检测，< 2ms 响应）。"""
     return {
         "status": "ok",
-        "version": "2.9.6",
+        "version": "2.9.7",
         "pid": os.getpid(),
         "data_dir": str(runtime_paths.get_data_dir()),
         "web_dist_ready": bool((_WEB_DIST_DIR / "index.html").exists()),
@@ -1336,6 +1336,35 @@ def api_v1_overview(ledger_id: Optional[str] = None, force: bool = False) -> Dic
         isinstance(indices.get(k), dict) and indices.get(k, {}).get("point") is not None and float(indices.get(k, {}).get("point") or 0) > 0
         for k in ("sh000300", "sh000688", "sh000922")
     )
+
+    # 统一确定性账户诊断（严格在 _OVERVIEW_CACHE_LOCK 之外计算，绝不触盘/绝不触发网络爬虫）
+    overview_account_diagnosis: Optional[Dict[str, Any]] = None
+    try:
+        from consolidated_service import build_household_context
+        from account_diagnosis_engine import build_account_diagnosis
+        _ov_meta = next((x for x in (mlm.list_ledgers() or []) if x.get("id") == lid), {})
+        _ov_name = str(_ov_meta.get("name") or lid)
+        _ov_eq = round(float(getattr(pm, "total_equity", 0.0)), 2) if pm is not None else 0.0
+        _hh_ctx = build_household_context(mlm, lid, active_ledger_equity=_ov_eq)
+        overview_account_diagnosis = build_account_diagnosis(
+            scope="sub_account",
+            ledger_id=lid,
+            ledger_name=_ov_name,
+            holdings=holdings,
+            available_cash=float(getattr(pm, "available_cash", 0.0) or 0.0) if pm is not None else 0.0,
+            in_transit_cash=float(getattr(pm, "in_transit_cash", 0.0) or 0.0) if pm is not None else 0.0,
+            household_context=_hh_ctx,
+            ten_dim_vote={"summary": vote_summary, "stance": raw_short_label},
+            risk_alerts=[top_alert] if top_alert else [],
+            data_freshness={
+                "snapshot_date": snap_date_s,
+                "lakehouse_latest_date": lakehouse_latest_date,
+                "lakehouse_coverage_pct": lakehouse_coverage_pct,
+            },
+        )
+    except Exception as exc:
+        logger.warning("overview account_diagnosis 生成跳过 (%s): %s", lid, exc)
+
     payload = {
         "ledger_id": lid,
         "total_equity": round(float(getattr(pm, "total_equity", 0.0)), 2),
@@ -1371,6 +1400,7 @@ def api_v1_overview(ledger_id: Optional[str] = None, force: bool = False) -> Dic
         "data_health": data_health_payload,
         "valuation_mae": mae_stats,
         "top_risk_alert": top_alert,
+        "account_diagnosis": overview_account_diagnosis,
     }
     sanitized = _sanitize_v1_payload(payload)
     if not snap_error:
@@ -1745,14 +1775,18 @@ def api_v1_rebalance(
             "suggested_action": sugg_action,
         }
 
-    # 生成多维文字分析建议 + 操作级人文关怀语录（纯只读分析）
+    # 生成多维文字分析建议 + 操作级人文关怀语录 + 统一账户诊断（纯只读分析）
     advisory_narrative: Optional[Dict[str, Any]] = None
     humanistic_care: Optional[Dict[str, str]] = None
+    rebalance_account_diagnosis: Optional[Dict[str, Any]] = None
     try:
         from rebalance_narrative import build_rebalance_advisory_narrative
+        from consolidated_service import build_household_context
         _mlm_nar = MultiLedgerManager.get_instance()
         ledger_meta = next((x for x in (_mlm_nar.list_ledgers() or []) if x.get("id") == lid), {})
         ledger_name_str = str(ledger_meta.get("name") or lid)
+        _reb_eq = round(float(getattr(pm, "total_equity", 0.0)), 2) if pm is not None else 0.0
+        _reb_hh_ctx = build_household_context(_mlm_nar, lid, active_ledger_equity=_reb_eq)
         advisory_narrative = build_rebalance_advisory_narrative(
             ledger_id=lid,
             ledger_name=ledger_name_str,
@@ -1766,8 +1800,10 @@ def api_v1_rebalance(
             c_to_a_opportunities=res.get("c_to_a_opportunities") or [],
             goal_comparison=goal_comparison,
             holding_age_advisory=holding_age_advisory,
+            household_context=_reb_hh_ctx,
         )
         humanistic_care = advisory_narrative.get("humanistic_care")
+        rebalance_account_diagnosis = advisory_narrative.get("account_diagnosis")
     except Exception as exc:
         logger.warning("rebalance_narrative 生成跳过 (%s): %s", lid, exc)
 
@@ -1781,6 +1817,7 @@ def api_v1_rebalance(
         "goal_comparison": goal_comparison,
         "holding_age_advisory": holding_age_advisory,
         "advisory_narrative": advisory_narrative,
+        "account_diagnosis": rebalance_account_diagnosis,
         "humanistic_care": humanistic_care,
         "operation_care_quote": humanistic_care,
         "groups": {
@@ -3632,246 +3669,26 @@ def api_v1_list_ledgers() -> Dict[str, Any]:
 @app.get("/api/v1/ledgers/consolidated")
 def api_v1_ledgers_consolidated(ledger_ids: Optional[str] = None) -> Dict[str, Any]:
     """跨账本合并总览只读视角（严禁落盘修改任何账本）。"""
-    mlm = MultiLedgerManager.get_instance()
-    all_metas = mlm.list_ledgers()
+    from consolidated_service import build_consolidated_portfolio_summary
+    from account_diagnosis_engine import build_account_diagnosis
 
+    mlm = MultiLedgerManager.get_instance()
     requested_ids: Optional[List[str]] = None
     if ledger_ids is not None and str(ledger_ids).strip():
         requested_ids = [s.strip() for s in str(ledger_ids).split(",") if s.strip()]
 
-    target_metas: List[Dict[str, Any]] = []
-    if requested_ids is not None:
-        meta_by_id = {str(m.get("id", "")): m for m in all_metas}
-        for rid in requested_ids:
-            if rid in meta_by_id:
-                target_metas.append(meta_by_id[rid])
-    else:
-        for m in all_metas:
-            lid = str(m.get("id", ""))
-            ltype = str(m.get("type", "live") or "live").lower()
-            if bool(m.get("is_ephemeral_test", False)):
-                continue
-            if ltype in ("sandbox", "demo", "test"):
-                continue
-            if lid == "combat_29_funds":
-                continue
-            try:
-                pm = mlm.get_pm(lid)
-                if len(getattr(pm, "holdings", {}) or {}) > 0:
-                    target_metas.append(m)
-            except Exception:
-                continue
-
+    summary = build_consolidated_portfolio_summary(mlm, ledger_ids=requested_ids)
     try:
-        from lookthrough_analyzer import LookthroughAnalyzerMixin
-        _classify_fn = LookthroughAnalyzerMixin.classify_fund_asset_class
-    except Exception:
-        _classify_fn = lambda code, name=None: "其他"
+        summary["account_diagnosis"] = build_account_diagnosis(
+            scope="consolidated",
+            ledger_id="consolidated",
+            consolidated_summary=summary,
+        )
+    except Exception as exc:
+        logger.warning("consolidated account_diagnosis 生成跳过: %s", exc)
+        summary["account_diagnosis"] = None
 
-    fund_agg: Dict[str, Dict[str, Any]] = {}
-    ledger_breakdown: List[Dict[str, Any]] = []
-    total_available_cash = 0.0
-    total_in_transit_cash = 0.0
-    total_fund_mv = 0.0
-    total_cost_basis = 0.0
-    total_floating_pnl = 0.0
-
-    for m in target_metas:
-        lid = str(m.get("id", ""))
-        lname = str(m.get("name", lid))
-        ltype = str(m.get("type", "live") or "live")
-        try:
-            pm = mlm.get_pm(lid)
-        except Exception:
-            continue
-
-        holdings_dict = getattr(pm, "holdings", {}) or {}
-        avail_cash = round(float(getattr(pm, "available_cash", 0.0) or 0.0), 2)
-        in_transit = round(float(getattr(pm, "in_transit_cash", 0.0) or 0.0), 2)
-        l_mv = 0.0
-        l_cost = 0.0
-        l_pnl = 0.0
-
-        for raw_code, h in holdings_dict.items():
-            code = str(raw_code).strip().zfill(6)
-            if isinstance(h, dict):
-                fname = str(h.get("fund_name") or code)
-                mv = float(h.get("market_value") or 0.0)
-                sh = float(h.get("shares") or 0.0)
-                cp = float(h.get("cost_price") or h.get("cost_nav") or 0.0)
-                cb = float(h.get("cost_basis") if h.get("cost_basis") is not None else (sh * cp))
-                pnl = float(h.get("floating_pnl") if h.get("floating_pnl") is not None else (mv - cb))
-                s_cls = str(h.get("share_class") or "").upper().strip()
-            else:
-                fname = str(getattr(h, "fund_name", code) or code)
-                mv = float(getattr(h, "market_value", 0.0) or 0.0)
-                sh = float(getattr(h, "shares", 0.0) or 0.0)
-                cp = float(getattr(h, "cost_price", 0.0) or getattr(h, "cost_nav", 0.0) or 0.0)
-                cb_raw = getattr(h, "cost_basis", None)
-                cb = float(cb_raw if cb_raw is not None else (sh * cp))
-                pnl_raw = getattr(h, "floating_pnl", None)
-                pnl = float(pnl_raw if pnl_raw is not None else (mv - cb))
-                s_cls = str(getattr(h, "share_class", "") or "").upper().strip()
-
-            s_cls = _infer_share_class_from_name(fname, s_cls)
-
-            l_mv += mv
-            l_cost += cb
-            l_pnl += pnl
-
-            entry = fund_agg.get(code)
-            if entry is None:
-                asset_cls = str(_classify_fn(code, fname) or "其他")
-                entry = {
-                    "fund_code": code,
-                    "fund_name": fname,
-                    "share_class": s_cls,
-                    "asset_class": asset_cls,
-                    "market_value": 0.0,
-                    "cost_basis": 0.0,
-                    "floating_pnl": 0.0,
-                    "shares": 0.0,
-                    "accounts": [],
-                }
-                fund_agg[code] = entry
-            entry["market_value"] += mv
-            entry["cost_basis"] += cb
-            entry["floating_pnl"] += pnl
-            entry["shares"] += sh
-            entry["accounts"].append({
-                "ledger_id": lid,
-                "ledger_name": lname,
-                "market_value": round(mv, 2),
-                "shares": round(sh, 4),
-                "floating_pnl": round(pnl, 2),
-            })
-
-        l_mv = round(l_mv, 2)
-        l_cost = round(l_cost, 2)
-        l_pnl = round(l_pnl, 2)
-        l_eq = round(l_mv + avail_cash + in_transit, 2)
-        total_available_cash += avail_cash
-        total_in_transit_cash += in_transit
-        total_fund_mv += l_mv
-        total_cost_basis += l_cost
-        total_floating_pnl += l_pnl
-        ledger_breakdown.append({
-            "ledger_id": lid,
-            "ledger_name": lname,
-            "ledger_type": ltype,
-            "holding_count": len(holdings_dict),
-            "fund_market_value": l_mv,
-            "available_cash": avail_cash,
-            "in_transit_cash": in_transit,
-            "floating_pnl": l_pnl,
-            "total_equity": l_eq,
-            "weight_pct": 0.0,
-        })
-
-    total_fund_mv = round(total_fund_mv, 2)
-    total_cost_basis = round(total_cost_basis, 2)
-    total_floating_pnl = round(total_floating_pnl, 2)
-    total_available_cash = round(total_available_cash, 2)
-    total_in_transit_cash = round(total_in_transit_cash, 2)
-    total_equity = round(total_fund_mv + total_available_cash + total_in_transit_cash, 2)
-    total_floating_pnl_pct = round((total_floating_pnl / total_cost_basis) * 100.0, 2) if total_cost_basis > 0 else 0.0
-
-    for lb in ledger_breakdown:
-        lb["weight_pct"] = round((lb["total_equity"] / total_equity) * 100.0, 2) if total_equity > 0 else 0.0
-    ledger_breakdown.sort(key=lambda x: x["total_equity"], reverse=True)
-
-    consolidated_funds: List[Dict[str, Any]] = []
-    asset_class_map: Dict[str, Dict[str, Any]] = {}
-    base_name_groups: Dict[str, List[Dict[str, Any]]] = {}
-
-    for entry in fund_agg.values():
-        mv = round(entry["market_value"], 2)
-        cb = round(entry["cost_basis"], 2)
-        pnl = round(entry["floating_pnl"], 2)
-        pnl_pct = round((pnl / cb) * 100.0, 2) if cb > 0 else 0.0
-        w_pct = round((mv / total_equity) * 100.0, 2) if total_equity > 0 else 0.0
-        acc_count = len({a["ledger_id"] for a in entry["accounts"]})
-        item = {
-            "fund_code": entry["fund_code"],
-            "fund_name": entry["fund_name"],
-            "share_class": entry["share_class"],
-            "asset_class": entry["asset_class"],
-            "market_value": mv,
-            "cost_basis": cb,
-            "floating_pnl": pnl,
-            "floating_pnl_pct": pnl_pct,
-            "shares": round(entry["shares"], 4),
-            "weight_pct": w_pct,
-            "account_count": acc_count,
-            "accounts": entry["accounts"],
-        }
-        consolidated_funds.append(item)
-
-        ac = entry["asset_class"]
-        if ac not in asset_class_map:
-            asset_class_map[ac] = {"asset_class": ac, "market_value": 0.0, "fund_count": 0}
-        asset_class_map[ac]["market_value"] += mv
-        asset_class_map[ac]["fund_count"] += 1
-
-        base_n = _normalize_base_fund_name_for_share(entry["fund_name"])
-        if base_n:
-            base_name_groups.setdefault(base_n, []).append(item)
-
-    consolidated_funds.sort(key=lambda x: x["market_value"], reverse=True)
-    duplicate_funds = [f for f in consolidated_funds if f["account_count"] >= 2]
-
-    asset_class_breakdown = [
-        {
-            "asset_class": v["asset_class"],
-            "market_value": round(v["market_value"], 2),
-            "weight_pct": round((v["market_value"] / total_equity) * 100.0, 2) if total_equity > 0 else 0.0,
-            "fund_count": v["fund_count"],
-        }
-        for v in asset_class_map.values()
-    ]
-    if total_available_cash + total_in_transit_cash > 0:
-        cash_sum = round(total_available_cash + total_in_transit_cash, 2)
-        asset_class_breakdown.append({
-            "asset_class": "现金与在途",
-            "market_value": cash_sum,
-            "weight_pct": round((cash_sum / total_equity) * 100.0, 2) if total_equity > 0 else 0.0,
-            "fund_count": 0,
-        })
-    asset_class_breakdown.sort(key=lambda x: x["market_value"], reverse=True)
-
-    ac_dual_pairs: List[Dict[str, Any]] = []
-    for base_n, grp in base_name_groups.items():
-        classes = {g["share_class"] for g in grp}
-        if "A" in classes and "C" in classes:
-            a_items = [g for g in grp if g["share_class"] == "A"]
-            c_items = [g for g in grp if g["share_class"] == "C"]
-            ac_dual_pairs.append({
-                "base_name": base_n,
-                "a_codes": [g["fund_code"] for g in a_items],
-                "c_codes": [g["fund_code"] for g in c_items],
-                "a_market_value": round(sum(g["market_value"] for g in a_items), 2),
-                "c_market_value": round(sum(g["market_value"] for g in c_items), 2),
-                "combined_market_value": round(sum(g["market_value"] for g in grp), 2),
-            })
-    ac_dual_pairs.sort(key=lambda x: x["combined_market_value"], reverse=True)
-
-    return _sanitize_v1_payload({
-        "readonly": True,
-        "ledger_count": len(ledger_breakdown),
-        "unique_fund_count": len(consolidated_funds),
-        "total_fund_mv": total_fund_mv,
-        "total_cost_basis": total_cost_basis,
-        "total_floating_pnl": total_floating_pnl,
-        "total_floating_pnl_pct": total_floating_pnl_pct,
-        "total_available_cash": total_available_cash,
-        "total_in_transit_cash": total_in_transit_cash,
-        "total_equity": total_equity,
-        "asset_class_breakdown": asset_class_breakdown,
-        "duplicate_funds": duplicate_funds,
-        "ac_dual_pairs": ac_dual_pairs,
-        "ledger_breakdown": ledger_breakdown,
-        "holdings": consolidated_funds,
-    })
+    return _sanitize_v1_payload(summary)
 
 
 @app.post("/api/v1/ledgers/active")
