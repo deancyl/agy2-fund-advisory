@@ -221,3 +221,66 @@ def test_c3_blueprint_excludes_stale_wrong_codes():
     codes = {str(it.get("fund_code") or "").strip().zfill(6) for it in bp.get("items", [])}
     for bad in ("001071", "002352", "001053"):
         assert bad not in codes, f"C3 blueprint must not emit wrong code {bad}, got {codes}"
+
+
+def test_resolve_latest_completed_trade_date_uses_21h_nav_cutoff():
+    from datetime import datetime, timedelta, timezone
+    import remote_bundle_sync as rbs
+
+    cst = timezone(timedelta(hours=8))
+    # 2026-12-31 (Thu) 15:08 CST: 指数刚收盘，公募净值尚未完整公布 -> 返回上一交易日
+    assert rbs._resolve_latest_completed_trade_date(now=datetime(2026, 12, 31, 15, 8, tzinfo=cst)) == "2026-12-30"
+    # 2026-12-31 (Thu) 21:30 CST: 已过 21:00 官方净值切日点 -> 返回当日
+    assert rbs._resolve_latest_completed_trade_date(now=datetime(2026, 12, 31, 21, 30, tzinfo=cst)) == "2026-12-31"
+
+
+def test_bundle_hygiene_allows_intraday_post_close_nav_gap_before_21h(tmp_path, monkeypatch):
+    import remote_bundle_sync as rbs
+    from scripts.build_daily_public_bundle import _verify_bundle_hygiene_before_packaging
+
+    proc = tmp_path / "processed"
+    proc.mkdir(parents=True)
+    pd.DataFrame(
+        {"005561": [1.0, 1.01]},
+        index=pd.to_datetime(["2026-12-29", "2026-12-30"]),
+    ).to_parquet(proc / "market_elite_nav_matrix.parquet")
+    pd.DataFrame(
+        {
+            "date": ["2026-12-29", "2026-12-30", "2026-12-31"],
+            "H00300": [4000.0, 4010.0, 4020.0],
+        }
+    ).to_parquet(proc / "aligned_matrix_total_return.parquet", index=False)
+
+    monkeypatch.setattr(rbs, "_resolve_latest_completed_trade_date", lambda: "2026-12-30")
+    res = _verify_bundle_hygiene_before_packaging(
+        tmp_path,
+        {"lakehouse_sync": {"status": "partial", "appended_days": 0}},
+        skip_network=False,
+    )
+    assert res["status"] == "passed"
+
+
+def test_bundle_hygiene_still_blocks_stalled_nav_after_21h(tmp_path, monkeypatch):
+    import remote_bundle_sync as rbs
+    from scripts.build_daily_public_bundle import _verify_bundle_hygiene_before_packaging
+
+    proc = tmp_path / "processed"
+    proc.mkdir(parents=True)
+    pd.DataFrame(
+        {"005561": [1.0, 1.01]},
+        index=pd.to_datetime(["2026-12-29", "2026-12-30"]),
+    ).to_parquet(proc / "market_elite_nav_matrix.parquet")
+    pd.DataFrame(
+        {
+            "date": ["2026-12-29", "2026-12-30", "2026-12-31"],
+            "H00300": [4000.0, 4010.0, 4020.0],
+        }
+    ).to_parquet(proc / "aligned_matrix_total_return.parquet", index=False)
+
+    monkeypatch.setattr(rbs, "_resolve_latest_completed_trade_date", lambda: "2026-12-31")
+    with pytest.raises(RuntimeError, match="Lakehouse sync stalled"):
+        _verify_bundle_hygiene_before_packaging(
+            tmp_path,
+            {"lakehouse_sync": {"status": "partial", "appended_days": 0}},
+            skip_network=False,
+        )

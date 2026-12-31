@@ -349,9 +349,10 @@ def _verify_bundle_hygiene_before_packaging(data_dir: Path, network_report: Dict
 
     if not skip_network:
         lk_sync = network_report.get("lakehouse_sync") or {}
-        if lk_sync.get("status") == "partial" and int(lk_sync.get("appended_days", 0) or 0) == 0 and nav_latest < am_latest:
+        expected_nav_date = min(am_latest, latest_completed_td) if (am_latest and latest_completed_td) else am_latest
+        if lk_sync.get("status") == "partial" and int(lk_sync.get("appended_days", 0) or 0) == 0 and expected_nav_date and nav_latest < expected_nav_date:
             raise RuntimeError(
-                f"Lakehouse sync stalled (status=partial, appended_days=0, nav_latest={nav_latest} < aligned_latest={am_latest}); aborting publish to prevent false-green stale bundle."
+                f"Lakehouse sync stalled (status=partial, appended_days=0, nav_latest={nav_latest} < aligned_latest={am_latest}, expected_nav_date={expected_nav_date}, latest_completed_trade_date={latest_completed_td or 'unknown'}); aborting publish to prevent false-green stale bundle."
             )
 
     return {

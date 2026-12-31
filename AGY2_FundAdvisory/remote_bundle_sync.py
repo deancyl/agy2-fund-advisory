@@ -20,6 +20,7 @@ import os
 import tarfile
 import tempfile
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -204,21 +205,36 @@ def get_bundle_release_bases() -> List[str]:
     return _candidate_base_urls()
 
 
-def _resolve_latest_completed_trade_date() -> str:
+PUBLIC_FUND_NAV_PUBLISH_HOUR_CST = 21
+
+
+def _resolve_latest_completed_trade_date(now: Optional[datetime] = None) -> str:
+    """返回截至当前 CST 时刻已完成公募官方收盘净值发布的最近交易日。
+
+    公募基金官方收盘净值通常于交易日晚间 20:00-22:00 才完整公布；
+    以 21:00 CST 作为切日点（与 daily-market-data.yml 22:15 主触发窗对齐），
+    避免 15:00-21:00 指数已收盘但公募净值未发布导致的误判。
+    """
     try:
         from trading_calendar import CalendarParser
         cp = CalendarParser()
-        if hasattr(cp, "get_latest_completed_trade_date"):
+        if now is None and hasattr(cp, "get_latest_completed_trade_date"):
             d = cp.get_latest_completed_trade_date()
             if d:
                 return str(d)[:10]
-        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
-        now = _dt.now(_tz(_td(hours=8)))
-        today_s = now.strftime("%Y-%m-%d")
+        from datetime import timedelta as _td, timezone as _tz
+        cst = _tz(_td(hours=8))
+        if now is None:
+            ref_now = datetime.now(cst)
+        elif now.tzinfo is None:
+            ref_now = now.replace(tzinfo=cst)
+        else:
+            ref_now = now.astimezone(cst)
+        today_s = ref_now.strftime("%Y-%m-%d")
         tds = cp.get_trade_days("2024-01-01", today_s)
         if tds:
             iso_days = [f"{x[:4]}-{x[4:6]}-{x[6:8]}" for x in tds]
-            if iso_days[-1] == today_s and (now.hour < 15):
+            if iso_days[-1] == today_s and (ref_now.hour < PUBLIC_FUND_NAV_PUBLISH_HOUR_CST):
                 return iso_days[-2] if len(iso_days) >= 2 else iso_days[-1]
             return iso_days[-1]
     except Exception:
