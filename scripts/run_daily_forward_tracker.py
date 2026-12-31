@@ -225,7 +225,7 @@ def _compute_three_benchmarks(
     eqw_ret = 0.0
     bond_missing = False
     bond_stale = False
-    bond_source = "930609"
+    bond_source = "H11009"
     am_used_date = trade_date
 
     if am_p.is_file():
@@ -262,15 +262,16 @@ def _compute_three_benchmarks(
                         hs300_ret = r_hs
                     r_bond_930609 = _col_ret("930609")
                     r_bond_h11009 = _col_ret("H11009")
-                    r_bond = r_bond_930609
-                    # 若 930609 疑为停更前向填充（精确 0.0）而 H11009 已有真实变动，显式回退至 H11009 并标注 bond_stale
-                    if r_bond_930609 is not None and abs(r_bond_930609) < 1e-9 and r_bond_h11009 is not None and abs(r_bond_h11009) > 1e-6:
-                        r_bond = r_bond_h11009
+                    r_bond = r_bond_h11009
+                    bond_source = "H11009"
+                    # 优先采用 T+0 准时发布的官方中证综合债全收益 H11009；仅当缺失或疑为平盘停更而 930609 有真实变动时回退
+                    if r_bond_h11009 is not None and abs(r_bond_h11009) < 1e-9 and r_bond_930609 is not None and abs(r_bond_930609) > 1e-6:
+                        r_bond = r_bond_930609
                         bond_stale = True
-                        bond_source = "H11009_fallback"
-                    elif r_bond is None and r_bond_h11009 is not None:
-                        r_bond = r_bond_h11009
-                        bond_source = "H11009"
+                        bond_source = "930609_fallback"
+                    elif r_bond is None and r_bond_930609 is not None:
+                        r_bond = r_bond_930609
+                        bond_source = "930609"
                     if r_bond is not None:
                         bond_ret = r_bond
                     elif r_hs is not None:
@@ -454,7 +455,8 @@ def build_forward_scorecard(
     bond_navs = [float((r.get("benchmarks") or {}).get("bond_nav", 1.0)) for r in records]
     b3070_navs = [float((r.get("benchmarks") or {}).get("bench_30_70_nav", 1.0)) for r in records]
     eqw_navs = [float((r.get("benchmarks") or {}).get("equal_weight_nav", 1.0)) for r in records]
-    any_degraded = any(bool((r.get("benchmarks") or {}).get("bench_degraded", False)) for r in records)
+    historical_degraded_days = sum(1 for r in records if bool((r.get("benchmarks") or {}).get("bench_degraded", False)))
+    latest_degraded = bool(((records[-1].get("benchmarks") or {}).get("bench_degraded", False))) if records else False
 
     hs_ret_pct = round((hs_navs[-1] / max(hs_navs[0], 1e-9) - 1.0) * 100.0, 2)
     bond_ret_pct = round((bond_navs[-1] / max(bond_navs[0], 1e-9) - 1.0) * 100.0, 2)
@@ -518,7 +520,7 @@ def build_forward_scorecard(
         "market_signal": last.get("market_signal") or {},
         "benchmarks": {
             "hs300": {"return_pct": hs_ret_pct, "max_drawdown_pct": _compute_mdd_pct(hs_navs), "latest_nav": round(hs_navs[-1], 6), "label": "沪深300全收益"},
-            "bench_30_70": {"return_pct": b3070_ret_pct, "max_drawdown_pct": _compute_mdd_pct(b3070_navs), "latest_nav": round(b3070_navs[-1], 6), "label": "股债30/70基准", "degraded": any_degraded},
+            "bench_30_70": {"return_pct": b3070_ret_pct, "max_drawdown_pct": _compute_mdd_pct(b3070_navs), "latest_nav": round(b3070_navs[-1], 6), "label": "股债30/70基准", "degraded": latest_degraded, "historical_degraded_days": historical_degraded_days},
             "equal_weight": {"return_pct": eqw_ret_pct, "max_drawdown_pct": _compute_mdd_pct(eqw_navs), "latest_nav": round(eqw_navs[-1], 6), "label": "六大资产指数等权"},
         },
         "tiers": tiers_summary,

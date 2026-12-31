@@ -284,3 +284,127 @@ def test_bundle_hygiene_still_blocks_stalled_nav_after_21h(tmp_path, monkeypatch
             {"lakehouse_sync": {"status": "partial", "appended_days": 0}},
             skip_network=False,
         )
+
+
+def test_incremental_daily_sync_circuit_breaks_mismatched_mnf_and_recovers_via_pingzhongdata(tmp_path, monkeypatch):
+    import json
+    import urllib.request
+    import market_lakehouse as ml
+    import remote_bundle_sync as rbs
+
+    proc = tmp_path / "processed"
+    proc.mkdir(parents=True)
+    pd.DataFrame(
+        {"005561": [1.0, 1.01], "006210": [2.0, 2.002]},
+        index=pd.to_datetime(["2026-12-29", "2026-12-30"]),
+    ).to_parquet(proc / "market_elite_nav_matrix.parquet")
+    pd.DataFrame(
+        [
+            {"fund_code": "005561", "bucket_10": "dividend_value", "asset_class": "equity"},
+            {"fund_code": "006210", "bucket_10": "pure_bond", "asset_class": "bond"},
+        ]
+    ).to_parquet(proc / "market_elite_meta.parquet", index=False)
+    (proc / "market_elite_sync_status.json").write_text(
+        json.dumps({"latest_date": "2026-12-30", "last_daily_batch_errors": ["old_error"]}),
+        encoding="utf-8",
+    )
+
+    class _FakeResp:
+        def read(self):
+            return json.dumps({
+                "ErrCode": 0,
+                "Datas": [{"FCODE": "501099", "PDATE": "2026-12-29", "NAVCHGRT": "1.08"}],
+            }).encode("utf-8")
+
+    call_count = {"n": 0}
+    def _fake_urlopen(req, timeout=8):
+        call_count["n"] += 1
+        return _FakeResp()
+
+    def _fake_pz(fc, timeout=6):
+        if fc == "005561":
+            return {"df": pd.DataFrame({"date": ["2026-12-29", "2026-12-30", "2026-12-31"], "adj_nav": [1.0, 1.01, 1.0201]})}
+        return {"df": pd.DataFrame({"date": ["2026-12-29", "2026-12-30", "2026-12-31"], "adj_nav": [2.0, 2.002, 2.004002]})}
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.setattr(ml, "_fetch_pingzhongdata_adjusted_nav", _fake_pz)
+    monkeypatch.setattr(rbs, "_resolve_latest_completed_trade_date", lambda: "2026-12-31")
+
+    res = ml.incremental_daily_sync(cooldown_minutes=0, data_dir=tmp_path)
+    assert res["status"] == "ok"
+    assert res["sync_channel"] == "pingzhongdata_concurrent"
+    assert res["matched_datas_rows"] == 0
+    assert res["appended_days"] == 1
+    assert res["pz_updated_codes"] == 2
+    assert res["batch_errors"] == []
+    status_saved = json.loads((proc / "market_elite_sync_status.json").read_text(encoding="utf-8"))
+    assert "last_daily_batch_errors" not in status_saved
+
+
+def test_forward_tracker_prefers_h11009_for_bench_30_70_without_false_degraded(tmp_path):
+    from scripts import run_daily_forward_tracker as rdft
+
+    proc = tmp_path / "processed"
+    proc.mkdir(parents=True)
+    pd.DataFrame(
+        {
+            "date": ["2026-12-30", "2026-12-31"],
+            "H00300": [5960.0, 5990.0],
+            "930609": [1498.65, 1498.65],  # 平盘滞后
+            "H11009": [252.88, 253.05],    # T+0 正常更新
+            "AU9999": [1307.0, 1310.0],
+            "H00922": [12389.0, 12410.0],
+            "STAR50_STITCH": [1111.0, 1115.0],
+            "SPX_CNY": [6215.0, 6220.0],
+        }
+    ).to_parquet(proc / "aligned_matrix_total_return.parquet", index=False)
+
+    prev = {
+        "trade_date": "2026-12-30",
+        "benchmarks": {
+            "hs300_nav": 1.0,
+            "bond_nav": 1.0,
+            "bench_30_70_nav": 1.0,
+            "equal_weight_nav": 1.0,
+        },
+    }
+    res = rdft._compute_three_benchmarks(tmp_path, "2026-12-31", prev)
+    assert res["bond_source"] == "H11009"
+    assert res["bond_stale"] is False
+    assert res["bench_degraded"] is False
+
+
+def test_scorecard_bench_degraded_reflects_latest_not_stale_history():
+    from scripts import run_daily_forward_tracker as rdft
+
+    records = [
+        {
+            "trade_date": "2026-12-30",
+            "strategy_version": "2.9.8",
+            "git_sha": "abc1234",
+            "benchmarks": {
+                "hs300_nav": 1.0,
+                "bond_nav": 1.0,
+                "bench_30_70_nav": 1.0,
+                "equal_weight_nav": 1.0,
+                "bench_degraded": True,
+            },
+            "tiers": {"C3": {"nav": 1.0}},
+        },
+        {
+            "trade_date": "2026-12-31",
+            "strategy_version": "2.9.8",
+            "git_sha": "abc1234",
+            "benchmarks": {
+                "hs300_nav": 1.005,
+                "bond_nav": 1.001,
+                "bench_30_70_nav": 1.0022,
+                "equal_weight_nav": 1.003,
+                "bench_degraded": False,
+            },
+            "tiers": {"C3": {"nav": 1.002}},
+        },
+    ]
+    sc = rdft.build_forward_scorecard(records, {"valid": True, "head_sha256": "deadbeef"})
+    assert sc["benchmarks"]["bench_30_70"]["degraded"] is False
+    assert sc["benchmarks"]["bench_30_70"]["historical_degraded_days"] == 1

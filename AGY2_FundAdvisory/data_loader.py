@@ -1300,6 +1300,14 @@ class DataLoader:
                     print(f"[DataLoader] All core indices empty for {m_date}, market data not yet published. Skipping dirty cache persistence.")
                     continue
 
+                # 930609 官方发布常滞后 1 日；若当日缺失但 H11009 已有真实官方涨跌幅，先按同口径代理更新，次日由 tail_updated 自动覆写为精确值
+                if cs_data['930609'][cs_data['930609']['date'] == m_dt].empty and not cs_data['H11009'][cs_data['H11009']['date'] == m_dt].empty:
+                    _h_prev = float(prev_row.get('H11009', 0.0) or 0.0)
+                    _h_curr = float(new_row.get('H11009', 0.0) or 0.0)
+                    _b_prev = float(prev_row.get('930609', 0.0) or 0.0)
+                    if _h_prev > 0 and _h_curr > 0 and _b_prev > 0 and abs(_h_curr - _h_prev) > 1e-9:
+                        new_row['930609'] = round(_b_prev * (_h_curr / _h_prev), 4)
+
                 # STAR50 拼接（按目标列严格取 m_dt 之前的非空前值，禁止盲取全局 iloc[-2]）
                 sub_star = df_star[df_star['date'] == m_dt]['STAR50_STITCH'].dropna()
                 prev_star_s = df_star[df_star['date'] < m_dt]['STAR50_STITCH'].dropna()

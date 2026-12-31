@@ -6,6 +6,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        AGY2_GIT_SHA: ${AGY2_GIT_SHA:-unknown}
     ports:
       - "${AGY2_HOST_PORT:-8000}:8000"
     volumes:

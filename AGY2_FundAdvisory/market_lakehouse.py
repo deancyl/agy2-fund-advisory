@@ -1083,12 +1083,15 @@ def incremental_daily_sync(cooldown_minutes: int = 30, data_dir: Optional[Path] 
     total_batches = 0
     failed_batches = 0
     total_datas_rows = 0
+    matched_datas_rows = 0
     max_pdate_seen = ""
     batch_errors: List[str] = []
+    mnf_circuit_broken = False
 
     for i in range(0, len(codes), batch_size):
         total_batches += 1
         batch = codes[i : i + batch_size]
+        batch_set = set(batch)
         url = (
             "https://fundmobapi.eastmoney.com/FundMNewApi/FundMNFInfo"
             f"?pageIndex=1&pageSize={batch_size + 10}&plat=Android&appType=ttjj&product=EFund&Version=1&deviceid=agy2"
@@ -1096,7 +1099,8 @@ def incremental_daily_sync(cooldown_minutes: int = 30, data_dir: Optional[Path] 
         )
         batch_ok = False
         last_err = ""
-        for attempt, backoff in enumerate((0.0, 0.5, 1.5), start=1):
+        err_code_nonzero = False
+        for attempt, backoff in enumerate((0.0, 0.4), start=1):
             if backoff > 0:
                 time.sleep(backoff)
             req = urllib.request.Request(url, headers={"User-Agent": runtime_paths.DEFAULT_HTTP_USER_AGENT})
@@ -1104,21 +1108,29 @@ def incremental_daily_sync(cooldown_minutes: int = 30, data_dir: Optional[Path] 
                 raw = urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore")
                 requests_sent += 1
                 payload = json.loads(raw) or {}
+                err_code = payload.get("ErrCode")
                 datas = payload.get("Datas") or []
                 total_datas_rows += len(datas)
+                if err_code not in (None, 0, "0"):
+                    err_code_nonzero = True
                 if not datas:
-                    last_err = f"batch_{total_batches}_attempt_{attempt}: empty Datas (errCode={payload.get('ErrCode')})"
+                    last_err = f"batch_{total_batches}_attempt_{attempt}: empty Datas (errCode={err_code})"
                     continue
+                batch_matched = 0
                 for d in datas:
                     fc = str(d.get("FCODE") or "").strip().zfill(6)
+                    if not fc or fc not in batch_set or fc not in nav_mat.columns:
+                        continue
+                    batch_matched += 1
+                    matched_datas_rows += 1
                     is_buy_s = str(d.get("ISBUY") or "").strip()
-                    if fc and fc in nav_mat.columns and is_buy_s in ("0", "1", "2", "4", "8", "9"):
+                    if is_buy_s in ("0", "1", "2", "4", "8", "9"):
                         buy_state_by_code[fc] = is_buy_s not in ("0", "4")
                     pdate = str(d.get("PDATE") or "").strip()[:10]
                     if len(pdate) == 10 and pdate > max_pdate_seen:
                         max_pdate_seen = pdate
                     chg_raw = d.get("NAVCHGRT")
-                    if not fc or fc not in nav_mat.columns or len(pdate) != 10 or chg_raw in (None, "", "--"):
+                    if len(pdate) != 10 or chg_raw in (None, "", "--"):
                         continue
                     try:
                         dt = pd.Timestamp(pdate).normalize()
@@ -1129,6 +1141,9 @@ def incremental_daily_sync(cooldown_minutes: int = 30, data_dir: Optional[Path] 
                     if -lim_pct <= chg_pct <= lim_pct:
                         updates_by_date.setdefault(dt, {})[fc] = chg_pct
                         latest_pdate_by_code[fc] = dt
+                if batch_matched == 0:
+                    last_err = f"batch_{total_batches}_attempt_{attempt}: mismatched Datas (got={len(datas)}, matched=0, errCode={err_code})"
+                    continue
                 batch_ok = True
                 break
             except Exception as exc:
@@ -1138,10 +1153,14 @@ def incremental_daily_sync(cooldown_minutes: int = 30, data_dir: Optional[Path] 
             failed_batches += 1
             if last_err:
                 batch_errors.append(last_err)
+            if total_batches == 1 and (err_code_nonzero or matched_datas_rows == 0):
+                mnf_circuit_broken = True
+                break
         time.sleep(0.15)
 
-    # 若全部失败或零返回有效行，先尝试 pingzhongdata 轻量并发兜底（避免海外云机房被单一接口空返回/限流拖停）
+    # 若主源失败、命中率不足 50% 或零有效匹配行，启用 pingzhongdata 并发通道补齐（避免单一接口退化/风控拖停）
     pingzhong_fallback_used = False
+    pz_updated_codes = 0
     latest_completed_td = ""
     try:
         import remote_bundle_sync as _rbs
@@ -1150,14 +1169,26 @@ def incremental_daily_sync(cooldown_minutes: int = 30, data_dir: Optional[Path] 
         latest_completed_td = ""
 
     last_existing_s = str(pd.Timestamp(nav_mat.index[-1]).normalize())[:10]
+    min_healthy_matches = max(1, int(len(codes) * 0.5))
     need_pz_fallback = (
-        (total_batches > 0 and (failed_batches == total_batches or total_datas_rows == 0))
+        (total_batches > 0 and (failed_batches > 0 or matched_datas_rows < min_healthy_matches))
         or (bool(latest_completed_td) and last_existing_s < latest_completed_td and max_pdate_seen <= last_existing_s)
     )
     if need_pz_fallback and len(codes) > 0:
         pingzhong_fallback_used = True
-        pz_deadline = time.monotonic() + 35.0
+        pz_deadline = time.monotonic() + 60.0
         pz_rows: Dict[pd.Timestamp, Dict[str, float]] = {}
+        target_pz_codes = (
+            codes
+            if matched_datas_rows == 0
+            else [
+                fc for fc in codes
+                if fc not in latest_pdate_by_code
+                or (latest_completed_td and str(latest_pdate_by_code[fc])[:10] < latest_completed_td)
+            ]
+        )
+        if not target_pz_codes:
+            target_pz_codes = list(codes)
 
         def _fetch_one_pz(fc_item: str):
             if time.monotonic() >= pz_deadline:
@@ -1175,8 +1206,8 @@ def incremental_daily_sync(cooldown_minutes: int = 30, data_dir: Optional[Path] 
                 return fc_item, None
 
         from concurrent.futures import ThreadPoolExecutor as _TPE, as_completed as _as_comp
-        with _TPE(max_workers=6) as _pool:
-            futs = [_pool.submit(_fetch_one_pz, fc) for fc in codes]
+        with _TPE(max_workers=12) as _pool:
+            futs = [_pool.submit(_fetch_one_pz, fc) for fc in target_pz_codes]
             for fut in _as_comp(futs):
                 fc_i, df_pz = fut.result()
                 if df_pz is None or df_pz.empty:
@@ -1195,6 +1226,7 @@ def incremental_daily_sync(cooldown_minutes: int = 30, data_dir: Optional[Path] 
                 if newer_df.empty:
                     continue
                 prev_adj = base_adj
+                fc_had_update = False
                 for dt_n, row_n in newer_df.iterrows():
                     cur_adj = float(row_n.get("adj_nav", 0.0) or 0.0)
                     if cur_adj <= 0 or prev_adj <= 0:
@@ -1204,27 +1236,33 @@ def incremental_daily_sync(cooldown_minutes: int = 30, data_dir: Optional[Path] 
                     lim_pct = code_jump_limit_pct.get(fc_i, 22.0)
                     if -lim_pct <= chg_pct <= lim_pct:
                         pz_rows.setdefault(pd.Timestamp(dt_n).normalize(), {})[fc_i] = chg_pct
+                        fc_had_update = True
                         dt_s = str(pd.Timestamp(dt_n).normalize())[:10]
                         if dt_s > max_pdate_seen:
                             max_pdate_seen = dt_s
+                if fc_had_update:
+                    pz_updated_codes += 1
 
         for dt_p, fc_map in pz_rows.items():
             updates_by_date.setdefault(dt_p, {})
             for fc_k, chg_v in fc_map.items():
                 updates_by_date[dt_p].setdefault(fc_k, chg_v)
 
-    # 若主源全部失败或零数据返回且兜底亦无任何更新，严禁伪装成 ok/partial 静默过关！
-    if total_batches > 0 and (failed_batches == total_batches or total_datas_rows == 0) and not updates_by_date:
+    # 若主源无有效匹配且兜底亦无任何更新，严禁伪装成 ok/partial 静默过关！
+    if total_batches > 0 and matched_datas_rows == 0 and not updates_by_date:
         return {
             "status": "error",
-            "error": f"EastMoney FundMNFInfo returned 0 usable rows ({failed_batches}/{total_batches} failed) and pingzhongdata fallback yielded no updates",
+            "sync_channel": "pingzhongdata_concurrent" if pingzhong_fallback_used else "eastmoney_mnf",
+            "error": f"EastMoney FundMNFInfo returned 0 matched rows ({failed_batches}/{total_batches} failed, raw_rows={total_datas_rows}, circuit_broken={mnf_circuit_broken}) and pingzhongdata fallback yielded no updates",
             "requests_sent": requests_sent,
             "failed_batches": failed_batches,
             "total_batches": total_batches,
             "total_datas_rows": total_datas_rows,
+            "matched_datas_rows": matched_datas_rows,
             "max_pdate_seen": max_pdate_seen,
             "batch_errors": batch_errors[:5],
             "pingzhong_fallback_used": pingzhong_fallback_used,
+            "pz_updated_codes": pz_updated_codes,
             "appended_days": 0,
             "updated_cells": 0,
             "elapsed_ms": int(round((time.monotonic() - t0) * 1000)),
@@ -1329,33 +1367,59 @@ def incremental_daily_sync(cooldown_minutes: int = 30, data_dir: Optional[Path] 
     except Exception:
         pass
 
-    status_old["latest_date"] = str(nav_mat.index[-1])[:10]
+    latest_nav_after_sync = str(nav_mat.index[-1])[:10]
+    pz_recovered = bool(
+        pingzhong_fallback_used
+        and (appended_days > 0 or backfilled_holes > 0 or (latest_completed_td and latest_nav_after_sync >= latest_completed_td))
+    )
+    if (failed_batches == 0 and matched_datas_rows >= min_healthy_matches) or pz_recovered:
+        final_status = "ok"
+    elif matched_datas_rows == 0 and appended_days == 0 and backfilled_holes == 0:
+        final_status = "error"
+    else:
+        final_status = "partial"
+
+    if pingzhong_fallback_used and matched_datas_rows == 0:
+        sync_channel = "pingzhongdata_concurrent"
+    elif pingzhong_fallback_used:
+        sync_channel = "eastmoney_mnf+pingzhongdata"
+    else:
+        sync_channel = "eastmoney_mnf"
+
+    status_old["latest_date"] = latest_nav_after_sync
     status_old["trading_days"] = int(len(nav_mat))
     status_old["daily_sync_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    status_old["sync_channel"] = sync_channel
     status_old["last_daily_requests"] = requests_sent
     status_old["last_daily_appended_days"] = appended_days
     status_old["last_daily_backfilled_holes"] = backfilled_holes
     status_old["last_daily_failed_batches"] = failed_batches
     status_old["last_daily_total_datas_rows"] = total_datas_rows
+    status_old["last_daily_matched_datas_rows"] = matched_datas_rows
     status_old["last_daily_max_pdate_seen"] = max_pdate_seen
     status_old["last_daily_pingzhong_fallback_used"] = pingzhong_fallback_used
-    if batch_errors:
+    status_old["last_daily_pz_updated_codes"] = pz_updated_codes
+    if final_status == "ok":
+        status_old.pop("last_daily_batch_errors", None)
+    elif batch_errors:
         status_old["last_daily_batch_errors"] = batch_errors[:5]
     status_out.parent.mkdir(parents=True, exist_ok=True)
     status_out.write_text(
         json.dumps(status_old, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
-    final_status = "ok" if (failed_batches == 0 and total_datas_rows > 0) else ("error" if (total_datas_rows == 0 and appended_days == 0 and backfilled_holes == 0) else "partial")
     return {
         "status": final_status,
+        "sync_channel": sync_channel,
         "requests_sent": requests_sent,
         "total_batches": total_batches,
         "failed_batches": failed_batches,
         "total_datas_rows": total_datas_rows,
+        "matched_datas_rows": matched_datas_rows,
         "max_pdate_seen": max_pdate_seen,
-        "batch_errors": batch_errors[:5],
+        "batch_errors": [] if final_status == "ok" else batch_errors[:5],
         "pingzhong_fallback_used": pingzhong_fallback_used,
+        "pz_updated_codes": pz_updated_codes,
         "appended_days": appended_days,
         "updated_cells": updated_cells,
         "backfilled_holes": backfilled_holes,
