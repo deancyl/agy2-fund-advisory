@@ -1,27 +1,30 @@
 {
   "status": "ok",
-  "generated_at": "2026-12-30 05:15:26",
-  "live_forward_days": 10,
+  "generated_at": "2026-12-31 10:48:11",
+  "live_forward_days": 11,
   "maturity_stage": "seed_pipeline_check",
-  "maturity_banner": "🌱 极早期管道观察期（累计 10 交易日 < 20 日：仅核验记账零断更与哈希链防伪，严禁凭几天涨跌下策略结论）",
+  "maturity_banner": "🌱 极早期管道观察期（累计 11 交易日 < 20 日：仅核验记账零断更与哈希链防伪，严禁凭几天涨跌下策略结论）",
   "chain_verified": true,
-  "head_sha256": "c2067a625de73474b8919719a9046b814f06b8c9bae0852a80e594321f69bea8",
+  "head_sha256": "8edb56d6dc5df11132420ba8d504fdb137c89d56e29e0cc394a177f22918f092",
   "benchmarks_return_pct": {
-    "hs300": -1.9,
-    "bond": 0.15,
-    "bench_30_70": -0.48,
-    "equal_weight": -2.1
+    "hs300": -0.94,
+    "bond": 0.22,
+    "bench_30_70": -0.14,
+    "equal_weight": -2.12
   },
   "tiers": {
     "C1": {
-      "latest_nav": 0.992584,
-      "total_return_pct": -0.74,
+      "latest_nav": 0.995986,
+      "total_return_pct": -0.4,
       "annualized_return_pct": null,
-      "risk_matched_bench_ret_pct": -0.18,
-      "excess_vs_risk_matched_pct": -0.56,
-      "excess_ci90_pct": null,
+      "risk_matched_bench_ret_pct": 0.03,
+      "excess_vs_risk_matched_pct": -0.43,
+      "excess_ci90_pct": [
+        -0.65,
+        -0.23
+      ],
       "statistical_verdict": "⏳ 尚无法区分本事与运气",
-      "buy_and_hold_return_pct": -0.74,
+      "buy_and_hold_return_pct": -0.4,
       "rebalance_net_contribution_pct": 0.0,
       "nav_backfill_drift_pct": 0.0,
       "rebalance_count": 0,
@@ -29,20 +32,23 @@
       "max_drawdown_pct": -0.85,
       "dd_redline_pct": -5.0,
       "dd_cap_breached": false,
-      "current_underwater_days": 9,
-      "max_underwater_days": 9,
+      "current_underwater_days": 10,
+      "max_underwater_days": 10,
       "restricted_weight_pct": 0.0,
       "restricted_codes": []
     },
     "C2": {
-      "latest_nav": 0.995623,
-      "total_return_pct": -0.44,
+      "latest_nav": 0.999871,
+      "total_return_pct": -0.01,
       "annualized_return_pct": null,
-      "risk_matched_bench_ret_pct": -0.46,
-      "excess_vs_risk_matched_pct": 0.02,
-      "excess_ci90_pct": null,
+      "risk_matched_bench_ret_pct": -0.13,
+      "excess_vs_risk_matched_pct": 0.12,
+      "excess_ci90_pct": [
+        -1.16,
+        1.36
+      ],
       "statistical_verdict": "⏳ 尚无法区分本事与运气",
-      "buy_and_hold_return_pct": -0.3,
+      "buy_and_hold_return_pct": 0.13,
       "rebalance_net_contribution_pct": 0.0,
       "nav_backfill_drift_pct": -0.14,
       "rebalance_count": 0,
@@ -50,20 +56,23 @@
       "max_drawdown_pct": -0.74,
       "dd_redline_pct": -10.0,
       "dd_cap_breached": false,
-      "current_underwater_days": 9,
-      "max_underwater_days": 9,
+      "current_underwater_days": 10,
+      "max_underwater_days": 10,
       "restricted_weight_pct": 0.0,
       "restricted_codes": []
     },
     "C3": {
-      "latest_nav": 0.990737,
-      "total_return_pct": -0.93,
+      "latest_nav": 0.994713,
+      "total_return_pct": -0.53,
       "annualized_return_pct": null,
-      "risk_matched_bench_ret_pct": -0.75,
-      "excess_vs_risk_matched_pct": -0.18,
-      "excess_ci90_pct": null,
+      "risk_matched_bench_ret_pct": -0.29,
+      "excess_vs_risk_matched_pct": -0.24,
+      "excess_ci90_pct": [
+        -1.49,
+        1.01
+      ],
       "statistical_verdict": "⏳ 尚无法区分本事与运气",
-      "buy_and_hold_return_pct": -0.71,
+      "buy_and_hold_return_pct": -0.31,
       "rebalance_net_contribution_pct": 0.0,
       "nav_backfill_drift_pct": -0.22,
       "rebalance_count": 0,
@@ -71,41 +80,47 @@
       "max_drawdown_pct": -0.98,
       "dd_redline_pct": -18.0,
       "dd_cap_breached": false,
-      "current_underwater_days": 9,
-      "max_underwater_days": 9,
+      "current_underwater_days": 10,
+      "max_underwater_days": 10,
       "restricted_weight_pct": 0.0,
       "restricted_codes": []
     },
     "C4": {
-      "latest_nav": 0.998379,
-      "total_return_pct": -0.16,
+      "latest_nav": 1.00593,
+      "total_return_pct": 0.59,
       "annualized_return_pct": null,
-      "risk_matched_bench_ret_pct": -1.04,
-      "excess_vs_risk_matched_pct": 0.88,
-      "excess_ci90_pct": null,
+      "risk_matched_bench_ret_pct": -0.45,
+      "excess_vs_risk_matched_pct": 1.04,
+      "excess_ci90_pct": [
+        -0.53,
+        2.45
+      ],
       "statistical_verdict": "⏳ 尚无法区分本事与运气",
-      "buy_and_hold_return_pct": 0.04,
+      "buy_and_hold_return_pct": 0.8,
       "rebalance_net_contribution_pct": 0.0,
-      "nav_backfill_drift_pct": -0.2,
+      "nav_backfill_drift_pct": -0.21,
       "rebalance_count": 0,
       "cumulative_fee_pct": 0.0,
       "max_drawdown_pct": -0.67,
       "dd_redline_pct": -25.0,
       "dd_cap_breached": false,
-      "current_underwater_days": 9,
+      "current_underwater_days": 0,
       "max_underwater_days": 9,
       "restricted_weight_pct": 0.0,
       "restricted_codes": []
     },
     "C5": {
-      "latest_nav": 0.998122,
-      "total_return_pct": -0.19,
+      "latest_nav": 1.006702,
+      "total_return_pct": 0.67,
       "annualized_return_pct": null,
-      "risk_matched_bench_ret_pct": -1.28,
-      "excess_vs_risk_matched_pct": 1.09,
-      "excess_ci90_pct": null,
+      "risk_matched_bench_ret_pct": -0.59,
+      "excess_vs_risk_matched_pct": 1.26,
+      "excess_ci90_pct": [
+        -0.42,
+        2.82
+      ],
       "statistical_verdict": "⏳ 尚无法区分本事与运气",
-      "buy_and_hold_return_pct": -0.0,
+      "buy_and_hold_return_pct": 0.86,
       "rebalance_net_contribution_pct": 0.0,
       "nav_backfill_drift_pct": -0.19,
       "rebalance_count": 0,
@@ -113,7 +128,7 @@
       "max_drawdown_pct": -0.58,
       "dd_redline_pct": -35.0,
       "dd_cap_breached": false,
-      "current_underwater_days": 9,
+      "current_underwater_days": 0,
       "max_underwater_days": 9,
       "restricted_weight_pct": 0.0,
       "restricted_codes": []
@@ -123,13 +138,13 @@
     "horizon_days": 20,
     "evaluated_samples": 0,
     "hit_rate_pct": null,
-    "note": "当前样本 10 日，待满 21 交易日后自动解锁事后命中率统计"
+    "note": "当前样本 11 日，待满 21 交易日后自动解锁事后命中率统计"
   },
   "signal_hit_60d": {
     "horizon_days": 60,
     "evaluated_samples": 0,
     "hit_rate_pct": null,
-    "note": "当前样本 10 日，待满 61 交易日后自动解锁事后命中率统计"
+    "note": "当前样本 11 日，待满 61 交易日后自动解锁事后命中率统计"
   },
   "version_segments": [
     {
@@ -190,16 +205,16 @@
     },
     {
       "strategy_version": "2.9.7",
-      "git_sha": "f2c5d8c",
+      "git_sha": "a71272e",
       "start_date": "2026-12-29",
-      "end_date": "2026-12-29",
-      "days": 1,
+      "end_date": "2026-12-30",
+      "days": 2,
       "tier_returns_pct": {
-        "C1": 0.0,
-        "C2": 0.0,
-        "C3": 0.0,
-        "C4": 0.0,
-        "C5": 0.0
+        "C1": 0.34,
+        "C2": 0.43,
+        "C3": 0.4,
+        "C4": 0.76,
+        "C5": 0.86
       }
     }
   ]
