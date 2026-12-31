@@ -1,13 +1,14 @@
 # Wind 量化投顾系统持续进化日志 (PROGRESS_LOG.md)
 
 ## 世代版本概览
-- 当前版本：**v2.9.7 (无 LLM 分账户/总账户精准量化诊断 × 8 大行为金融学双语域劝诫 × Python/Rust 双端同构)**
-- 最新进展（2026-12-29）：
-  - **P0 精准量化底座修复与领域抽离**：重构 `portfolio_optimizer.py` 的 `calculate_portfolio_risk_contributions` 为资产类混合协方差 + PSD 正定投影（根治单基缺数导致全组合协方差退化及纯债误判为 18% 高波权益的 Bug），补齐 `cov_coverage_pct` / `is_fallback` / `diversification_ratio` / `effective_n` / `vol_drag_annual_pct`；新建 `consolidated_service.py` 抽离多账本合并领域服务（含跨户 A+C 年化白交费估算）及只读轻量 `build_household_context`；清除 `rebalance_narrative.py` 中的 `1.54`/`4.50` 静默利率兜底与 7 只硬编码债基白名单。
-  - **P1 统一无 LLM 账户诊断引擎与双语域前端**：落地双端共享规则集 `advisory_rules_v1.json` 与 `account_diagnosis_engine.py`，汇聚 6 维量化证据图谱、客观持仓聚类与名实背离检测、家庭总盘子跨层视角、4 级冲突仲裁（Top 2 核心矛盾）及 8 大行为金融学状态机；原生输出带个人数据锚点的四段式双语域劝诫（`rational` 80% 冷静剖析+20%温和点睛 / `empathic` 深度情绪缓冲 / `auto` 情境自适应）。全量接入 `/api/v1/overview`、`/api/v1/rebalance`、`/api/v1/ledgers/consolidated`、双份 `openapi_v1.json` 及前端 `AccountDiagnosisCard.tsx`（分户、总户、调仓三处联动）。
-  - **P2 Android Rust 离线核心同构与回归固化**：新增 `mobile/agy2-core/src/advisory_diagnosis.rs` 编译期嵌入同一份 `advisory_rules_v1.json`，在现有 `CompactLakehouse` 上零格式破坏实现离线 PCR/DR、客观聚类、行为状态机与双语域劝诫（显式标注 `offline_degraded_items`）；新增 `tests/test_account_diagnosis_engine.py` 并合入 CI。
-  - **门禁验证**：4/4 只读红线 SHA-256、20 项 Python 核心回归、`web/` 生产构建（0 error）与 Android Rust 真紧凑包 19/19 测试全绿。
+- 当前版本：**v2.9.8 (调仓页动作优先三层重构 × 可执行落地权重与效用门控 × 定投/尾盘全链路对齐)**
+- 最新进展（2026-12-31）：
+  - **调仓页动作优先三层信息架构重构**：重构 `web/src/pages/RebalancePage.tsx`（Layer 1 紧凑单卡决策头合并 15:00 交易时钟 + 目标/资金闭环 KPI + 至多 1 条高优预警条；Layer 2 无障碍三页签 `今日执行清单` / `深度诊断与劝诫` / `新钱定投 & 费率工具`），默认首屏直达两阶段清单（Phase 1 先卖出回笼 + Phase 2 再买入配置，含笔数/金额小计与行内限购分日徽标），尾仓/持仓/全拦截 C→A 诊断默认折叠；`ProactiveBriefingBanner.tsx` 在调仓页非紧急时隐藏冗余顶部横幅。
+  - **可执行落地权重测算 + 稳健低换手效用门控**：`api_server.py` 新增 `_compute_executable_post_weights`、`_build_maintenance_only_target_weights` 与 `_classify_goal_comparison_verdict`，为 `goal_comparison` 输出 `evaluation_basis: "executable_orders"`、`verdict` 与 `utility_gate`；原持仓 `P05 >= 0%` 且机械降权伤及达标率时自动收缩为低摩擦维护（仅尾仓+C→A），前端按 `verdict` 动态配色/文案并弱化降维场景「复制清单」强引导；Android Rust `ledger_store.rs` 同步契约。
+  - **定投 / 尾盘目标对齐、基金中文名解析与英文键清理**：扩展 `POST /api/v1/cashflow/plan`（9 项可选字段）与 `GET /api/v1/trading/cutoff_brief`（6 项可选参数）严格对齐当前调仓目标；新增纯本地中文基金名解析链 `_resolve_cashflow_fund_name` 消除裸代码重复；`account_diagnosis_engine.py` 移除 `hybrid_covariance_prior_fill` 并规范为 `macro_rates`，前端 `AccountDiagnosisCard.tsx` 补齐中文映射与去重。
+  - **防抱团单簇硬红线与每日流水线根治**：升级 `goal_driven_selector.py` 护栏 6 为两级替换搜索，并修复 `_enforce_exact_fund_bounds` 在 `sum(caps) < 1.02` 扩容时顶破 `ai_semi_tech` 46% 红线的 Bug（提交 `a71272e`），`Daily Public Market Data Pipeline` 已恢复全绿。
 - 历史版本基线：
+  - **v2.9.7**（2026-12-29）：无 LLM 分账户/总账户精准量化诊断（`account_diagnosis_engine.py` + `consolidated_service.py` + 混合协方差 PCR/DR）× 8 大行为金融学双语域劝诫（`advisory_rules_v1.json` + `AccountDiagnosisCard.tsx`）× Android Rust 离线同构。
   - **v2.9.6**（2026-12-29）：调仓四项根治修复（消除 `(¥1, ¥10]` 裁剪死区与全局先卖后买、双核纯债锚点分散、高风险/纯海外专户免硬塞国内债、C→A 真实交易规则费率回本精算）× 4 维投顾文字研判 `rebalance_narrative.py` × 操作级人文关怀语录。
   - **v2.9.5**（2026-12-28）：实盘持仓扩展净值湖仓 100% 覆盖根治（`user_holdings_lakehouse.py`）× 批量持有天数校准全链路三端升级（`holding_age_service.py` + `BulkHoldingDaysModal` + Rust 对齐）。
   - **v2.9.4**（2026-12-25）：真实持仓四维回检闭环 × OCR 批量去重提速 × 买方交易安全硬闸门 × 双轨风控与 Android Rust 同步。

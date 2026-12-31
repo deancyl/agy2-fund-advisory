@@ -337,3 +337,110 @@ def test_executable_post_weights_and_utility_gate_maintenance_only(monkeypatch):
     assert payload["tail_sweep"]["count"] >= 1
     assert payload["core_trades"]["count"] == 0
 
+
+def test_cashflow_plan_full_market_solved_alignment_and_bond_chinese_names(monkeypatch):
+    """POST /api/v1/cashflow/plan 在 full_market_solved 模式下应与量化求解器目标权重对齐，且债基锚点解析为中文名。"""
+    import goal_driven_selector as gds
+
+    holdings = {
+        "005561": _mk_holding("005561", "创金合信中证红利低波动指数A", 20000.0, days=200, share_class="A"),
+    }
+    fake_pm = SimpleNamespace(
+        holdings=holdings,
+        available_cash=5000.0,
+        is_qdii_fund=lambda c, n="": False,
+    )
+    fake_mlm = SimpleNamespace(list_ledgers=lambda: [{"id": "mock_dca", "name": "定投对齐测试", "default_tier": "C3"}])
+    monkeypatch.setattr(api_server, "_get_active_context", lambda lid=None: (fake_mlm, "mock_dca", fake_pm, {"cgb_10y_yield": 1.54}))
+    monkeypatch.setattr(api_server, "prefetch_batch_fund_quotes", lambda codes: {})
+    monkeypatch.setattr(api_server, "_safe_index_point", lambda snap: 3800.0)
+
+    captured = {}
+
+    def _fake_solve(**kwargs):
+        captured.update(kwargs)
+        return {
+            "final_weights": {
+                "008668": 0.25,
+                "003407": 0.25,
+                "003156": 0.25,
+                "002351": 0.25,
+            },
+            "fund_cards_meta": {},  # 刻意置空，验证本地目录/交易规则兜底解析中文名
+        }
+
+    monkeypatch.setattr(gds, "solve_goal_driven_portfolio", _fake_solve)
+
+    req = api_server.CashflowPlanRequest(
+        ledger_id="mock_dca",
+        monthly_new_cash=4000.0,
+        plan_months=3,
+        rigid_reserve=1000.0,
+        target_source="full_market_solved",
+        tier="C2",
+        model="risk_parity",
+        fund_count=4,
+        universe_mode="full_market",
+        target_return_pct=6.5,
+        horizon_months=18,
+    )
+    res = api_server.api_v1_cashflow_plan(req)
+    assert captured["risk_level"] == "C2"
+    assert captured["model_id"] == "risk_parity"
+    assert captured["fund_count"] == 4
+    assert captured["universe_mode"] == "full_market"
+    assert captured["target_return_pct"] == 6.5
+    assert captured["horizon_months"] == 18
+    assert res["target_source"] == "full_market_solved"
+    assert res["tier"] == "C2"
+
+    allocs = res["dca_plan"]["allocations"]
+    by_code = {a["fund_code"]: a["fund_name"] for a in allocs}
+    for code in ("008668", "003407", "003156", "002351"):
+        assert code in by_code, f"Missing bond code {code} in DCA allocations: {by_code}"
+        assert by_code[code] != code, f"Bare code leaked as fund_name for {code}"
+        assert not by_code[code].startswith("公募基金_"), f"Placeholder leaked for {code}: {by_code[code]}"
+        assert any("\u4e00" <= ch <= "\u9fff" for ch in by_code[code]), f"Expected Chinese name for {code}, got {by_code[code]}"
+
+
+def test_cutoff_brief_forwards_target_source_and_tier(monkeypatch):
+    """GET /api/v1/trading/cutoff_brief 应透传 target_source/tier/model/fund_count/universe_mode/horizon_months 至 api_v1_rebalance。"""
+    import market_lakehouse as ml
+    import phase2_workflow_engine as p2
+
+    holdings = {
+        "005561": _mk_holding("005561", "创金合信中证红利低波动指数A", 20000.0, days=200, share_class="A"),
+    }
+    fake_pm = SimpleNamespace(holdings=holdings, available_cash=0.0)
+    fake_mlm = SimpleNamespace(list_ledgers=lambda: [{"id": "mock_cut", "name": "截止简报测试", "default_tier": "C3"}])
+    monkeypatch.setattr(api_server, "_get_active_context", lambda lid=None: (fake_mlm, "mock_cut", fake_pm, {}))
+    monkeypatch.setattr(ml, "load_elite_lakehouse", lambda: (None, None, {}))
+    monkeypatch.setattr(p2, "evaluate_holding_take_profit_radar", lambda h, nav_matrix=None, ledger_id=None: {})
+    monkeypatch.setattr(api_server, "_arbitrate_market_verdict", lambda snap: {})
+
+    called = {}
+
+    def _fake_rebalance(**kwargs):
+        called.update(kwargs)
+        return {"core_trades": {"items": []}, "tail_sweep": {"items": []}}
+
+    monkeypatch.setattr(api_server, "api_v1_rebalance", _fake_rebalance)
+    res = api_server.api_v1_trading_cutoff_brief(
+        ledger_id="mock_cut",
+        target_source="full_market_solved",
+        tier="C4",
+        model="barbell_growth",
+        fund_count=5,
+        universe_mode="full_market",
+        horizon_months=36,
+    )
+    assert res["ledger_id"] == "mock_cut"
+    assert called["ledger_id"] == "mock_cut"
+    assert called["target_source"] == "full_market_solved"
+    assert called["tier"] == "C4"
+    assert called["model"] == "barbell_growth"
+    assert called["fund_count"] == 5
+    assert called["universe_mode"] == "full_market"
+    assert called["horizon_months"] == 36
+
+

@@ -428,7 +428,7 @@ except Exception:
     pass
 
 
-app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.9.7", lifespan=_lifespan)
+app = FastAPI(title="AGY2-FundAdvisory Local Quant API", version="2.9.8", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_ALLOWED_CORS_ORIGINS,
@@ -1016,6 +1016,15 @@ class CashflowPlanRequest(BaseModel):
     rigid_reserve: float = 0.0
     monthly_cash: Optional[float] = None
     reserve_fund: Optional[float] = None
+    target_source: Optional[str] = None
+    tier: Optional[str] = None
+    model: Optional[str] = None
+    fund_count: Optional[int] = None
+    universe_mode: Optional[str] = None
+    target_return_pct: Optional[float] = None
+    horizon_months: Optional[int] = None
+    exclude_codes: Optional[List[str]] = None
+    include_codes: Optional[List[str]] = None
 
     def get_monthly_cash(self) -> float:
         return float(self.monthly_cash if self.monthly_cash is not None else self.monthly_new_cash)
@@ -1078,7 +1087,7 @@ class RebalanceExecuteRequest(BaseModel):
 @app.get("/api/health", deprecated=True)
 def api_health() -> Dict[str, Any]:
     health = data_resilience_guard.DataSourceHealthRegistry.get_health_summary()
-    return {"status": "ok", "version": "2.9.7", "data_sources": health}
+    return {"status": "ok", "version": "2.9.8", "data_sources": health}
 
 
 @app.get("/api/v1/health")
@@ -1086,7 +1095,7 @@ async def api_v1_health() -> Dict[str, Any]:
     """轻量级本地探针（供 Tauri 2 桌面客户端 Sidecar 启动检测，< 2ms 响应）。"""
     return {
         "status": "ok",
-        "version": "2.9.7",
+        "version": "2.9.8",
         "pid": os.getpid(),
         "data_dir": str(runtime_paths.get_data_dir()),
         "web_dist_ready": bool((_WEB_DIST_DIR / "index.html").exists()),
@@ -2086,10 +2095,93 @@ def api_v1_rebalance_execute(req: RebalanceExecuteRequest) -> Dict[str, Any]:
         })
 
 
+def _is_valid_fund_display_name(name: Any, code: str) -> bool:
+    s = str(name or "").strip()
+    if not s or s == code or s.startswith("公募基金_"):
+        return False
+    return True
+
+
+def _resolve_cashflow_fund_name(
+    code: str,
+    item: Dict[str, Any],
+    holdings: Dict[str, Any],
+    cards_meta: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> str:
+    """按 本地字段 -> 持仓 -> 求解器元数据 -> 策略池 -> 本地基金目录/交易规则 的顺序解析中文基金名，严禁慢速联网。"""
+    for cand in (item.get("fund_name"), item.get("基金名称")):
+        if _is_valid_fund_display_name(cand, code):
+            return str(cand).strip()
+    h_obj = holdings.get(code)
+    if h_obj is not None:
+        h_name = getattr(h_obj, "fund_name", "")
+        if _is_valid_fund_display_name(h_name, code):
+            return str(h_name).strip()
+    if cards_meta:
+        cm_name = (cards_meta.get(code) or {}).get("fund_name", "")
+        if _is_valid_fund_display_name(cm_name, code):
+            return str(cm_name).strip()
+    pool_name = (CORE_STRATEGY_POOL.get(code) or {}).get("fund_name", "")
+    if _is_valid_fund_display_name(pool_name, code):
+        return str(pool_name).strip()
+    try:
+        from lookthrough_analyzer import _lookup_catalog_and_elite_meta
+        cat_meta = _lookup_catalog_and_elite_meta(code)
+        cat_name = (cat_meta or {}).get("fund_name", "")
+        if _is_valid_fund_display_name(cat_name, code):
+            return str(cat_name).strip()
+    except Exception:
+        pass
+    try:
+        tr_meta = StrategyBridge._load_trading_rules_map().get(code) or {}
+        tr_name = tr_meta.get("fund_name", "")
+        if _is_valid_fund_display_name(tr_name, code):
+            return str(tr_name).strip()
+    except Exception:
+        pass
+    return code
+
+
 @app.post("/api/v1/cashflow/plan")
 def api_v1_cashflow_plan(req: CashflowPlanRequest) -> Dict[str, Any]:
     mlm, lid, pm, snap = _get_active_context(req.ledger_id)
-    tw = _target_weights_for_ledger(lid, snap, pm=pm, tier=_resolve_ledger_default_tier(lid, mlm))
+    eff_tier = str(req.tier or "").upper().strip()
+    if eff_tier not in _RISK_TIER_META:
+        eff_tier = _resolve_ledger_default_tier(lid, mlm)
+    clean_source = str(req.target_source or "ledger_smooth").strip().lower()
+    if clean_source not in ("ledger_smooth", "full_market_solved"):
+        clean_source = "ledger_smooth"
+
+    cards_meta: Dict[str, Dict[str, Any]] = {}
+    if clean_source == "full_market_solved":
+        from goal_driven_selector import solve_goal_driven_portfolio
+        clean_model = str(req.model or "all_weather").strip().lower()
+        if clean_model not in _QUANT_MODELS_META:
+            clean_model = "all_weather"
+        u_mode = str(req.universe_mode or "index_only").strip().lower()
+        if u_mode not in ("full_market", "index_only"):
+            u_mode = "index_only"
+        n_funds = max(3, min(8, int(req.fund_count or 6)))
+        t_ret = float(req.target_return_pct if req.target_return_pct is not None else 10.0)
+        h_months = int(req.horizon_months if req.horizon_months is not None else 12)
+        ex_list = _parse_code_list(req.exclude_codes)
+        in_list = _parse_code_list(req.include_codes)
+        solved = solve_goal_driven_portfolio(
+            risk_level=eff_tier,
+            fund_count=n_funds,
+            model_id=clean_model,
+            target_return_pct=t_ret,
+            horizon_months=h_months,
+            universe_mode=u_mode,
+            market_snapshot=snap,
+            force_recompute=False,
+            exclude_codes=ex_list,
+            include_codes=in_list,
+        )
+        tw = dict(solved["final_weights"])
+        cards_meta = dict(solved.get("fund_cards_meta") or {})
+    else:
+        tw = _target_weights_for_ledger(lid, snap, pm=pm, tier=eff_tier)
     holdings = getattr(pm, "holdings", {}) or {}
     codes = list(holdings.keys())
     quotes_map = prefetch_batch_fund_quotes(codes) if codes else {}
@@ -2114,14 +2206,7 @@ def api_v1_cashflow_plan(req: CashflowPlanRequest) -> Dict[str, Any]:
             if not isinstance(it, dict):
                 continue
             code = str(it.get("fund_code") or it.get("基金代码") or "").strip().zfill(6)
-            h_obj = holdings.get(code)
-            fname = str(
-                it.get("fund_name")
-                or it.get("基金名称")
-                or (getattr(h_obj, "fund_name", "") if h_obj else "")
-                or (CORE_STRATEGY_POOL.get(code) or {}).get("fund_name", "")
-                or code
-            )
+            fname = _resolve_cashflow_fund_name(code, it, holdings, cards_meta=cards_meta)
             m_amt = float(it.get("monthly_amount") or it.get("每月定投金额(元)") or it.get("amount") or 0.0)
             gap_amt = float(it.get("gap_amount") or it.get("当前市值缺口(元)") or 0.0)
             pct_raw = str(it.get("目标配置占比") or it.get("target_weight_pct") or "0").replace("%", "").strip()
@@ -2141,7 +2226,14 @@ def api_v1_cashflow_plan(req: CashflowPlanRequest) -> Dict[str, Any]:
             norm_allocs.append(merged)
         dca = dict(dca)
         dca["allocations"] = norm_allocs
-    return _sanitize_v1_payload({"ledger_id": lid, "liquidity_guard": investable, "dca_plan": dca, "left_side_bullets": bullets})
+    return _sanitize_v1_payload({
+        "ledger_id": lid,
+        "target_source": clean_source,
+        "tier": eff_tier,
+        "liquidity_guard": investable,
+        "dca_plan": dca,
+        "left_side_bullets": bullets,
+    })
 
 
 @app.get("/api/v1/audit/trackers")
@@ -5436,11 +5528,17 @@ def api_v1_plan_staged_entry(req: StagedEntryRequest) -> Dict[str, Any]:
 def api_v1_trading_cutoff_brief(
     ledger_id: Optional[str] = None,
     target_profit_pct: float = 15.0,
+    target_source: str = "ledger_smooth",
+    tier: Optional[str] = None,
+    model: str = "all_weather",
+    fund_count: int = 6,
+    universe_mode: str = "index_only",
+    horizon_months: int = 24,
 ) -> Dict[str, Any]:
     from market_lakehouse import load_elite_lakehouse
     from phase2_workflow_engine import build_cutoff_quick_brief, evaluate_holding_take_profit_radar
 
-    _, lid, pm, snap = _get_active_context(ledger_id)
+    mlm, lid, pm, snap = _get_active_context(ledger_id)
     holdings = getattr(pm, "holdings", {}) or {}
     nav_df_tp, _, _ = load_elite_lakehouse()
     tp_map = evaluate_holding_take_profit_radar(
@@ -5454,10 +5552,21 @@ def api_v1_trading_cutoff_brief(
         }
         for code, h in holdings.items()
     ]
+    eff_tier = str(tier or "").upper().strip()
+    if eff_tier not in _RISK_TIER_META:
+        eff_tier = _resolve_ledger_default_tier(lid, mlm)
     reb_summary: Optional[Dict[str, Any]] = None
     try:
         if holdings:
-            reb_summary = api_v1_rebalance(ledger_id=lid)
+            reb_summary = api_v1_rebalance(
+                ledger_id=lid,
+                tier=eff_tier,
+                target_source=target_source,
+                model=model,
+                fund_count=fund_count,
+                universe_mode=universe_mode,
+                horizon_months=horizon_months,
+            )
     except Exception:
         reb_summary = None
 

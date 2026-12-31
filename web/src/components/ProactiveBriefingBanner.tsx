@@ -3,6 +3,7 @@ import { useWorkbench } from '../context/WorkbenchContext';
 
 export function ProactiveBriefingBanner() {
   const {
+    activeTab,
     latestUnreadBriefing,
     openBriefingDrawer,
     dismissUnreadBriefing,
@@ -13,6 +14,9 @@ export function ProactiveBriefingBanner() {
   const isUrgent =
     latestUnreadBriefing.slot === 'pre_close' &&
     latestUnreadBriefing.action_verdict === 'ACTION_REQUIRED';
+
+  // 在调仓执行台抑制非紧急播报横幅，防止顶部横幅层叠掩盖核心交易清单
+  if (activeTab === 'rebalance' && !isUrgent) return null;
 
   return (
     <div

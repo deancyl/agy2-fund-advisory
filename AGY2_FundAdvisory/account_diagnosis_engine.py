@@ -436,9 +436,7 @@ def build_account_diagnosis(
 
     offline_degraded_items: List[str] = []
     if macro_degraded:
-        offline_degraded_items.append("macro_rates_snapshot")
-    if risk_metrics["is_fallback"]:
-        offline_degraded_items.append("hybrid_covariance_prior_fill")
+        offline_degraded_items.append("macro_rates")
 
     # 微观摩擦指标
     under_7d_count = int((holding_age_advisory or {}).get("under_7d_count") or 0)

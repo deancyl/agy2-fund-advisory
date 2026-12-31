@@ -381,3 +381,29 @@ def test_missing_macro_snapshot_honest_degradation_no_silent_constants(monkeypat
     assert p1["signal"] == "degraded"
     assert p1["metrics"]["cn_yield_10y"] is None
     assert p1["metrics"]["us_yield_10y"] is None
+    degraded = nar["account_diagnosis"]["offline_degraded_items"]
+    assert "macro_rates" in degraded
+    assert "macro_rates_snapshot" not in degraded
+    assert "hybrid_covariance_prior_fill" not in degraded
+
+
+def test_offline_degraded_items_excludes_hybrid_cov_and_uses_canonical_macro_key():
+    """在线有宏观数据时即使风险模型触发先验填充（is_fallback=True），offline_degraded_items 也不得泄漏 hybrid_covariance_prior_fill。"""
+    holdings = {
+        "006668": _make_holding("006668", "合成纯债A", 50000.0, 49500.0),
+        "110020": _make_holding("110020", "合成沪深300A", 50000.0, 49000.0),
+    }
+    diag = build_account_diagnosis(
+        scope="sub_account",
+        ledger_id="synth_online_fallback_cov",
+        ledger_name="稳健户",
+        holdings=holdings,
+        returns_df=None,
+        macro_snapshot={"metrics": {"cn_yield_10y": 1.85, "us_yield_10y": 4.20, "erp_pct": 5.1}},
+        as_of_date="2026-12-30",
+    )
+    assert diag["risk_metrics"]["is_fallback"] is True
+    assert "hybrid_covariance_prior_fill" not in diag["offline_degraded_items"]
+    assert "macro_rates_snapshot" not in diag["offline_degraded_items"]
+    assert diag["offline_degraded_items"] == []
+

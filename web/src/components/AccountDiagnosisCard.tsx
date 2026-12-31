@@ -50,6 +50,8 @@ const OFFLINE_ITEM_LABELS: Record<string, string> = {
   top10_stock_overlap: '前十大重仓穿透',
   manager_tenure: '基金经理任期/风格漂移',
   macro_rates: '宏观国债利率快照',
+  macro_rates_snapshot: '宏观国债利率快照',
+  hybrid_covariance_prior_fill: '混合协方差先验补全',
 };
 
 const TONE_OPTIONS: Array<{ mode: CareToneMode; label: string }> = [
@@ -112,8 +114,13 @@ export const AccountDiagnosisCard: React.FC<AccountDiagnosisCardProps> = ({
     : [];
   const behavioral = diagnosis.behavioral_diagnosis;
   const degradedItems = Array.isArray(diagnosis.offline_degraded_items)
-    ? diagnosis.offline_degraded_items.filter(Boolean)
+    ? diagnosis.offline_degraded_items.filter(
+        (item) => Boolean(item) && !(risk?.is_fallback && item === 'hybrid_covariance_prior_fill'),
+      )
     : [];
+  const degradedLabels = Array.from(
+    new Set(degradedItems.map((item) => OFFLINE_ITEM_LABELS[item] || item)),
+  );
 
   const titleText =
     scopeLabel ||
@@ -345,7 +352,7 @@ export const AccountDiagnosisCard: React.FC<AccountDiagnosisCardProps> = ({
         )}
 
         {/* 展开态：风险平价量化指标 + is_fallback 诚实提示 + 离线降级说明 */}
-        {detailsExpanded && (risk || degradedItems.length > 0) && (
+        {detailsExpanded && (risk || degradedLabels.length > 0) && (
           <div
             data-testid="diagnosis-risk-metrics"
             className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5"
@@ -400,7 +407,7 @@ export const AccountDiagnosisCard: React.FC<AccountDiagnosisCardProps> = ({
               </div>
             )}
 
-            {degradedItems.length > 0 && (
+            {degradedLabels.length > 0 && (
               <div
                 data-testid="diagnosis-offline-degraded"
                 className="flex items-start gap-1.5 text-[11px] text-slate-600 bg-white border border-slate-200 rounded-md px-2.5 py-1.5"
@@ -408,7 +415,7 @@ export const AccountDiagnosisCard: React.FC<AccountDiagnosisCardProps> = ({
                 <Info className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
                 <span>
                   离线模式降级说明（已诚实跳过未同步维度）：
-                  {degradedItems.map((item) => OFFLINE_ITEM_LABELS[item] || item).join('、')}
+                  {degradedLabels.join('、')}
                 </span>
               </div>
             )}

@@ -1,5 +1,27 @@
 # Changelog
 
+## [v2.9.8] - 2026-12-31
+
+### 大白话一句话总结：把调仓页从“滚 3 屏才见清单”重做成首屏直达的两阶段执行台，并让定投/尾盘/目标对比口径全面对齐、加上防瞎砍权益的「效用门控」与防抱团硬红线
+- **1. 调仓执行页动作优先三层重构（不再抓不到重点）**：
+  - **大白话**：以前打开调仓页，顶部叠着巡检横幅、延时窗口按钮、资金缺口黄条、大段 6 维诊断和全是“已拦截”的 C→A 卡片，要滚整整 3 屏才看到真正该买卖的基金。现在把 15:00 交易时钟收进顶部紧凑主控卡，调仓页非紧急时不弹重复巡检横幅；首屏直接就是三页签工作台，默认停在「**今日执行清单**」，并分成**「先卖出回笼」→「再买入配置」**两段（每段标清笔数与金额小计，限购需拆单的买单直接在行内贴徽标），尾仓、维持不动和全拦截的 C→A 诊断默认折叠收起。
+  - **技术细节**：重构 `web/src/pages/RebalancePage.tsx` 为 Layer 1 紧凑决策头 + Layer 2 无障碍三页签（`role="tablist"`，含键盘左右键/Home/End 导航）：`今日执行清单` / `深度诊断与劝诫` / `新钱定投 & 费率工具`；`ProactiveBriefingBanner.tsx` 在 `activeTab === 'rebalance' && !isUrgent` 时隐藏非紧急横幅（保留紧急 `pre_close ACTION_REQUIRED` 提醒）；底部保留单行陪伴条直达诊断页签。
+- **2. 调仓决策升级：可执行落地权重测算 + 稳健低换手效用门控**：
+  - **大白话**：以前“调仓后达标率”按理想目标算，哪怕上方资金缺口裁剪了买单也没反映进去；而且「稳健低换手」不看收益目标机械压权益，可能出现“底线只抬高一点点，却白白牺牲不少达标率还折腾十几笔交易”的倒挂。现在“调仓后”严格按**实际能执行落地的订单权重**测算；当原持仓极差底线已安全（`P05 >= 0%`）而机械降权明显拉低达标率时，系统会自动触发**效用门控**，暂缓核心降权，只做清尾仓与 C→A 省费的低摩擦维护，同时在界面如实标注取舍/警示并弱化「复制清单」强引导。
+  - **技术细节**：`AGY2_FundAdvisory/api_server.py` 新增 `_compute_executable_post_weights`、`_build_maintenance_only_target_weights` 与 `_classify_goal_comparison_verdict`，为 `goal_comparison` 输出 `evaluation_basis: "executable_orders"`、`verdict`（`improved`/`maintenance_only`/`risk_tradeoff`/`degraded`/`neutral`）及 `utility_gate`；Android Rust 核心 `mobile/agy2-core/src/ledger_store.rs` 与前端 `web/src/api/client.ts`、`RebalancePage.tsx` 全链路同步契约。
+- **3. 定投 / 尾盘全链路对齐、基金中文名解析与英文键清理**：
+  - **大白话**：修掉三个很伤信任的体验 bug：① 上半页切到「对齐实验室方案」叫你卖某只基金，下半页「新钱定投」却还在叫你定投买它；② 定投表里偶发缺中文名、重复显示两遍 6 位基金代码；③ 诊断卡底部直接把内部英文变量名 `hybrid_covariance_prior_fill` 打印出来。
+  - **技术细节**：扩展 `POST /api/v1/cashflow/plan`（`CashflowPlanRequest` 新增 9 项可选向后兼容字段）与 `GET /api/v1/trading/cutoff_brief`（透传 6 项可选参数），与 `api_v1_rebalance` 复用同一目标权重求解与归一化口径；新增纯本地基金中文名回退解析链 `_resolve_cashflow_fund_name`（零慢速网络依赖）；清理 `AGY2_FundAdvisory/account_diagnosis_engine.py` 中 `hybrid_covariance_prior_fill` 误入 `offline_degraded_items` 的问题并统一规范键 `macro_rates`，前端 `AccountDiagnosisCard.tsx` 补齐中文映射与去重过滤。
+- **4. 防抱团单簇权重红线与每日流水线根治**：
+  - **大白话**：修复了行情刷新后 `C5` 进攻方案偶发选中多只同类科技基金、突破 46% 单簇风控红线导致每日自动数据流水线失败的问题。
+  - **技术细节**：`AGY2_FundAdvisory/goal_driven_selector.py` 护栏 6 升级为两级替换搜索（无全新权益簇时放宽至其它未满额非债风格簇）；`_enforce_exact_fund_bounds` 在 `sum(caps) < 1.02` 扩容时优先释放债基/黄金/未触顶簇空间，严禁把 `ai_semi_tech` 等非债风格簇顶破 `0.45 / 0.355` 硬上限。`Daily Public Market Data Pipeline` 已恢复全绿。
+
+#### 工程改动索引
+- 后端：`AGY2_FundAdvisory/{api_server,account_diagnosis_engine,goal_driven_selector}.py`、`docs/openapi_v1.json`、`AGY2_FundAdvisory/docs/openapi_v1.json`
+- 安卓 Rust 核心：`mobile/agy2-core/src/ledger_store.rs`
+- 前端：`web/src/api/client.ts`、`web/src/pages/RebalancePage.tsx`、`web/src/components/{AccountDiagnosisCard,ProactiveBriefingBanner}.tsx`
+- 测试：`tests/{test_rebalance_audit_fixes,test_account_diagnosis_engine,test_phase3_desktop_tauri}.py`
+
 ## [v2.9.7] - 2026-12-29
 
 ### 大白话一句话总结：彻底脱离 LLM，用 6 大经典量化理论 + 8 大行为金融学状态机，给每个分账户和家庭总账户配齐「极致精准的诊断 + 洞察人心的双语域劝诫」，并实现 Python 与安卓 Rust 离线端双端同构

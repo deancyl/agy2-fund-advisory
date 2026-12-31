@@ -25,7 +25,7 @@ dependencies = [
 
 [[package]]
 name = "agy2-mobile"
-version = "2.9.7"
+version = "2.9.8"
 dependencies = [
  "agy2-core",
  "jni",

@@ -2217,11 +2217,41 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ fund_code, action, amount, checked }),
     }),
-  planCashflow: (monthly_cash: number, ledger_id?: string) =>
-    requestJson<{ dca_plan?: Record<string, unknown> }>('/api/v1/cashflow/plan', {
+  planCashflow: (
+    monthly_cash: number,
+    ledger_id?: string,
+    opts?: {
+      targetSource?: 'ledger_smooth' | 'full_market_solved';
+      tier?: string;
+      model?: string;
+      fundCount?: number;
+      universeMode?: string;
+      targetReturnPct?: number;
+      horizonMonths?: number;
+      excludeCodes?: string[];
+      includeCodes?: string[];
+    }
+  ) => {
+    const body: Record<string, unknown> = {
+      ledger_id,
+      monthly_new_cash: monthly_cash,
+      plan_months: 1,
+      emergency_reserve: 0,
+    };
+    if (opts?.targetSource) body.target_source = opts.targetSource;
+    if (opts?.tier) body.tier = opts.tier;
+    if (opts?.model) body.model = opts.model;
+    if (opts?.fundCount !== undefined) body.fund_count = opts.fundCount;
+    if (opts?.universeMode) body.universe_mode = opts.universeMode;
+    if (opts?.targetReturnPct !== undefined) body.target_return_pct = opts.targetReturnPct;
+    if (opts?.horizonMonths !== undefined) body.horizon_months = opts.horizonMonths;
+    if (opts?.excludeCodes && opts.excludeCodes.length > 0) body.exclude_codes = opts.excludeCodes;
+    if (opts?.includeCodes && opts.includeCodes.length > 0) body.include_codes = opts.includeCodes;
+    return requestJson<{ dca_plan?: Record<string, unknown> }>('/api/v1/cashflow/plan', {
       method: 'POST',
-      body: JSON.stringify({ ledger_id, monthly_new_cash: monthly_cash, plan_months: 1, emergency_reserve: 0 }),
-    }),
+      body: JSON.stringify(body),
+    });
+  },
   importText: (text: string, mode: 'preview' | 'merge' | 'overwrite', ledger_id?: string) =>
     requestJson<{ parsed_count: number; applied: boolean; items: Array<Record<string, unknown>> }>('/api/v1/import/text', {
       method: 'POST',
@@ -2347,10 +2377,27 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(params),
     }),
-  getCutoffBrief: (ledgerId?: string, targetProfitPct = 15) => {
+  getCutoffBrief: (
+    ledgerId?: string,
+    targetProfitPct = 15,
+    opts?: {
+      targetSource?: string;
+      tier?: string;
+      model?: string;
+      fundCount?: number;
+      universeMode?: string;
+      horizonMonths?: number;
+    }
+  ) => {
     const q = new URLSearchParams();
     if (ledgerId) q.set('ledger_id', ledgerId);
     q.set('target_profit_pct', String(targetProfitPct));
+    if (opts?.targetSource) q.set('target_source', opts.targetSource);
+    if (opts?.tier) q.set('tier', opts.tier);
+    if (opts?.model) q.set('model', opts.model);
+    if (opts?.fundCount !== undefined) q.set('fund_count', String(opts.fundCount));
+    if (opts?.universeMode) q.set('universe_mode', opts.universeMode);
+    if (opts?.horizonMonths !== undefined) q.set('horizon_months', String(opts.horizonMonths));
     return requestJson<CutoffQuickBriefResponse>(`/api/v1/trading/cutoff_brief?${q.toString()}`);
   },
   getLedgerCashflows: (ledgerId?: string) =>
