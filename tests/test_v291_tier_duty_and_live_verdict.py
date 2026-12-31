@@ -277,14 +277,14 @@ def test_benchmark_stale_flag_and_aligned_matrix_fresh_calc(tmp_path):
 
 
 def test_bond_930609_frozen_fallback_ten_dim_score_and_qdii_drift(tmp_path, monkeypatch):
-    """回归：930609 冻结时回退 H11009、ten_dim_score 读取 summary.total_score、0调仓 QDII 回填差额不误算为调仓盈亏。"""
+    """回归：H11009 优先作为债券基准（930609 滞后不误报 bond_stale）、ten_dim_score 读取 summary.total_score、0调仓 QDII 回填差额不误算为调仓盈亏。"""
     import json
     import pandas as pd
     import forward_audit_logger as fal
     import run_daily_forward_tracker as tracker
     from generate_live_verdict_report import generate_live_verdict_report
 
-    # 1. 930609 frozen flat while H11009 moves -> fallback to H11009 with bond_stale=True
+    # 1. H11009 is primary T+0 bond benchmark: 930609 frozen flat does not trigger false bond_stale
     proc = tmp_path / "processed"
     proc.mkdir(parents=True, exist_ok=True)
     df_bond = pd.DataFrame(
@@ -298,9 +298,24 @@ def test_bond_930609_frozen_fallback_ten_dim_score_and_qdii_drift(tmp_path, monk
     df_bond.to_parquet(proc / "aligned_matrix_total_return.parquet", index=False)
     prev_rec = {"trade_date": "2026-12-16", "benchmarks": {"hs300_nav": 1.0, "bond_nav": 1.0, "bench_30_70_nav": 1.0, "equal_weight_nav": 1.0}}
     b = tracker._compute_three_benchmarks(tmp_path, "2026-12-17", prev_rec)
-    assert b["bond_stale"] is True
-    assert b["bond_source"] == "H11009_fallback"
+    assert b["bond_stale"] is False
+    assert b["bond_source"] == "H11009"
     assert abs(b["bond_daily_ret_pct"] - 0.2) < 1e-3
+
+    # 1b. When H11009 itself freezes flat while 930609 moves -> fallback to 930609 with bond_stale=True
+    df_bond_h_stale = pd.DataFrame(
+        {
+            "date": ["2026-12-16", "2026-12-17"],
+            "H00300": [6000.0, 6060.0],
+            "930609": [1500.0, 1503.0],
+            "H11009": [252.5, 252.5],
+        }
+    )
+    df_bond_h_stale.to_parquet(proc / "aligned_matrix_total_return.parquet", index=False)
+    b_fb = tracker._compute_three_benchmarks(tmp_path, "2026-12-17", prev_rec)
+    assert b_fb["bond_stale"] is True
+    assert b_fb["bond_source"] == "930609_fallback"
+    assert abs(b_fb["bond_daily_ret_pct"] - 0.2) < 1e-3
 
     # 2. _extract_local_market_signal reads summary.total_score instead of silent 0.0
     import advisory_engine
