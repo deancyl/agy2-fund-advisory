@@ -367,8 +367,48 @@ def _enforce_exact_fund_bounds(
         floors = {c: max(0.02, v * scale_dn) for c, v in floors.items()}
     tot_cap = sum(caps.values())
     if tot_cap < 1.02:
-        scale_up = 1.05 / max(tot_cap, 1e-6)
-        caps = {c: min(0.85, max(floors[c] + 0.01, v * scale_up)) for c, v in caps.items()}
+        # 优先向债基/黄金/未触及单簇硬上限的标的释放额度，严禁把已满额的非债风格簇（如 ai_semi_tech）顶破 0.45/0.35 红线
+        non_bond_hard_limit = 0.45 if m_u in ("dividend_defense", "barbell_growth") else 0.355
+        cluster_hard_cap: Dict[str, float] = {}
+        for cl_k in set(code_clusters.values()):
+            if cl_k in ("short_bond", "pure_bond", "fixed_income_plus"):
+                cluster_hard_cap[cl_k] = 1.0
+            elif cl_k == "gold":
+                cluster_hard_cap[cl_k] = max(0.30, class_caps_by_tier["gold"] + 0.10)
+            else:
+                cluster_hard_cap[cl_k] = non_bond_hard_limit
+        deficit = 1.05 - tot_cap
+        # 第 1 轮：仅在不突破所属风格簇硬上限的前提下扩张可承接标的（债基优先）
+        expandable: List[Tuple[str, float, int]] = []
+        for c in required_codes:
+            cl_c = code_clusters[c]
+            cl_sum = sum(caps[x] for x in required_codes if code_clusters[x] == cl_c)
+            cl_room = max(0.0, cluster_hard_cap.get(cl_c, non_bond_hard_limit) - cl_sum)
+            ind_room = max(0.0, 0.85 - caps[c])
+            room_c = min(ind_room, cl_room)
+            if room_c > 1e-4:
+                prio = 0 if cl_c in ("short_bond", "pure_bond", "fixed_income_plus") else 1
+                expandable.append((c, room_c, prio))
+        for prio_lvl in (0, 1):
+            if deficit <= 1e-4:
+                break
+            tier_items = [(c, rm) for c, rm, pr in expandable if pr == prio_lvl]
+            # 按簇聚合剩余空间，防止同簇多只同时瓜分导致簇合计超限
+            for c, _ in tier_items:
+                if deficit <= 1e-4:
+                    break
+                cl_c = code_clusters[c]
+                cl_sum = sum(caps[x] for x in required_codes if code_clusters[x] == cl_c)
+                cl_room = max(0.0, cluster_hard_cap.get(cl_c, non_bond_hard_limit) - cl_sum)
+                add_c = min(deficit, max(0.0, 0.85 - caps[c]), cl_room)
+                if add_c > 1e-5:
+                    caps[c] = round(caps[c] + add_c, 6)
+                    deficit -= add_c
+        # 第 2 轮（仅在数学上所有标的均被锁死导致 sum(caps) < 1.005 时兜底）：等比微扩保证可行解
+        tot_cap_after = sum(caps.values())
+        if tot_cap_after < 1.005:
+            scale_up = 1.02 / max(tot_cap_after, 1e-6)
+            caps = {c: min(0.85, max(floors[c] + 0.01, v * scale_up)) for c, v in caps.items()}
 
     w = {c: max(floors[c], float(weights.get(c, 1.0 / n))) for c in required_codes}
     tot = sum(w.values()) or 1.0
@@ -2075,7 +2115,21 @@ def solve_goal_driven_portfolio(
             drop_c = min(droppable, key=lambda c: float(w_pri_raw.get(c, 0.0)))
             drop_ac = str(_row_of(drop_c).get("asset_class", "equity"))
             used_clusters = {_cluster_of(c) for c in selected_codes}
-            # 寻找未出现过的风格簇中排名最高且不破坏权益底线的替代基金
+            cl_counts_cur: Dict[str, int] = {}
+            for sc_i in selected_codes:
+                cl_i = _cluster_of(sc_i)
+                cl_counts_cur[cl_i] = cl_counts_cur.get(cl_i, 0) + 1
+
+            def _cluster_max_members(cl_x: str) -> int:
+                if cl_x in ("gold", "global_qdii", "hk_offshore", "other_commodity") and n_funds <= 6:
+                    return 2 if (cl_x == "global_qdii" and tier in ("C4", "C5")) else 1
+                if cl_x in ("dividend_bank", "cyclical_resource") and tier in ("C4", "C5") and m_id != "dividend_defense":
+                    return 1
+                return 2
+
+            # 两级替换搜索：
+            # Tier 1：优先寻找未出现过的风格簇中排名最高且不破坏权益底线的替代基金；
+            # Tier 2：若无全新纯权益簇，放宽至其它未满额风格簇（含港股/海外/黄金等非债标的），彻底杜绝单簇残留 3~4 只
             rep_pool = sub_cand_df.sort_values("_goal_rank", ascending=False)["fund_code"].tolist()
             rep_c = None
             for cand_c in rep_pool:
@@ -2090,6 +2144,19 @@ def solve_goal_driven_portfolio(
                     continue
                 rep_c = cand_c
                 break
+            if not rep_c:
+                for cand_c in rep_pool:
+                    if cand_c in selected_codes or cand_c in norm_exclude:
+                        continue
+                    cand_cl = _cluster_of(cand_c)
+                    if cand_cl == cl_name:
+                        continue
+                    if cand_cl in ("short_bond", "pure_bond", "fixed_income_plus"):
+                        continue
+                    if cl_counts_cur.get(cand_cl, 0) >= _cluster_max_members(cand_cl):
+                        continue
+                    rep_c = cand_c
+                    break
             if not rep_c:
                 break
             selected_codes = [c for c in selected_codes if c != drop_c] + [rep_c]

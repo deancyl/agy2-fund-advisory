@@ -2382,6 +2382,17 @@ pub fn build_rebalance_plan(
                 after_g["p05_worst_return_pct"].as_f64().unwrap_or(0.0)
                     - before_g["p05_worst_return_pct"].as_f64().unwrap_or(0.0),
             );
+            let verdict = if hit_delta.abs() < 0.1 && p05_delta.abs() < 0.1 {
+                "neutral"
+            } else if (hit_delta >= 0.0 && p05_delta >= -0.2) || hit_delta > 0.5 {
+                "improved"
+            } else if hit_delta < 0.0 && p05_delta > 0.0 {
+                "risk_tradeoff"
+            } else if hit_delta < 0.0 && p05_delta <= 0.0 {
+                "degraded"
+            } else {
+                "neutral"
+            };
             Some(json!({
                 "target_return_pct": target_return_pct,
                 "horizon_months": horizon_months,
@@ -2389,7 +2400,10 @@ pub fn build_rebalance_plan(
                 "before": before_g,
                 "after": after_g,
                 "hit_rate_delta_pct": hit_delta,
-                "worst_return_delta_pct": p05_delta
+                "worst_return_delta_pct": p05_delta,
+                "evaluation_basis": "executable_orders",
+                "verdict": verdict,
+                "utility_gate": serde_json::Value::Null
             }))
         }
         _ => None,

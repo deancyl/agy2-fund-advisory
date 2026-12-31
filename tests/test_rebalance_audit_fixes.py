@@ -263,3 +263,77 @@ def test_pure_overseas_account_c4_does_not_dump_into_domestic_bonds():
     # C3 档位下仍应配置双核分散纯债
     bond_keys_c3 = [k for k in tw_c3 if k not in overseas_codes]
     assert len(bond_keys_c3) >= 2, f"C3 balanced view should still diversify into domestic bonds: {tw_c3}"
+
+
+def test_enforce_exact_fund_bounds_never_breaks_non_bond_cluster_cap_on_tot_cap_expand():
+    """复现 GitHub Actions 2026-12-30 失败场景：4 只 ai_semi_tech + 2 只其他基在 tot_cap < 1.02 扩容时严禁突破 0.46 硬红线。"""
+    import goal_driven_selector as gds
+
+    codes = ["001759", "005310", "002900", "217019", "002861", "400030"]
+    meta_map = {
+        "001759": {"asset_class": "bond", "bucket_10": "pure_bond", "fund_name": "测试纯债A"},
+        "005310": {"asset_class": "equity", "bucket_10": "active_sector_growth", "fund_name": "测试人工智能芯片A"},
+        "002900": {"asset_class": "equity", "bucket_10": "active_sector_growth", "fund_name": "测试半导体科技A"},
+        "217019": {"asset_class": "equity", "bucket_10": "active_sector_growth", "fund_name": "测试电子算力A"},
+        "002861": {"asset_class": "equity", "bucket_10": "active_sector_growth", "fund_name": "测试通信半导体A"},
+        "400030": {"asset_class": "bond", "bucket_10": "short_bond", "fund_name": "测试中短债A"},
+    }
+    raw_w = {c: 1.0 / len(codes) for c in codes}
+    bounded = gds._enforce_exact_fund_bounds(raw_w, codes, meta_map=meta_map, tier="C5", model_id="barbell_growth")
+    ai_sum = sum(bounded[c] for c in ("005310", "002900", "217019", "002861"))
+    assert abs(sum(bounded.values()) - 1.0) < 1e-3
+    assert ai_sum <= 0.46, f"ai_semi_tech cluster cap breached: {ai_sum:.4f}, weights={bounded}"
+
+
+def test_executable_post_weights_and_utility_gate_maintenance_only(monkeypatch):
+    """验证资金闭环落地权重测算及稳健低换手效用门控：原底线已为正却因机械降权导致达标率大跌时自动退回低摩擦维护。"""
+    import goal_driven_selector as gds
+
+    holdings = {
+        "000001": _mk_holding("000001", "华夏成长混合", 30000.0, days=365, share_class="A"),
+        "000002": _mk_holding("000002", "测试消费混合", 20000.0, days=365, share_class="A"),
+        "000003": _mk_holding("000003", "测试碎片尾仓A", 120.0, days=365, share_class="A"),
+    }
+    # 1. 可执行落地权重：模拟买单被资金缺口裁剪，落地权重应严格反映实际可执行成交
+    clipped_items = [
+        {"fund_code": "000003", "diff_amount": -120.0},
+        {"fund_code": "003156", "diff_amount": 120.0},  # 理想买入可能远大于 120，但仅执行 120
+    ]
+    exec_w, basis = api_server._compute_executable_post_weights(holdings, clipped_items, {"003156": 0.35, "000001": 0.65})
+    assert basis == "executable_orders"
+    assert "000003" not in exec_w
+    assert exec_w["003156"] < 0.01, f"Executable post weight should reflect clipped buy ¥120, got {exec_w}"
+
+    # 2. 效用门控：模拟原持仓 P05=+0.23%/达标率=70.8%，机械压权益后 P05=+2.51%/达标率=64.9% (-5.9%)
+    fake_pm = SimpleNamespace(
+        holdings=holdings,
+        available_cash=0.0,
+        total_equity=50120.0,
+        is_qdii_fund=lambda c, n="": False,
+        classify_fund_asset_class=lambda c, n="": "纯债固收" if "债" in n else "权益混合",
+    )
+    fake_mlm = SimpleNamespace(list_ledgers=lambda: [{"id": "mock_gate", "name": "门控测试账本", "default_tier": "C3"}])
+    monkeypatch.setattr(api_server, "_get_active_context", lambda lid=None: (fake_mlm, "mock_gate", fake_pm, {"cgb_10y_yield": 1.54}))
+    monkeypatch.setattr(api_server.MultiLedgerManager, "get_instance", classmethod(lambda cls: fake_mlm))
+
+    def _fake_eval(weights, target_ret, h_m, tier, snap, bt_override=None):
+        # 机械降权加入了大量纯债（非原持仓权益）时，模拟达标率 64.9% / P05 2.51%
+        orig_eq_w = float(weights.get("000001", 0.0)) + float(weights.get("000002", 0.0))
+        if orig_eq_w < 0.80:
+            return {"historical_hit_rate_pct": 64.9, "p05_worst_return_pct": 2.51}
+        return {"historical_hit_rate_pct": 70.8, "p05_worst_return_pct": 0.23}
+
+    monkeypatch.setattr(gds, "evaluate_goal_achievement", _fake_eval)
+
+    payload = api_server.api_v1_rebalance(ledger_id="mock_gate", tier="C3", target_source="ledger_smooth", target_return_pct=15.0, horizon_months=24)
+    gc = payload.get("goal_comparison") or {}
+    assert gc.get("evaluation_basis") == "executable_orders"
+    assert gc.get("verdict") == "maintenance_only"
+    assert (gc.get("utility_gate") or {}).get("triggered") is True
+    assert (gc.get("utility_gate") or {}).get("raw_hit_rate_delta_pct") == -5.9
+    assert gc.get("hit_rate_delta_pct") == 0.0
+    assert "效用门控保护" in str(payload.get("target_summary") or "")
+    # 核心卖单被抑制，尾仓清扫仍保留
+    assert payload["tail_sweep"]["count"] >= 1
+    assert payload["core_trades"]["count"] == 0
+

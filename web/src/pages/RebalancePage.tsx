@@ -364,6 +364,17 @@ export function RebalancePage() {
         </div>
       )}
 
+      {(() => {
+        const gc = data?.goal_comparison;
+        const gcVerdict: 'improved' | 'maintenance_only' | 'risk_tradeoff' | 'degraded' | 'neutral' | null = gc
+          ? (gc.verdict ?? (
+              gc.utility_gate?.triggered
+                ? 'maintenance_only'
+                : (gc.hit_rate_delta_pct >= 0 ? 'improved' : (gc.worst_return_delta_pct > 0 ? 'risk_tradeoff' : 'degraded'))
+            ))
+          : null;
+        const demoteCopyBtn = gcVerdict === 'degraded' || gcVerdict === 'risk_tradeoff';
+        return (
       <section className="inst-panel rounded-xl px-4 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -377,7 +388,7 @@ export function RebalancePage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto sm:shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto sm:shrink-0">
           <div className="grid grid-cols-2 sm:inline-flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-md border border-slate-200 w-full sm:w-auto" role="group" aria-label="调仓目标来源">
             <button
               type="button"
@@ -402,47 +413,79 @@ export function RebalancePage() {
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void handleCopy()}
-            className="h-8 px-3 rounded-md text-xs font-semibold bg-amber-500 text-[#0A1628] hover:bg-amber-400 inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-            <span>{copied ? '已复制清单' : '复制清单'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              const txt = data?.cheat_sheet_text || '';
-              if (!txt) return;
-              triggerNativeHaptic('confirm');
-              void shareTextNativeOrCopy('AGY2 智投 · 调仓参考清单', txt).then((m) => {
-                if (m === 'copied') pushToast('已复制调仓参考清单至剪贴板', 'success');
-              });
-            }}
-            data-testid="btn-share-rebalance-list"
-            className="h-8 px-2.5 rounded-md text-xs font-medium bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Share2 className="w-3.5 h-3.5" />
-            <span>分享</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => openDataCenter('import')}
-            className="h-8 px-3 rounded-md text-xs font-medium bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>更新持仓</span>
-          </button>
+          <span className="hidden sm:block h-6 w-px bg-slate-200" aria-hidden="true" />
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleCopy()}
+              className={
+                demoteCopyBtn
+                  ? 'h-8 px-3 rounded-md text-xs font-semibold bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer'
+                  : 'h-8 px-3 rounded-md text-xs font-semibold bg-amber-500 text-[#0A1628] hover:bg-amber-400 inline-flex items-center gap-1.5 cursor-pointer'
+              }
+            >
+              {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copied ? '已复制清单' : '复制清单'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const txt = data?.cheat_sheet_text || '';
+                if (!txt) return;
+                triggerNativeHaptic('confirm');
+                void shareTextNativeOrCopy('AGY2 智投 · 调仓参考清单', txt).then((m) => {
+                  if (m === 'copied') pushToast('已复制调仓参考清单至剪贴板', 'success');
+                });
+              }}
+              data-testid="btn-share-rebalance-list"
+              className="h-8 px-2.5 rounded-md text-xs font-medium bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>分享</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openDataCenter('import')}
+              className="h-8 px-3 rounded-md text-xs font-medium bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>更新持仓</span>
+            </button>
+          </div>
         </div>
       </section>
+        );
+      })()}
 
       {/* 2. 目标收益达成概率改善对比 + 3 步重构摘要（统一纯白硬边分栏） */}
-      {data?.goal_comparison && (
+      {data?.goal_comparison && (() => {
+        const gc = data.goal_comparison;
+        const verdict = gc.verdict ?? (
+          gc.utility_gate?.triggered
+            ? 'maintenance_only'
+            : (gc.hit_rate_delta_pct >= 0 ? 'improved' : (gc.worst_return_delta_pct > 0 ? 'risk_tradeoff' : 'degraded'))
+        );
+        const verdictMeta: Record<string, { label: string; valueCls: string; bgCls: string }> = {
+          improved: { label: '达标率提升', valueCls: 'text-red-600', bgCls: 'bg-slate-50/40' },
+          maintenance_only: { label: '效用门控 · 低摩擦维护', valueCls: 'text-slate-800', bgCls: 'bg-emerald-50/40' },
+          risk_tradeoff: { label: '收益-底线取舍', valueCls: 'text-amber-700', bgCls: 'bg-amber-50/30' },
+          degraded: { label: '暂不建议核心调仓', valueCls: 'text-rose-700', bgCls: 'bg-rose-50/40' },
+          neutral: { label: '达标率变化', valueCls: 'text-slate-700', bgCls: 'bg-slate-50/40' },
+        };
+        const vm = verdictMeta[verdict] || verdictMeta.neutral;
+        return (
         <section className="inst-panel rounded-lg overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs font-bold text-slate-900">
-              目标达成概率对比（调仓前 vs 调仓后 · {effTier} 档）
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-slate-900">
+                目标达成概率对比（调仓前 vs 调仓后 · {effTier} 档）
+              </span>
+              {gc.evaluation_basis === 'executable_orders' && (
+                <span className="px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 text-[10px] font-semibold text-blue-700">
+                  按可执行落地权重测算
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-2 text-xs">
               <select
@@ -477,48 +520,70 @@ export function RebalancePage() {
             <div className="p-4">
               <div className="text-[11px] text-slate-500">调仓前 · 历史达标概率</div>
               <div className="text-xl font-extrabold text-slate-800 mt-1">
-                {data.goal_comparison.before.historical_hit_rate_pct.toFixed(1)}%
+                {gc.before.historical_hit_rate_pct.toFixed(1)}%
               </div>
               <div className="text-[11px] text-slate-400 mt-0.5">
-                极差情景 (前5%分位)：{data.goal_comparison.before.p05_worst_return_pct.toFixed(2)}%
+                极差情景 (前5%分位)：{gc.before.p05_worst_return_pct.toFixed(2)}%
               </div>
             </div>
             <div className="p-4">
               <div className="text-[11px] text-slate-500">调仓后 · 历史达标概率</div>
               <div className="text-xl font-extrabold text-blue-700 mt-1">
-                {data.goal_comparison.after.historical_hit_rate_pct.toFixed(1)}%
+                {gc.after.historical_hit_rate_pct.toFixed(1)}%
               </div>
               <div className="text-[11px] text-slate-500 mt-0.5">
-                极差情景 (前5%分位)：{data.goal_comparison.after.p05_worst_return_pct.toFixed(2)}%
+                极差情景 (前5%分位)：{gc.after.p05_worst_return_pct.toFixed(2)}%
               </div>
             </div>
-            <div className="p-4 bg-slate-50/40">
-              <div className="text-[11px] text-slate-500">调仓量化改善幅度</div>
-              <div
-                className={`text-xl font-extrabold mt-1 ${
-                  data.goal_comparison.hit_rate_delta_pct >= 0 ? 'text-red-600' : 'text-emerald-700'
-                }`}
-              >
-                {data.goal_comparison.hit_rate_delta_pct >= 0 ? '+' : ''}
-                {data.goal_comparison.hit_rate_delta_pct.toFixed(1)}%
+            <div className={`p-4 ${vm.bgCls}`}>
+              <div className="text-[11px] font-semibold text-slate-600">{vm.label}</div>
+              <div className={`text-xl font-extrabold mt-1 ${vm.valueCls}`}>
+                {gc.hit_rate_delta_pct >= 0 ? '+' : ''}
+                {gc.hit_rate_delta_pct.toFixed(1)}%
               </div>
               <div className="text-[11px] text-slate-500 mt-0.5">
-                底线改善 {data.goal_comparison.worst_return_delta_pct >= 0 ? '+' : ''}
-                {data.goal_comparison.worst_return_delta_pct.toFixed(2)}%
+                {gc.utility_gate?.triggered
+                  ? `已保护核心仓位（原机械降权 ${gc.utility_gate.raw_hit_rate_delta_pct.toFixed(1)}%）`
+                  : `底线变化 ${gc.worst_return_delta_pct >= 0 ? '+' : ''}${gc.worst_return_delta_pct.toFixed(2)}%`}
               </div>
             </div>
           </div>
 
-          {data.goal_comparison.hit_rate_delta_pct < 0 && (
+          {gc.utility_gate?.triggered && (
             <div
-              data-testid="rebalance-tradeoff-note"
-              className="px-4 py-2.5 border-t border-slate-200 bg-amber-50/50 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-950"
+              data-testid="rebalance-utility-gate-note"
+              className="px-4 py-2.5 border-t border-slate-200 bg-emerald-50/60 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-950"
             >
               <span>
-                <strong>归因说明：</strong>
-                {targetSource === 'ledger_smooth'
-                  ? '当前「稳健低换手」模式优先压缩交易摩擦、清理尾仓并控制回撤底线（P05 改善），因此历史达标率略低于原高弹性持仓；若追求更高达标率，可一键切换对齐量化实验室全市场方案。'
-                  : '新目标方案以风控均衡与回撤底线为优先约束，降低了高波动单一赛道的弹性暴露，历史达标率小幅收敛属风控取舍。'}
+                <strong>效用门控已生效：</strong>
+                {gc.utility_gate.reason}
+              </span>
+              {targetSource === 'ledger_smooth' && (
+                <button
+                  type="button"
+                  onClick={() => setTargetSource('full_market_solved')}
+                  className="px-2.5 py-1 rounded bg-white border border-emerald-300 text-emerald-800 font-semibold hover:bg-emerald-100 shrink-0 cursor-pointer"
+                >
+                  对比量化实验室方案
+                </button>
+              )}
+            </div>
+          )}
+
+          {!gc.utility_gate?.triggered && gc.hit_rate_delta_pct < 0 && (
+            <div
+              data-testid="rebalance-tradeoff-note"
+              className={`px-4 py-2.5 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] ${
+                verdict === 'degraded' ? 'bg-rose-50/70 text-rose-950' : 'bg-amber-50/50 text-amber-950'
+              }`}
+            >
+              <span>
+                <strong>{verdict === 'degraded' ? '风控提示：' : '取舍说明：'}</strong>
+                {verdict === 'degraded'
+                  ? '本次目标方案在历史滚动回测中达标率与极差底线均未占优，建议暂缓执行核心调仓或调整目标/模式后再核对。'
+                  : targetSource === 'ledger_smooth'
+                    ? '当前方案以修复负向回撤底线（P05 改善）为优先约束，因此历史达标率小幅收敛属风控取舍；若追求更高达标率，可切换对比量化实验室全市场方案。'
+                    : '新目标方案以风控均衡与回撤底线为优先约束，降低了高波动单一赛道的弹性暴露，历史达标率小幅收敛属风控取舍。'}
               </span>
               {targetSource === 'ledger_smooth' && (
                 <button
@@ -531,17 +596,18 @@ export function RebalancePage() {
               )}
             </div>
           )}
-          {(data.goal_comparison.before.proxy_extrapolated_warning || data.goal_comparison.after.proxy_extrapolated_warning) && (
+          {(gc.before.proxy_extrapolated_warning || gc.after.proxy_extrapolated_warning) && (
             <div
               data-testid="rebalance-proxy-warning"
               className="px-4 py-2 border-t border-slate-200 bg-slate-50 text-[11px] text-slate-600"
             >
               <strong>回测代理外推提示：</strong>
-              {data.goal_comparison.before.proxy_extrapolated_warning || data.goal_comparison.after.proxy_extrapolated_warning}
+              {gc.before.proxy_extrapolated_warning || gc.after.proxy_extrapolated_warning}
             </div>
           )}
         </section>
-      )}
+        );
+      })()}
 
       {/* 3 步重构摘要条 */}
       <section className="inst-panel rounded-lg grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-slate-200 tabular-nums">

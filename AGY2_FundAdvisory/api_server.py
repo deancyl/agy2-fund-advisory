@@ -714,6 +714,97 @@ def _target_weights_for_ledger(
     return dict(StrategyBridge.compute_dynamic_tier_weights(tier or "C3", snap).get("weights", {}))
 
 
+def _compute_executable_post_weights(
+    holdings: Dict[str, Any],
+    items: List[Dict[str, Any]],
+    fallback_weights: Dict[str, float],
+) -> Tuple[Dict[str, float], str]:
+    """根据当前持仓市值与资金闭环裁剪后的实际可执行订单，推算调仓落地后的真实组合权重。"""
+    post_mv: Dict[str, float] = {}
+    for code, h in (holdings or {}).items():
+        c = str(code).strip().zfill(6)
+        mv = float(getattr(h, "market_value", 0.0) or 0.0)
+        if mv > 1e-4:
+            post_mv[c] = post_mv.get(c, 0.0) + mv
+
+    for it in (items or []):
+        d_amt = float(it.get("diff_amount") or 0.0)
+        if abs(d_amt) <= 1e-4:
+            continue
+        c = str(it.get("fund_code") or it.get("code") or "").strip().zfill(6)
+        if not c:
+            continue
+        post_mv[c] = max(0.0, post_mv.get(c, 0.0) + d_amt)
+
+    clean_mv = {c: v for c, v in post_mv.items() if v > 1e-4}
+    tot = sum(clean_mv.values())
+    if tot > 1e-4:
+        return ({c: round(v / tot, 4) for c, v in clean_mv.items()}, "executable_orders")
+    return (dict(fallback_weights or {}), "ideal_target")
+
+
+def _build_maintenance_only_target_weights(
+    holdings: Dict[str, Any],
+    avail_cash: float,
+    pm: Optional[Any],
+    fallback_tw: Dict[str, float],
+) -> Dict[str, float]:
+    """效用门控触发时的低摩擦维护目标：保留现有核心持仓权重不动，仅清扫 <¥200 且满7天尾仓并归拢至主锚。"""
+    tot_mv = sum(float(getattr(h, "market_value", 0.0) or 0.0) for h in (holdings or {}).values())
+    tot_eq = tot_mv + max(0.0, float(avail_cash or 0.0))
+    if tot_eq <= 1e-4:
+        return dict(fallback_tw or {})
+    tw_m: Dict[str, float] = {}
+    swept_mv = 0.0
+    for code, h in (holdings or {}).items():
+        c = str(code).strip().zfill(6)
+        mv = float(getattr(h, "market_value", 0.0) or 0.0)
+        if mv <= 0.01:
+            continue
+        h_days_raw = getattr(h, "holding_days", None)
+        h_days = int(h_days_raw) if h_days_raw is not None else 30
+        if mv < 200.0 and h_days >= 7:
+            swept_mv += mv
+            continue
+        tw_m[c] = mv / tot_eq
+    if swept_mv > 0.01 and tw_m:
+        # 优先将尾仓回收资金归拢至组合内已有非锁定期债基或最大持仓，零新增陌生标的
+        anchor = None
+        for c in tw_m:
+            h_obj = (holdings or {}).get(c)
+            fn = str(getattr(h_obj, "fund_name", c) or c)
+            if any(k in fn for k in ("债", "纯债", "短债", "同业存单")) and "可转债" not in fn and not re.search(r"持有|定开", fn):
+                anchor = c
+                break
+        if not anchor:
+            anchor = max(tw_m.keys(), key=lambda x: tw_m[x])
+        tw_m[anchor] = tw_m.get(anchor, 0.0) + (swept_mv / tot_eq)
+    s = sum(tw_m.values())
+    if s > 1e-4:
+        return {k: round(v / s, 4) for k, v in tw_m.items() if v > 0.001}
+    return dict(fallback_tw or {})
+
+
+def _classify_goal_comparison_verdict(
+    hit_delta: float,
+    p05_delta: float,
+    utility_gate_triggered: bool = False,
+) -> str:
+    if utility_gate_triggered:
+        return "maintenance_only"
+    if abs(hit_delta) < 0.1 and abs(p05_delta) < 0.1:
+        return "neutral"
+    if hit_delta >= 0.0 and p05_delta >= -0.2:
+        return "improved"
+    if hit_delta > 0.5:
+        return "improved"
+    if hit_delta < 0.0 and p05_delta > 0.0:
+        return "risk_tradeoff"
+    if hit_delta < 0.0 and p05_delta <= 0.0:
+        return "degraded"
+    return "neutral"
+
+
 def _resolve_core_anchor_code(lid: str, target_weights: Optional[Dict[str, float]] = None) -> str:
     """解析尾仓归拢主锚：combat_29_funds 兼容 002351，其余账本优先复用目标纯债/中短债锚点，严禁硬编码单一二级债基。"""
     if lid == "combat_29_funds":
@@ -1710,31 +1801,147 @@ def api_v1_rebalance(
         act_s = "买入" if amt > 0 else "卖出"
         cheat_lines.append(f"{idx}. {c_code} {c_name} {act_s} ¥{abs(amt):,.2f}")
 
-    # 目标收益 × 目标周期：对比「调仓前当前持仓」vs「调仓后目标组合」的历史达成概率（动态使用用户真实档位）
+    # 目标收益 × 目标周期：基于「资金闭环后实际可执行落地权重」对比调仓前/后历史达成概率，
+    # 并在「稳健低换手」模式下执行效用门控：若原持仓底线已安全 (P05 >= 0%) 而机械压权益令达标率明显下降，
+    # 则自动收缩为「仅低摩擦维护（清理尾仓 + C转A）」，避免为了微弱底线增幅牺牲核心达标率。
     goal_comparison: Optional[Dict[str, Any]] = None
+    utility_gate_info: Optional[Dict[str, Any]] = None
     try:
         from goal_driven_selector import evaluate_goal_achievement
         tot_mv = sum(float(getattr(h, "market_value", 0.0) or 0.0) for h in (pm.holdings or {}).values())
         cur_w = {
-            c: round(float(getattr(h, "market_value", 0.0) or 0.0) / tot_mv, 4)
+            str(c).strip().zfill(6): round(float(getattr(h, "market_value", 0.0) or 0.0) / tot_mv, 4)
             for c, h in (pm.holdings or {}).items()
             if float(getattr(h, "market_value", 0.0) or 0.0) > 1e-4
         } if tot_mv > 1e-4 else {}
         if cur_w and tw:
-            after_bt_override = solved_for_reb.get("real_bt_df") if solved_for_reb else None
+            exec_after_w, eval_basis = _compute_executable_post_weights(pm.holdings, items, tw)
+            # 仅当全市场方案且可执行权重与理想目标几乎一致时复用 solved_for_reb 缓存，防止资金缺口裁剪后口径失真
+            use_solved_bt = False
+            if solved_for_reb and clean_source == "full_market_solved":
+                all_k = set(exec_after_w.keys()) | set(tw.keys())
+                max_w_diff = max((abs(exec_after_w.get(k, 0.0) - tw.get(k, 0.0)) for k in all_k), default=0.0)
+                if max_w_diff < 0.03 and bool(funding_summary.get("funding_balanced", True)):
+                    use_solved_bt = True
+            after_bt_override = solved_for_reb.get("real_bt_df") if use_solved_bt else None
             with ThreadPoolExecutor(max_workers=2) as gpool:
                 f_before = gpool.submit(evaluate_goal_achievement, cur_w, target_return_pct, horizon_months, clean_tier, snap)
-                f_after = gpool.submit(evaluate_goal_achievement, tw, target_return_pct, horizon_months, clean_tier, snap, after_bt_override)
+                f_after = gpool.submit(evaluate_goal_achievement, exec_after_w, target_return_pct, horizon_months, clean_tier, snap, after_bt_override)
                 before_eval = f_before.result(timeout=10.0)
                 after_eval = f_after.result(timeout=10.0)
+            hit_delta = round(after_eval["historical_hit_rate_pct"] - before_eval["historical_hit_rate_pct"], 1)
+            p05_delta = round(after_eval["p05_worst_return_pct"] - before_eval["p05_worst_return_pct"], 2)
+            before_p05 = float(before_eval.get("p05_worst_return_pct", 0.0))
+
+            # 稳健低换手效用门控：原持仓底线已安全却机械降权伤达标率，或双降（达标率与底线均恶化）
+            raw_core_cnt = len(grouped.get("core_items") or [])
+            should_gate = (
+                clean_source == "ledger_smooth"
+                and lid != "combat_29_funds"
+                and raw_core_cnt > 0
+                and (
+                    (hit_delta < -0.5 and p05_delta <= 0.0)
+                    or (before_p05 >= 0.0 and hit_delta <= -2.0 and p05_delta < abs(hit_delta) * 0.6)
+                )
+            )
+            if should_gate:
+                tw_maint = _build_maintenance_only_target_weights(pm.holdings, pm.available_cash, pm, tw)
+                res_maint = StrategyBridge.generate_ai_rebalance_orders(
+                    pm.holdings,
+                    pm.available_cash,
+                    tw_maint,
+                    pm=pm,
+                    mode="gentle",
+                    min_buffer_pct=min_buffer_pct,
+                    c_replace=_detect_c_replace_code(lid, pm.holdings),
+                    core_anchor_code=_resolve_core_anchor_code(lid, tw_maint),
+                )
+                items = res_maint.get("items", [])
+                grouped = group_rebalance_orders_by_intent(items)
+                funding_summary = res_maint.get("funding_summary") or {}
+                res = res_maint
+
+                # 重新构建限购计划与先卖后买清单
+                quota_split_plans = []
+                for it in (grouped["c_items"] + grouped["core_items"]):
+                    amt = float(it.get("diff_amount") or it.get("amount") or 0.0)
+                    if amt <= 0:
+                        continue
+                    code = str(it.get("fund_code", "") or it.get("code", "")).strip()
+                    name = str(it.get("fund_name", "") or it.get("name", "") or code)
+                    meta = CORE_STRATEGY_POOL.get(code, {})
+                    d_lim = float(meta.get("daily_limit", 1e8))
+                    is_qdii = bool(pm.is_qdii_fund(code, name)) if hasattr(pm, "is_qdii_fund") else ("QDII" in name.upper() or "纳斯达克" in name or "标普500" in name)
+                    settlement = execution_tracker.estimate_settlement_timeline("BUY", is_qdii=is_qdii)
+                    if amt > d_lim and d_lim < 1e7:
+                        cal = execution_tracker.split_quota_dca_calendar(code, name, amt, daily_limit=d_lim)
+                        cal["settlement"] = settlement
+                        quota_split_plans.append(cal)
+                    else:
+                        quota_split_plans.append({
+                            "fund_code": code,
+                            "fund_name": name,
+                            "needs_split": False,
+                            "total_amount": round(amt, 2),
+                            "days_needed": 1,
+                            "settlement": settlement,
+                        })
+                tagged_actionable = (
+                    [(0, it) for it in grouped["tail_items"]]
+                    + [(1, it) for it in grouped["c_items"]]
+                    + [(2, it) for it in grouped["core_items"]]
+                )
+                tagged_actionable = [
+                    pair for pair in tagged_actionable
+                    if abs(float(pair[1].get("diff_amount") or pair[1].get("amount") or 0.0)) > 1e-4
+                ]
+                tagged_actionable.sort(key=_actionable_sort_key)
+                actionable = [it for _, it in tagged_actionable]
+                cheat_lines = []
+                if float(funding_summary.get("funding_gap", 0.0) or 0.0) > 1.0:
+                    cheat_lines.append(
+                        f"[资金闭环提示] 可用现金+可执行卖出回笼 ¥{float(funding_summary.get('available_funding_pool', 0.0)):,.2f}，"
+                        f"存在 ¥{float(funding_summary.get('funding_gap', 0.0)):,.2f} 资金缺口，无源买单已自动暂缓/裁剪。"
+                    )
+                for idx, it in enumerate(actionable, 1):
+                    c_code = str(it.get("fund_code", it.get("code", "")))
+                    c_name = _clean_text(it.get("fund_name", it.get("name", "")))
+                    amt = float(it.get("diff_amount") or it.get("amount") or 0.0)
+                    act_s = "买入" if amt > 0 else "卖出"
+                    cheat_lines.append(f"{idx}. {c_code} {c_name} {act_s} ¥{abs(amt):,.2f}")
+
+                exec_after_w, eval_basis = _compute_executable_post_weights(pm.holdings, items, tw_maint)
+                after_eval = evaluate_goal_achievement(exec_after_w, target_return_pct, horizon_months, clean_tier, snap)
+                new_hit_delta = round(after_eval["historical_hit_rate_pct"] - before_eval["historical_hit_rate_pct"], 1)
+                new_p05_delta = round(after_eval["p05_worst_return_pct"] - before_eval["p05_worst_return_pct"], 2)
+                gate_reason = (
+                    f"原持仓极差底线已安全（P05 {before_p05:+.2f}%），若机械压降权益将令历史达标率下滑 {hit_delta:.1f}%（底线仅变化 {p05_delta:+.2f}%），"
+                    f"性价比不划算；效用门控已自动暂缓 {raw_core_cnt} 笔核心降权，仅保留尾仓清扫与 C→A 省费维护。"
+                )
+                utility_gate_info = {
+                    "triggered": True,
+                    "mode": "maintenance_only",
+                    "suppressed_core_trades_count": raw_core_cnt,
+                    "raw_hit_rate_delta_pct": hit_delta,
+                    "raw_worst_return_delta_pct": p05_delta,
+                    "reason": gate_reason,
+                }
+                hit_delta = new_hit_delta
+                p05_delta = new_p05_delta
+                target_summary = f"稳健低换手（{clean_tier} · 效用门控保护）：核心仓位暂不硬压，仅执行尾仓清理与 C→A 低摩擦省费"
+
+            verdict = _classify_goal_comparison_verdict(hit_delta, p05_delta, utility_gate_triggered=bool(utility_gate_info))
             goal_comparison = {
                 "target_return_pct": round(float(target_return_pct), 1),
                 "horizon_months": int(horizon_months),
                 "tier": clean_tier,
                 "before": before_eval,
                 "after": after_eval,
-                "hit_rate_delta_pct": round(after_eval["historical_hit_rate_pct"] - before_eval["historical_hit_rate_pct"], 1),
-                "worst_return_delta_pct": round(after_eval["p05_worst_return_pct"] - before_eval["p05_worst_return_pct"], 2),
+                "hit_rate_delta_pct": hit_delta,
+                "worst_return_delta_pct": p05_delta,
+                "evaluation_basis": eval_basis,
+                "verdict": verdict,
+                "utility_gate": utility_gate_info,
             }
     except Exception:
         goal_comparison = None

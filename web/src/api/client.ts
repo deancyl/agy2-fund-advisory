@@ -1368,6 +1368,16 @@ export interface RebalanceResponse {
     after: GoalAnalysis;
     hit_rate_delta_pct: number;
     worst_return_delta_pct: number;
+    evaluation_basis?: 'executable_orders' | 'ideal_target';
+    verdict?: 'improved' | 'maintenance_only' | 'risk_tradeoff' | 'degraded' | 'neutral';
+    utility_gate?: {
+      triggered: boolean;
+      mode: string;
+      suppressed_core_trades_count: number;
+      raw_hit_rate_delta_pct: number;
+      raw_worst_return_delta_pct: number;
+      reason: string;
+    } | null;
   } | null;
   tail_sweep: RebalanceGroup;
   c_replace: RebalanceGroup;
